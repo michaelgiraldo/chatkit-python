@@ -96,6 +96,7 @@ from .store import (
     TurnSupersededError,
 )
 from .turns import (
+    ApprovalCheckpoint,
     ApprovalRequired,
     ClientToolInvocation,
     ClientToolRequest,
@@ -234,7 +235,11 @@ class ChatKitServer[TContext = Any](ABC):
         return item
 
     async def save_approval_checkpoint(
-        self, thread: ThreadMetadata, turn_id: str, checkpoint: str, context: TContext
+        self,
+        thread: ThreadMetadata,
+        turn_id: str,
+        checkpoint: ApprovalCheckpoint,
+        context: TContext,
     ) -> None:
         """Save the paused run privately for an authorized reviewer to resume."""
         raise UnsupportedOperationError(

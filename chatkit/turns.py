@@ -71,11 +71,22 @@ class ClientToolRequest:
     )
 
 
+class ApprovalCheckpoint(BaseModel):
+    """Server-side record for a paused Agents SDK run."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+
+    sdk_version: str = Field(min_length=1)
+    payload: str = Field(min_length=1, repr=False)
+    pending_call_ids: tuple[str, ...] = Field(min_length=1)
+    delivery: Literal["streaming", "reviewed_text"]
+
+
 @dataclass(frozen=True, slots=True)
 class ApprovalRequired:
     """Private run checkpoint awaiting application review."""
 
-    checkpoint: str = field(repr=False)
+    checkpoint: ApprovalCheckpoint = field(repr=False)
 
 
 type ResponderEvent = (

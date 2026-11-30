@@ -1,7 +1,8 @@
 from collections.abc import AsyncIterator
 from contextlib import aclosing
+from importlib.metadata import version
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal, cast
 
 import httpx2
 import pytest
@@ -13,18 +14,36 @@ from agents import (
     RunConfig,
     RunContextWrapper,
     Runner,
-    RunState,
     function_tool,
     output_guardrail,
 )
+from pydantic import ValidationError
 
-from chatkit.agents import AgentContext, stream_agent_response
+from chatkit.actions import Action, IncomingAction
+from chatkit.agents import AgentContext, resume_agent_response, stream_agent_response
 from chatkit.errors import CustomStreamError, ErrorCode
-from chatkit.events import ErrorEvent, ThreadItemDoneEvent
-from chatkit.models import AssistantMessageItem, ThreadMetadata
+from chatkit.events import (
+    ErrorEvent,
+    StreamOptionsEvent,
+    ThreadItemDoneEvent,
+    ThreadItemUpdatedEvent,
+)
+from chatkit.models import AssistantMessageItem, ThreadMetadata, WidgetItem
 from chatkit.protocol import encode_message
-from chatkit.requests import ThreadGetByIdParams, ThreadsGetByIdReq
-from chatkit.turns import ApprovalRequired, ResponderEvent, Turn, TurnOutcome, TurnState
+from chatkit.requests import (
+    ThreadCustomActionParams,
+    ThreadGetByIdParams,
+    ThreadsCustomActionReq,
+    ThreadsGetByIdReq,
+)
+from chatkit.turns import (
+    ApprovalCheckpoint,
+    ApprovalRequired,
+    ResponderEvent,
+    Turn,
+    TurnOutcome,
+    TurnState,
+)
 from tests._types import RequestContext
 from tests.helpers.provider import client_tool_stream, mock_client, responses_stream
 from tests.helpers.server import DEFAULT_CONTEXT
@@ -38,6 +57,7 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
     calls: list[str] = []
     saved: dict[tuple[str, str, str], str] = {}
     reviewed: list[str] = []
+    provider_calls = 0
 
     @output_guardrail
     async def check_answer(
@@ -63,10 +83,33 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
             self,
             thread: ThreadMetadata,
             turn_id: str,
-            checkpoint: str,
+            checkpoint: ApprovalCheckpoint,
             context: RequestContext,
         ) -> None:
-            saved[context.user_id, thread.id, turn_id] = checkpoint
+            saved[context.user_id, thread.id, turn_id] = checkpoint.model_dump_json()
+
+        def action(
+            self,
+            thread: ThreadMetadata,
+            action: Action[str, Any],
+            sender: WidgetItem | None,
+            context: RequestContext,
+            *,
+            turn_id: str,
+        ) -> AsyncIterator[ResponderEvent]:
+            assert action.type == "review_approval"
+            return resume_agent_response(
+                AgentContext(
+                    thread=thread,
+                    store=self.store,
+                    request_context=context,
+                    resume_from=None,
+                ),
+                agent,
+                claimed_checkpoint,
+                decisions,
+                run_config=run_config,
+            )
 
     provider_streams = iter([
         client_tool_stream("responses", 1, '{"source":"example"}'),
@@ -74,6 +117,8 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
     ])
 
     def provider(request: httpx2.Request) -> httpx2.Response:
+        nonlocal provider_calls
+        provider_calls += 1
         return httpx2.Response(
             200,
             headers={"content-type": "text/event-stream"},
@@ -116,22 +161,35 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
         )
         assert calls == []
         assert reviewed == []
-        checkpoint = saved[turn.context.user_id, turn.thread.id, turn.id]
-        assert "synthetic-opaque-reasoning" in checkpoint
+        checkpoint_key = (turn.context.user_id, turn.thread.id, turn.id)
+        persisted = saved[checkpoint_key]
+        checkpoint = ApprovalCheckpoint.model_validate_json(persisted)
+        assert checkpoint.model_dump_json() == persisted
+        assert checkpoint.sdk_version == version("openai-agents")
+        assert checkpoint.delivery == delivery
+        assert checkpoint.pending_call_ids == (
+            "call_client_read_1",
+            "call_server_lookup_1",
+        )
+        assert "synthetic-opaque-reasoning" in checkpoint.payload
+        assert "synthetic-opaque-reasoning" not in repr(checkpoint)
+        assert "synthetic-opaque-reasoning" not in repr(ApprovalRequired(checkpoint))
+        with pytest.raises(ValidationError) as exc:
+            ApprovalCheckpoint.model_validate_json(checkpoint.payload)
+        assert "synthetic-opaque-reasoning" not in str(exc.value)
         thread = await server.process(
             ThreadsGetByIdReq(params=ThreadGetByIdParams(thread_id=turn.thread.id)),
             DEFAULT_CONTEXT,
         )
         assert isinstance(thread, ThreadMetadata)
+        browser_messages = [encode_message(item) for item in [*events, thread]]
         assert all(
-            b"synthetic-opaque-reasoning" not in encode_message(item)
-            for item in [*events, thread]
+            b"synthetic-opaque-reasoning" not in message
+            and b"pending_call_ids" not in message
+            for message in browser_messages
         )
         if delivery == "reviewed_text":
-            assert all(
-                b"check the selection" not in encode_message(item)
-                for item in [*events, thread]
-            )
+            assert all(b"check the selection" not in m for m in browser_messages)
 
         context = AgentContext(
             thread=turn.thread,
@@ -139,29 +197,62 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
             request_context=turn.context,
             resume_from=None,
         )
-        state = await RunState.from_string(
-            agent, checkpoint, context_override=RunContextWrapper(context=context)
+        first, second = checkpoint.pending_call_ids
+        decisions = {first: True, second: False}
+        assert provider_calls == 1
+        for invalid in (
+            {first: True},
+            {**decisions, "unexpected": False},
+            {**decisions, second: 1},
+        ):
+            async with aclosing(
+                resume_agent_response(
+                    context,
+                    agent,
+                    checkpoint,
+                    cast("dict[str, bool]", invalid),
+                    run_config=run_config,
+                )
+            ) as events:
+                with pytest.raises(
+                    ValueError, match="one boolean decision for each pending tool call"
+                ):
+                    await anext(events)
+        assert calls == []
+        assert provider_calls == 1
+
+        claimed_checkpoint = ApprovalCheckpoint.model_validate_json(
+            saved.pop(checkpoint_key)
         )
-        first, second = state.get_interruptions()
-        assert [first.name, second.name] == ["client_read", "server_lookup"]
-        state.approve(first)
-        state.reject(second)
-        resumed = Runner.run_streamed(agent, state, run_config=run_config)
-        async with aclosing(
-            stream_agent_response(context, resumed, delivery=delivery)
-        ) as events:
-            replies = [
-                part.text
-                async for event in events
-                if isinstance(event, ThreadItemDoneEvent)
-                and isinstance(event.item, AssistantMessageItem)
-                for part in event.item.content
-            ]
-        assert replies == ["Example reply"]
+        resumed_events = await server.consume(
+            ThreadsCustomActionReq(
+                params=ThreadCustomActionParams(
+                    thread_id=thread.id,
+                    action=IncomingAction(type="review_approval", payload=None),
+                )
+            )
+        )
+        (reply,) = [
+            event.item
+            for event in resumed_events
+            if isinstance(event, ThreadItemDoneEvent)
+            and isinstance(event.item, AssistantMessageItem)
+        ]
+        assert [part.text for part in reply.content] == ["Example reply"]
+        assert await server.store.load_item(thread.id, reply.id, turn.context) == reply
+        if delivery == "reviewed_text":
+            assert [
+                event
+                for event in resumed_events
+                if not isinstance(event, StreamOptionsEvent)
+            ] == [ThreadItemDoneEvent(item=reply)]
+        else:
+            assert any(
+                isinstance(event, ThreadItemUpdatedEvent) for event in resumed_events
+            )
         assert calls == ["client_read"]
         assert reviewed == ["Example reply"]
-        assert resumed.interruptions == []
-        assert resumed.final_output == "Example reply"
+        assert provider_calls == 2
 
 
 @pytest.mark.parametrize("error", ["unconfigured", "write_failed", "custom"])
@@ -169,18 +260,25 @@ async def test_turn_fails_when_approval_checkpoint_cannot_be_saved(
     tmp_path: Path, error: str
 ):
     async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
-        yield ApprovalRequired("private-checkpoint")
+        yield ApprovalRequired(
+            ApprovalCheckpoint(
+                sdk_version=version("openai-agents"),
+                payload="private-checkpoint",
+                pending_call_ids=("call_1",),
+                delivery="streaming",
+            )
+        )
 
     class FailingServer(RecordingServer):
         async def save_approval_checkpoint(
             self,
             thread: ThreadMetadata,
             turn_id: str,
-            checkpoint: str,
+            checkpoint: ApprovalCheckpoint,
             context: RequestContext,
         ) -> None:
             if error == "custom":
-                raise CustomStreamError(f"Unable to save {checkpoint}")
+                raise CustomStreamError(f"Unable to save {checkpoint.payload}")
             raise OSError("example storage failure")
 
     server = (RecordingServer if error == "unconfigured" else FailingServer)(
