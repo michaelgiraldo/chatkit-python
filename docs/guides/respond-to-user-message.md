@@ -130,34 +130,70 @@ when it closes. ChatKit logs exceptions from `on_turn_finished`.
 
 ### Pause for tool approval
 
-The Agents SDK can end its event stream while protected tools are waiting for a human decision. When `stream_agent_response` receives pending SDK interruptions, it passes a private, serialized `RunState` to your server. Override this hook on your `ChatKitServer` subclass when an agent uses tool approvals:
+When an Agents SDK run pauses for a human decision, `stream_agent_response`
+passes an `ApprovalCheckpoint` to your server. Override this hook on your
+`ChatKitServer` subclass to save it.
 
 ```python
-async def save_approval_checkpoint(self, thread, turn_id, checkpoint, context):
-    await self.approvals.save(context.user_id, thread.id, turn_id, checkpoint)
-```
-
-Here `self.approvals` is your application's private checkpoint repository. Scope records by the authenticated owner, thread, and turn. The turn reaches `WAITING` after the save succeeds. A missing hook or failed save produces `FAILED`. The checkpoint stays out of the event stream and thread history.
-
-For a run using `AgentContext`, rebuild its store and request context at review time. Save any additional application data that tools need alongside the checkpoint. Authenticate the reviewer and validate a boolean decision for each pending tool call ID. In one storage transaction, verify that the original turn still owns the thread and is waiting, then claim its checkpoint once. The following helper takes the claimed server-side record and those validated decisions.
-
-```python
-from agents import RunContextWrapper, Runner, RunState
+from chatkit.turns import ApprovalCheckpoint
 
 
-async def resume_reviewed_run(agent, agent_context, checkpoint, decisions):
-    state = await RunState.from_string(
-        agent, checkpoint, context_override=RunContextWrapper(context=agent_context)
+async def save_approval_checkpoint(
+    self, thread, turn_id, checkpoint: ApprovalCheckpoint, context
+):
+    await self.approvals.save(
+        context.user_id, thread.id, turn_id, checkpoint.model_dump_json()
     )
-    for action in state.get_interruptions():
-        if decisions[action.call_id]:
-            state.approve(action)
-        else:
-            state.reject(action)
-    return Runner.run_streamed(agent, state)
 ```
 
-Forward this result through `stream_agent_response` inside an application-authorized responder to deliver the resumed reply to ChatKit. Another SDK pause produces a new checkpoint. Your application owns the review interface and storage. [OpenAI's guide to server-side approval state](https://openai.github.io/openai-agents-python/human_in_the_loop/#keep-approval-state-on-the-server)
+Scope records in your private application store by the authenticated owner,
+thread, and turn. The checkpoint records the producing Agents SDK version,
+pending call IDs, delivery mode, and an opaque SDK payload. Keep the complete
+record out of browser responses, thread history, and logs. The turn reaches
+`WAITING` after the save succeeds. A missing hook or failed save produces
+`FAILED`.
+
+Load the JSON from trusted application storage with
+`ApprovalCheckpoint.model_validate_json(record)`. Use
+`checkpoint.pending_call_ids` to build the review. Authenticate the reviewer
+and require exactly one boolean decision for each pending call ID. Use
+`True` to approve and `False` to reject. In one transaction, verify that the
+original turn still owns the thread and is waiting, then claim the checkpoint
+once.
+
+For example, route the approval through an authenticated application endpoint
+and pass the claimed checkpoint and validated decisions to a streaming
+`ChatKitServer.action` through your server-built request context. Perform the
+check and claim before dispatching the action, since an accepted streaming
+action starts a new turn. Use a shared transaction or serialize both steps
+with other requests for the thread. In your action handler, use the matching
+agent and tool definitions and rebuild the `AgentContext` with the current
+store and request context. Save any additional application data that tools
+need alongside the checkpoint. Yield the resumed events through ChatKit's
+normal response stream.
+
+```python
+from contextlib import aclosing
+
+from chatkit.agents import resume_agent_response
+
+async with aclosing(
+    resume_agent_response(agent_context, agent, checkpoint, decisions)
+) as events:
+    async for event in events:
+        yield event
+```
+
+The resumed run inherits the checkpoint's delivery mode. A run paused in
+`reviewed_text` mode still waits for the final text to pass its output
+guardrail before displaying it. Supply the original `run_config`, `session`,
+or `converter` if the run uses one. Another pause saves a new checkpoint.
+
+Before upgrading from a release that saved raw `RunState` strings, resolve
+pending approvals on the old deployment or expire them and ask users to start
+a fresh turn. Use the new record format for subsequent approvals. Resume
+checkpoints with the same or a newer compatible Agents SDK.
+[OpenAI's guidance on versioning pending approvals](https://openai.github.io/openai-agents-python/human_in_the_loop/#versioning-pending-tasks)
 
 ### Wire ChatKit to your web framework
 

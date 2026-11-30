@@ -1,6 +1,6 @@
 import asyncio
 from collections import defaultdict
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -11,14 +11,22 @@ from typing import (
 )
 
 from agents import (
+    Agent,
     InputGuardrailTripwireTriggered,
     MessageOutputItem,
     OutputGuardrailTripwireTriggered,
     RawResponsesStreamEvent,
+    RunConfig,
+    RunContextWrapper,
+    Runner,
     RunResultStreaming,
+    RunState,
+    Session,
     StreamEvent,
+    ToolApprovalItem,
     ToolCallOutputItem,
 )
+from agents import __version__ as _AGENTS_SDK_VERSION
 from agents.tool_context import ToolContext
 from openai.types.responses import ResponseFunctionToolCall
 from openai.types.responses.response_output_text import (
@@ -70,6 +78,7 @@ from .models import (
 )
 from .store import HIDDEN_ITEM_TYPES, StoreItemType, ThreadStore
 from .turns import (
+    ApprovalCheckpoint,
     ApprovalRequired,
     ClientToolLocalContinuation,
     ClientToolModelContinuation,
@@ -611,6 +620,16 @@ def _reviewed_text_message(
     )
 
 
+def _approval_call_ids(approvals: list[ToolApprovalItem]) -> tuple[str, ...]:
+    call_ids: list[str] = []
+    for approval in approvals:
+        call_id = approval.call_id
+        if not call_id or call_id in call_ids:
+            raise ValueError("Pending tool approvals must have unique call IDs.")
+        call_ids.append(call_id)
+    return tuple(call_ids)
+
+
 async def stream_agent_response(
     context: AgentContext,
     result: RunResultStreaming,
@@ -677,8 +696,16 @@ async def stream_agent_response(
                 raise ValueError("A paused run cannot also hand off a browser tool.")
             # AgentContext holds a live store and request-scoped resources.
             # The app restores these from the authorized thread when resuming.
-            checkpoint = result.to_state().to_string(context_serializer=lambda _: {})
-            yield ApprovalRequired(checkpoint)
+            yield ApprovalRequired(
+                ApprovalCheckpoint(
+                    sdk_version=_AGENTS_SDK_VERSION,
+                    payload=result.to_state().to_string(
+                        context_serializer=lambda _: {}
+                    ),
+                    pending_call_ids=_approval_call_ids(result.interruptions),
+                    delivery=delivery,
+                )
+            )
             return
         if delivery == "reviewed_text":
             if context._client_tool_request is not None:
@@ -718,6 +745,52 @@ async def stream_agent_response(
                 ErrorCode.STREAM_ERROR, allow_retry=error.allow_retry
             ) from None
         raise
+
+
+async def resume_agent_response[TContext](
+    context: AgentContext[TContext],
+    agent: Agent[AgentContext[TContext]],
+    checkpoint: ApprovalCheckpoint,
+    decisions: Mapping[str, bool],
+    *,
+    run_config: RunConfig | None = None,
+    session: Session | None = None,
+    converter: ResponseStreamConverter = _DEFAULT_RESPONSE_STREAM_CONVERTER,
+) -> AsyncGenerator[ResponderEvent]:
+    """Apply tool approval decisions and stream the run with its saved delivery mode.
+
+    The application must authorize the reviewer and atomically claim the
+    checkpoint from private storage before calling this helper. Use the original
+    agent definition and a fresh AgentContext for the authorized thread.
+    """
+    state = await RunState.from_string(
+        agent,
+        checkpoint.payload,
+        context_override=RunContextWrapper(context=context),
+    )
+    approvals = state.get_interruptions()
+    call_ids = _approval_call_ids(approvals)
+    if not call_ids or set(call_ids) != set(checkpoint.pending_call_ids):
+        raise ValueError("The checkpoint does not match its pending tool call IDs.")
+    if decisions.keys() != set(call_ids) or any(
+        not isinstance(decision, bool) for decision in decisions.values()
+    ):
+        raise ValueError("Provide one boolean decision for each pending tool call ID.")
+
+    for approval, call_id in zip(approvals, call_ids, strict=True):
+        if decisions[call_id]:
+            state.approve(approval)
+        else:
+            state.reject(approval)
+
+    result = Runner.run_streamed(agent, state, run_config=run_config, session=session)
+    async with aclosing(
+        stream_agent_response(
+            context, result, converter=converter, delivery=checkpoint.delivery
+        )
+    ) as events:
+        async for event in events:
+            yield event
 
 
 async def _stream_agent_response(

@@ -35,6 +35,14 @@ supported release before publishing. CI tests the version in `uv.lock`; use
 `make sdk-check AGENTS_VERSION=VERSION` to test a different supported version.
 The source-archive check verifies what a fresh consumer install resolves.
 
+## Unreleased
+
+- **Tool approval checkpoints.** The save hook now receives an
+  `ApprovalCheckpoint` record. Store it privately and resume it with
+  `resume_agent_response`, which carries forward the original delivery mode.
+  Resolve or expire pending approvals stored as raw Agents SDK state before
+  upgrading. [Approval migration](guides/respond-to-user-message.md#pause-for-tool-approval)
+
 ## Turnspan 9 (`1.6.5+turnspan.9`)
 
 This is a dependency refresh. App dependency ranges, Python 3.14 minimum,
