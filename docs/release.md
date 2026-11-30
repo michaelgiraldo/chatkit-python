@@ -35,13 +35,16 @@ supported release before publishing. CI tests the version in `uv.lock`; use
 `make sdk-check AGENTS_VERSION=VERSION` to test a different supported version.
 The source-archive check verifies what a fresh consumer install resolves.
 
-## Unreleased
+## Turnspan 10 (`1.6.5+turnspan.10`)
 
-- **Tool approval checkpoints.** The save hook now receives an
-  `ApprovalCheckpoint` record. Store it privately and resume it with
-  `resume_agent_response`, which carries forward the original delivery mode.
-  Resolve or expire pending approvals stored as raw Agents SDK state before
-  upgrading. [Approval migration](guides/respond-to-user-message.md#pause-for-tool-approval)
+- **Breaking tool approval API.** Update your `save_approval_checkpoint` hook
+  to store an `ApprovalCheckpoint` record privately, then use
+  `resume_agent_response` to apply decisions and stream the reply. Resumed
+  runs inherit the original streaming or reviewed delivery mode. Resolve or
+  expire pending approvals saved as raw Agents SDK state before deploying.
+  [Approval migration](guides/respond-to-user-message.md#pause-for-tool-approval)
+- Lock Agents SDK to `0.26.1` within the supported range `>=0.26.0,<0.27`.
+- Lock Uvicorn to `0.55.0` and HTTPX2 and HTTPCore2 to `2.17.0`.
 
 ## Turnspan 9 (`1.6.5+turnspan.9`)
 
