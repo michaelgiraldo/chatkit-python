@@ -29,17 +29,17 @@ The demo uses sample replies and runs without a model API key.
 
 ## Install Turnspan in an app
 
-[Turnspan 9](https://github.com/michaelgiraldo/chatkit-python/releases/tag/v1.6.5%2Bturnspan.9)
-is the latest stable release (`openai-chatkit 1.6.5+turnspan.9`). Install
+[Turnspan 10](https://github.com/michaelgiraldo/chatkit-python/releases/tag/v1.6.5%2Bturnspan.10)
+is the latest stable release (`openai-chatkit 1.6.5+turnspan.10`). Install
 the verified source commit in your app's Python environment.
 
 ```sh
-python -m pip install 'openai-chatkit[agents,fastapi] @ https://github.com/michaelgiraldo/chatkit-python/archive/ccddcf0706e2beaaeb8c74a72ebeeb72775157f4.tar.gz'
+python -m pip install 'openai-chatkit[agents,fastapi] @ https://github.com/michaelgiraldo/chatkit-python/archive/505b91b35bf76cf2d6a9350c213a4dd50d95bfe8.tar.gz'
 ```
 
 Omit `[agents,fastapi]` for the core server alone. Add `templates` to the
 extras if your app loads `.widget` files. See the
-[docs at the release commit](https://github.com/michaelgiraldo/chatkit-python/tree/ccddcf0706e2beaaeb8c74a72ebeeb72775157f4/docs)
+[docs at the release commit](https://github.com/michaelgiraldo/chatkit-python/tree/505b91b35bf76cf2d6a9350c213a4dd50d95bfe8/docs)
 for the matching Python and storage contracts.
 
 **Upgrading from Turnspan 7?** Apps using the `agents` extra need Agents SDK
