@@ -56,6 +56,11 @@ Use the authenticated request context to authorize reads and writes in both
 stores and in any upload or preview endpoints. Only return IDs, bytes, or
 signed URLs to authorized callers.
 
+To delete an attachment, Turnspan loads its record in the caller's context
+before deleting the file or its record. If your app's delete permissions
+are stricter than its read permissions, enforce them in
+`AttachmentStore.delete_attachment` before removing file contents.
+
 ### Direct upload
 
 Add the upload endpoint referenced in `uploadStrategy`. It must:
