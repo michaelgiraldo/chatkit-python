@@ -1,5 +1,28 @@
 # Turnspan upstream status
 
+## December 1, 2026 follow-up
+
+The November 19 review used upstream commit `dacc133` and covered the open
+issues and pull requests at that time. The local upstream reference still
+pointed to that commit at the start of the December 1 audit. After fetching
+upstream, we compared `dacc133` with `abcac0a`, the commit released as
+ChatKit 1.6.6.
+[Upstream comparison](https://github.com/openai/chatkit-python/compare/dacc133c280b39b9334d06ea73f0f1c199e59927...abcac0a99aa22e936f24d14d80ddb630f2c1ee3e)
+
+PR #143 was the only new merge to upstream `main` in that range. It opened
+and merged on December 1 Pacific time. Turnspan 11 merges the upstream
+`v1.6.6` tag and applies the attachment deletion fix through Turnspan's
+separate metadata store.
+[Upstream PR #143](https://github.com/openai/chatkit-python/pull/143) ·
+[ChatKit 1.6.6](https://github.com/openai/chatkit-python/releases/tag/v1.6.6)
+
+### Review new upstream changes
+
+Before preparing a release, fetch upstream `main` and tags. Compare
+`upstream/main` with the last reviewed upstream commit. Check upstream releases
+and merged pull requests alongside open issues and pull requests. Record the
+reviewed commit range and how Turnspan handled changes that affect the fork.
+
 ## Turnspan 2 audit
 
 This November 19, 2026 snapshot covers all open issues and pull requests in

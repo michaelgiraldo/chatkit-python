@@ -121,24 +121,96 @@ async def test_attachments_use_explicit_metadata_store(tmp_path: Path):
         await metadata.load_attachment(attachment.id, DEFAULT_CONTEXT)
 
 
-async def test_delete_requires_attachment_metadata(
+async def test_delete_uses_the_id_resolved_by_the_metadata_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    store = SQLiteStore(tmp_path / "attachments.sqlite")
+    threads = SQLiteStore(tmp_path / "threads.sqlite")
+    metadata = SQLiteStore(tmp_path / "attachments.sqlite")
+    uploads = UploadGateway()
+    attachment = FileAttachment(
+        id="stored-file-id", mime_type="text/plain", name="example.txt"
+    )
+    load_attachment = AsyncMock(return_value=attachment)
+    delete_contents = AsyncMock()
+    delete_metadata = AsyncMock()
+    monkeypatch.setattr(metadata, "load_attachment", load_attachment)
+    monkeypatch.setattr(uploads, "delete_attachment", delete_contents)
+    monkeypatch.setattr(metadata, "delete_attachment", delete_metadata)
+    server = AttachmentTestServer(
+        threads, attachment_store=uploads, attachment_metadata_store=metadata
+    )
+
+    result = await server.process(DELETE_ATTACHMENT, DEFAULT_CONTEXT)
+
+    assert isinstance(result, EmptyResult)
+    load_attachment.assert_awaited_once_with(
+        DELETE_ATTACHMENT.params.attachment_id, context=DEFAULT_CONTEXT
+    )
+    delete_contents.assert_awaited_once_with(attachment.id, context=DEFAULT_CONTEXT)
+    delete_metadata.assert_awaited_once_with(attachment.id, context=DEFAULT_CONTEXT)
+
+
+@pytest.mark.parametrize(
+    "lookup_error",
+    [pytest.param(None, id="missing-record"), pytest.param(OSError, id="lookup-error")],
+)
+async def test_delete_stops_after_attachment_lookup_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    lookup_error: type[Exception] | None,
+):
+    threads = SQLiteStore(tmp_path / "threads.sqlite")
+    metadata = SQLiteStore(tmp_path / "attachments.sqlite")
     uploads = UploadGateway()
     delete_contents = AsyncMock()
     delete_metadata = AsyncMock()
+    if lookup_error is not None:
+        monkeypatch.setattr(
+            metadata, "load_attachment", AsyncMock(side_effect=lookup_error)
+        )
     monkeypatch.setattr(uploads, "delete_attachment", delete_contents)
-    monkeypatch.setattr(store, "delete_attachment", delete_metadata)
+    monkeypatch.setattr(metadata, "delete_attachment", delete_metadata)
     server = AttachmentTestServer(
-        store, attachment_store=uploads, attachment_metadata_store=store
+        threads, attachment_store=uploads, attachment_metadata_store=metadata
     )
 
-    with pytest.raises(NotFoundError):
+    with pytest.raises(lookup_error or NotFoundError):
         await server.process(DELETE_ATTACHMENT, DEFAULT_CONTEXT)
 
     delete_contents.assert_not_called()
     delete_metadata.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "delete_error",
+    [
+        pytest.param(NotFoundError, id="delete-denied"),
+        pytest.param(OSError, id="file-error"),
+    ],
+)
+async def test_delete_keeps_metadata_when_file_store_rejects_deletion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delete_error: type[Exception]
+):
+    threads = SQLiteStore(tmp_path / "threads.sqlite")
+    metadata = SQLiteStore(tmp_path / "attachments.sqlite")
+    uploads = UploadGateway()
+    server = AttachmentTestServer(
+        threads, attachment_store=uploads, attachment_metadata_store=metadata
+    )
+    attachment = await server.process(CREATE_ATTACHMENT, DEFAULT_CONTEXT)
+    assert isinstance(attachment, FileAttachment)
+    delete_contents = AsyncMock(side_effect=delete_error)
+    delete_metadata = AsyncMock()
+    monkeypatch.setattr(uploads, "delete_attachment", delete_contents)
+    monkeypatch.setattr(metadata, "delete_attachment", delete_metadata)
+
+    with pytest.raises(delete_error):
+        await server.process(DELETE_ATTACHMENT, DEFAULT_CONTEXT)
+
+    delete_contents.assert_awaited_once_with(attachment.id, context=DEFAULT_CONTEXT)
+    delete_metadata.assert_not_called()
+    assert uploads.files == {attachment.id}
+    assert await metadata.load_attachment(attachment.id, DEFAULT_CONTEXT) == attachment
 
 
 @pytest.mark.parametrize("existing_thread", [False, True])

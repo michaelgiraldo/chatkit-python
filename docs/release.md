@@ -8,7 +8,8 @@ The `openai-chatkit` package on PyPI is published by the
 
 ## Verify and publish a release
 
-1. Set the version in `pyproject.toml`, refresh `uv.lock`, and add a matching
+1. Review [new upstream changes](upstream-status.md#review-new-upstream-changes).
+   Set the version in `pyproject.toml`, refresh `uv.lock`, and add a matching
    changelog section. Commit the candidate and run `make check`, `make build`,
    and `make release-check` with Python 3.14. The release check installs the
    committed `HEAD` in isolation and exercises the quickstart, FastAPI,
@@ -37,18 +38,20 @@ supported release before publishing. CI tests the version in `uv.lock`; use
 `make sdk-check AGENTS_VERSION=VERSION` to test a different supported version.
 The source-archive check verifies what a fresh consumer install resolves.
 
-## Unreleased
+## Turnspan 11 (`1.6.6+turnspan.11`)
 
-- The `agents` extra requires `openai-agents>=0.26.2,<0.27`. Refresh your app's
-  lockfile to pick up the SDK's per-call approval decision fix.
+- **Attachment deletion.** Turnspan resolves the attachment in the caller's
+  authenticated request context before deleting its contents or metadata.
+  If your app uses custom attachment stores, scope metadata lookup and deletion
+  to that context.
+  [Attachment access control](guides/accept-rich-user-input.md#enforce-attachment-access-control) ·
+  [ChatKit 1.6.6](https://github.com/openai/chatkit-python/releases/tag/v1.6.6)
+- **Agents SDK.** The `agents` extra requires `openai-agents>=0.26.2,<0.27`.
+  Refresh your app's lockfile to pick up the per-call approval decision fix.
+  Agents SDK 0.26.2 can resume typed Turnspan checkpoints saved by 0.26.1.
+  For a rolling deployment, upgrade all workers that resume approvals before
+  allowing 0.26.2 to write new checkpoints in schema 1.26.
   [Agents SDK 0.26.2 release notes](https://github.com/openai/openai-agents-python/releases/tag/v0.26.2)
-- Agents SDK 0.26.2 can resume checkpoints saved by 0.26.1 and writes new
-  checkpoints in schema 1.26. In a rolling deployment, update every worker that
-  resumes approvals before enabling new checkpoint writes on 0.26.2.
-- Resolve attachments in the caller's context before deleting their contents or
-  metadata. This brings the
-  [ChatKit 1.6.6 fix](https://github.com/openai/chatkit-python/releases/tag/v1.6.6)
-  to Turnspan's separate attachment metadata store.
 - Lock OpenAI Python to `3.62.0`, OpenTelemetry API to `1.45.3`, and
   cryptography to `51.0.0`, whose wheels bundle OpenSSL `4.1.1`.
 - Run the test suite on Python 3.15 in CI alongside the Python 3.14 checks.
