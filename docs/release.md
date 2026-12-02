@@ -11,11 +11,13 @@ The `openai-chatkit` package on PyPI is published by the
 1. Set the version in `pyproject.toml`, refresh `uv.lock`, and add a matching
    changelog section. Commit the candidate and run `make check`, `make build`,
    and `make release-check` with Python 3.14. The release check installs the
-   committed `HEAD` in isolation and exercises the quickstart, FastAPI, and
-   Agents SDK with synthetic inputs.
+   committed `HEAD` in isolation and exercises the quickstart, FastAPI,
+   mocked model calls, and saved tool approvals with synthetic inputs.
 2. Merge to `main` and wait for CI to pass. Run the **Verify Turnspan release**
    workflow once with the full commit SHA. It verifies that commit's CI result
    and repeats the consumer check using the public GitHub source archive.
+   If the release tag already points to a different commit, bump the version
+   before verifying.
 
    ```sh
    gh workflow run turnspan-release.yml --ref main -f sha=COMMIT_SHA
@@ -49,6 +51,7 @@ The source-archive check verifies what a fresh consumer install resolves.
   to Turnspan's separate attachment metadata store.
 - Lock OpenAI Python to `3.62.0`, OpenTelemetry API to `1.45.3`, and
   cryptography to `51.0.0`, whose wheels bundle OpenSSL `4.1.1`.
+- Run the test suite on Python 3.15 in CI alongside the Python 3.14 checks.
 
 ## Turnspan 10 (`1.6.5+turnspan.10`)
 

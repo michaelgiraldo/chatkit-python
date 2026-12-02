@@ -20,6 +20,7 @@ SMOKE_TESTS = (
     "tests/test_quickstart.py",
     "tests/test_fastapi.py",
     "tests/test_openai_sdk_stream.py",
+    "tests/test_agent_approvals.py",
 )
 CONSUMER_CHECK = """
 import json
@@ -124,6 +125,20 @@ def check_consumer(
     return json.loads((consumer / "consumer-versions.json").read_text(encoding="utf-8"))
 
 
+def public_tag_target(tag: str) -> str | None:
+    ref = f"refs/tags/{tag}"
+    peeled_ref = f"{ref}^{{}}"
+    result = subprocess.check_output(
+        ["git", "ls-remote", "--tags", GITHUB_REPO, ref, peeled_ref],
+        text=True,
+    )
+    refs = {}
+    for line in result.splitlines():
+        target, name = line.split("\t")
+        refs[name] = target
+    return refs.get(peeled_ref) or refs.get(ref)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sha", required=True, help="Full candidate commit SHA")
@@ -177,10 +192,14 @@ def main() -> None:
         if locked.get("openai-chatkit") != version:
             parser.error("Update uv.lock to match the release version")
         section = release_section(source, version, sha)
+        tag = f"v{version}"
+        if args.github_archive and (target := public_tag_target(tag)) and target != sha:
+            parser.error(
+                f"Release tag {tag} already points to {target}. Bump the version."
+            )
         source_url = public_archive if args.github_archive else archive.as_uri()
         resolved = check_consumer(source, scratch, source_url, version, locked)
 
-    tag = f"v{version}"
     exact_docs = f"{GITHUB_REPO}/tree/{sha}/docs"
     verification = (
         f"[Passing CI run]({args.ci_url})"
@@ -205,7 +224,7 @@ python -m pip install 'openai-chatkit[agents,fastapi] @ {public_archive}'
 
 - {verification}
 - Locked versions in the SDK repository were OpenAI Python `{locked["openai"]}` and Agents SDK `{locked["openai-agents"]}`.
-- The consumer smoke ran on Python `{resolved["python"]}` with OpenAI Python `{resolved["openai"]}` and Agents SDK `{resolved["openai-agents"]}`. It exercised the quickstart, FastAPI, and mocked model HTTP from an isolated source install.
+- The consumer smoke ran on Python `{resolved["python"]}` with OpenAI Python `{resolved["openai"]}` and Agents SDK `{resolved["openai-agents"]}`. It exercised the quickstart, FastAPI, mocked model HTTP, and saved tool approvals from an isolated source install.
 """
     print(notes)
 
