@@ -35,6 +35,15 @@ supported release before publishing. CI tests the version in `uv.lock`; use
 `make sdk-check AGENTS_VERSION=VERSION` to test a different supported version.
 The source-archive check verifies what a fresh consumer install resolves.
 
+## Unreleased
+
+- The `agents` extra requires `openai-agents>=0.26.2,<0.27`. Refresh your app's
+  lockfile to pick up the SDK's per-call approval decision fix.
+  [Agents SDK 0.26.2 release notes](https://github.com/openai/openai-agents-python/releases/tag/v0.26.2)
+- Agents SDK 0.26.2 can resume checkpoints saved by 0.26.1 and writes new
+  checkpoints in schema 1.26. In a rolling deployment, update every worker that
+  resumes approvals before enabling new checkpoint writes on 0.26.2.
+
 ## Turnspan 10 (`1.6.5+turnspan.10`)
 
 - **Breaking tool approval API.** Update your `save_approval_checkpoint` hook
