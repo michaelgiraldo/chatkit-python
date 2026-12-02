@@ -43,6 +43,10 @@ The source-archive check verifies what a fresh consumer install resolves.
 - Agents SDK 0.26.2 can resume checkpoints saved by 0.26.1 and writes new
   checkpoints in schema 1.26. In a rolling deployment, update every worker that
   resumes approvals before enabling new checkpoint writes on 0.26.2.
+- Resolve attachments in the caller's context before deleting their contents or
+  metadata. This brings the
+  [ChatKit 1.6.6 fix](https://github.com/openai/chatkit-python/releases/tag/v1.6.6)
+  to Turnspan's separate attachment metadata store.
 
 ## Turnspan 10 (`1.6.5+turnspan.10`)
 

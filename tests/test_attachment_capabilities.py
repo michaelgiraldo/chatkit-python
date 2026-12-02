@@ -1,6 +1,7 @@
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -118,6 +119,26 @@ async def test_attachments_use_explicit_metadata_store(tmp_path: Path):
     assert uploads.files == set()
     with pytest.raises(NotFoundError):
         await metadata.load_attachment(attachment.id, DEFAULT_CONTEXT)
+
+
+async def test_delete_requires_attachment_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    store = SQLiteStore(tmp_path / "attachments.sqlite")
+    uploads = UploadGateway()
+    delete_contents = AsyncMock()
+    delete_metadata = AsyncMock()
+    monkeypatch.setattr(uploads, "delete_attachment", delete_contents)
+    monkeypatch.setattr(store, "delete_attachment", delete_metadata)
+    server = AttachmentTestServer(
+        store, attachment_store=uploads, attachment_metadata_store=store
+    )
+
+    with pytest.raises(NotFoundError):
+        await server.process(DELETE_ATTACHMENT, DEFAULT_CONTEXT)
+
+    delete_contents.assert_not_called()
+    delete_metadata.assert_not_called()
 
 
 @pytest.mark.parametrize("existing_thread", [False, True])

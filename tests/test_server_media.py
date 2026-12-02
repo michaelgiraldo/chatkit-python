@@ -283,11 +283,18 @@ async def test_create_file_without_filestore():
 
 async def test_delete_file():
     store = InMemoryFileStore()
-    store.files["test-file-id"] = {"id": "test-file-id"}
     with make_server(attachment_store=store) as server:
+        attachment = await server.process_non_streaming(
+            AttachmentsCreateReq(
+                params=AttachmentCreateParams(
+                    name="example.txt", size=7, mime_type="text/plain"
+                )
+            )
+        )
+        assert isinstance(attachment, FileAttachment)
         await server.process_non_streaming(
             AttachmentsDeleteReq(
-                params=AttachmentDeleteParams(attachment_id="test-file-id")
+                params=AttachmentDeleteParams(attachment_id=attachment.id)
             )
         )
         assert store.files == {}

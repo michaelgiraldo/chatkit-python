@@ -441,12 +441,11 @@ class ChatKitServer[TContext = Any](ABC):
             case AttachmentsDeleteReq():
                 attachment_store = self._get_attachment_store()
                 metadata_store = self._get_attachment_metadata_store()
-                await attachment_store.delete_attachment(
+                attachment = await metadata_store.load_attachment(
                     request.params.attachment_id, context=context
                 )
-                await metadata_store.delete_attachment(
-                    request.params.attachment_id, context=context
-                )
+                await attachment_store.delete_attachment(attachment.id, context=context)
+                await metadata_store.delete_attachment(attachment.id, context=context)
                 return EmptyResult()
             case InputTranscribeReq():
                 if type(self).transcribe is ChatKitServer.transcribe:
