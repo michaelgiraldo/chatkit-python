@@ -47,6 +47,8 @@ The source-archive check verifies what a fresh consumer install resolves.
   metadata. This brings the
   [ChatKit 1.6.6 fix](https://github.com/openai/chatkit-python/releases/tag/v1.6.6)
   to Turnspan's separate attachment metadata store.
+- Lock OpenAI Python to `3.62.0`, OpenTelemetry API to `1.45.3`, and
+  cryptography to `51.0.0`, whose wheels bundle OpenSSL `4.1.1`.
 
 ## Turnspan 10 (`1.6.5+turnspan.10`)
 
