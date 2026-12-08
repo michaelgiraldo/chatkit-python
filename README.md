@@ -29,18 +29,23 @@ The demo uses sample replies and runs without a model API key.
 
 ## Install Turnspan in an app
 
-[Turnspan 11](https://github.com/michaelgiraldo/chatkit-python/releases/tag/v1.6.6%2Bturnspan.11)
-is the latest stable release (`openai-chatkit 1.6.6+turnspan.11`). Install
+[Turnspan 12](https://github.com/michaelgiraldo/chatkit-python/releases/tag/v1.6.6%2Bturnspan.12)
+is the latest stable release (`openai-chatkit 1.6.6+turnspan.12`). Install
 the verified source commit in your app's Python environment.
 
 ```sh
-python -m pip install 'openai-chatkit[agents,fastapi] @ https://github.com/michaelgiraldo/chatkit-python/archive/fe0844381e373a10f39bc781c2d6b663ae5531f6.tar.gz'
+python -m pip install 'openai-chatkit[agents,fastapi] @ https://github.com/michaelgiraldo/chatkit-python/archive/0fa1d4181b1ade8a07420e6b4516f9179fb7abfc.tar.gz'
 ```
 
 Omit `[agents,fastapi]` for the core server alone. Add `templates` to the
 extras if your app loads `.widget` files. See the
-[source docs at the release commit](https://github.com/michaelgiraldo/chatkit-python/tree/fe0844381e373a10f39bc781c2d6b663ae5531f6/docs)
+[source docs at the release commit](https://github.com/michaelgiraldo/chatkit-python/tree/0fa1d4181b1ade8a07420e6b4516f9179fb7abfc/docs)
 for the matching Python and storage contracts.
+
+**Upgrading from Turnspan 11?** Follow the
+[migration guide](https://github.com/michaelgiraldo/chatkit-python/blob/0fa1d4181b1ade8a07420e6b4516f9179fb7abfc/docs/release.md#upgrading-from-turnspan-11)
+for attachment setup, browser callbacks, typed widget actions, and custom
+FastAPI streaming.
 
 **Upgrading from Turnspan 10?** Apps using the `agents` extra should refresh
 their lockfile for Agents SDK 0.26.2. The release notes explain how to upgrade
@@ -70,8 +75,6 @@ The [rendered guides](https://michaelgiraldo.github.io/chatkit-python/) and
 follow `main` and may describe unreleased changes.
 Use the [release notes](https://github.com/michaelgiraldo/chatkit-python/releases)
 and their pinned source links for version-specific instructions.
-For app changes in Turnspan 12, see
-[upgrading from Turnspan 11](docs/release.md#upgrading-from-turnspan-11).
 
 ## Develop Turnspan
 
