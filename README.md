@@ -101,8 +101,9 @@ to run formatting, lint, type checks, tests, and the strict docs build. Use
 To test OpenAI Python 3.57.0 without changing the lockfile, run
 `make sdk-check OPENAI_VERSION=3.57.0`. Set `AGENTS_VERSION` to test the
 Agents SDK, or supply both versions to try a pair. An omitted SDK uses its
-locked version. The command reports the installed versions and runs the full
-test suite in an isolated environment with synthetic provider traffic.
+locked version. The command reports the installed versions and runs the
+provider integration tests in an isolated environment with synthetic traffic.
+Add `FULL=1` to run the entire suite for that version pair.
 Run `make sdk-min-check` to test the versions at the lower bounds in
 `pyproject.toml`.
 
@@ -118,6 +119,11 @@ a cancelled widget action. See the
 
 Run `make browser-install` once and `make browser-check` to test the demo in
 Chromium with the official ChatKit component and a freshly installed wheel.
+
+For release verification, `make release-check` builds from the exact committed
+`HEAD` and tests the same wheel on Python 3.14 and 3.15. See the
+[release process](docs/release.md#verify-and-publish-a-release) for the GitHub
+bundle and stable install steps.
 
 To check the locked dependencies and test suite with the GIL disabled, run the
 [Free-threaded Python canary](.github/workflows/free-threaded.yml) in Actions

@@ -7,6 +7,10 @@ on:
         description: Full commit SHA to verify
         required: true
         type: string
+      browser:
+        description: Exercise the official ChatKit browser against the release wheel
+        default: false
+        type: boolean
 
 permissions: {}
 
@@ -70,23 +74,35 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      - name: Verify consumer installs and build release notes
+      - name: Install the browser for the optional ChatKit journey
+        if: inputs.browser
+        run: |
+          uv --no-config run --locked --isolated --no-dev --group browser --python 3.14 playwright install --with-deps chromium
+
+      - name: Build and verify the release bundle
         env:
           RELEASE_SHA: ${{ steps.ci.outputs.sha }}
           CI_URL: ${{ steps.ci.outputs.ci_url }}
+          BROWSER_CHECK: ${{ inputs.browser }}
         run: |
-          notes="$RUNNER_TEMP/turnspan-release-notes.md"
+          bundle="$RUNNER_TEMP/turnspan-release"
+          options=()
+          if [[ "$BROWSER_CHECK" == "true" ]]; then
+            options+=(--browser)
+          fi
           uv --no-config run --no-project --isolated --python 3.14 python scripts/check-release.py \
-            --sha "$RELEASE_SHA" --github-archive --ci-url "$CI_URL" > "$notes"
+            --sha "$RELEASE_SHA" --ci-url "$CI_URL" --output-dir "$bundle" "${options[@]}"
+          uv --no-config run --no-project --isolated --python 3.14 python scripts/check-release.py \
+            --bundle "$bundle" --expected-sha "$RELEASE_SHA"
           {
             printf '## Release notes\n\n%s\n' '````markdown'
-            cat "$notes"
+            cat "$bundle/turnspan-release-notes.md"
             printf '%s\n' '````'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload the verified release notes
+      - name: Upload the verified wheel, manifest, and notes
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: turnspan-release-notes-${{ steps.ci.outputs.sha }}
-          path: ${{ runner.temp }}/turnspan-release-notes.md
+          name: turnspan-release-${{ steps.ci.outputs.sha }}
+          path: ${{ runner.temp }}/turnspan-release
           if-no-files-found: error

@@ -31,7 +31,7 @@ test:
 	$(UV_RUN) pytest $(TESTS)
 
 sdk-check:
-	$(UV) run --no-project --isolated python scripts/check-sdk.py "$$OPENAI_VERSION" "$$AGENTS_VERSION"
+	$(UV) run --no-project --isolated python scripts/check-sdk.py "$$OPENAI_VERSION" "$$AGENTS_VERSION" $(if $(filter 1,$(FULL)),--full)
 
 sdk-min-check:
 	$(UV) run $(UV_LOCK_ARGS) --isolated --only-dev python scripts/check-sdk.py --minimum
@@ -40,7 +40,7 @@ build:
 	$(UV) build --default-index https://pypi.org/simple
 
 wheel-check:
-	$(UV_ENV) bash scripts/check-wheel.sh
+	$(UV) run --no-project --isolated python scripts/check-release.py --working-tree --imports-only
 
 demo:
 	$(UV) run $(UV_LOCK_ARGS) --isolated --no-dev --group demo --extra fastapi uvicorn docs.examples.quickstart:app --host 127.0.0.1 --port $(DEMO_PORT)
@@ -63,10 +63,10 @@ candidate-check:
 	$(UV) run --no-project --isolated python scripts/check-release.py --working-tree
 
 release-check:
-	$(UV) run --no-project --isolated python scripts/check-release.py --sha "$(shell git rev-parse HEAD)"
+	$(UV) run --no-project --isolated python scripts/check-release.py --sha "$(shell git rev-parse HEAD)" $(if $(RELEASE_OUTPUT_DIR),--output-dir "$(RELEASE_OUTPUT_DIR)")
 
 stable-install-check:
 	$(UV) run --no-project --isolated python scripts/check-release.py --stable-install --expected-sha "$$EXPECTED_SHA"
 
 stable-install-write:
-	$(UV) run --no-project --isolated python scripts/check-release.py --write-stable-install --expected-sha "$$EXPECTED_SHA"
+	$(UV) run --no-project --isolated python scripts/check-release.py --write-stable-install --expected-sha "$$EXPECTED_SHA" $(if $(TURNSPAN_VERSION),--published-version "$(TURNSPAN_VERSION)")
