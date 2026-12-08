@@ -233,8 +233,11 @@ Immediate results and HTTP errors use the adapter's regular responses.
 For logging, read `result.thread_id` and `result.turn_id`. Both are
 available before the first event of an accepted turn.
 
-Use `ChatKitStreamingResponse(result)` for the SDK's framing and disconnect
-handling. If you supply your own streaming response, it owns the result.
+Subclass `ChatKitStreamingResponse` and override `stream_events` for custom
+event handling with the SDK's SSE encoding and disconnect cleanup.
+[Custom stream delivery](prepare-your-app-for-production.md#apply-app-request-policy-before-processing)
+
+A separate streaming response implementation owns the result.
 Use `encode_sse` for each event and await `result.aclose()` when the response
 ends, fails, or disconnects. Stop and await any active reader before closing
 the result. Protect cleanup from cancellation so pending store writes can

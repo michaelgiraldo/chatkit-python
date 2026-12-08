@@ -2,11 +2,10 @@
 
 from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager, nullcontext
-from pathlib import Path
 
 from agents import Agent, OpenAIResponsesModel, RunConfig, Runner
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import HTMLResponse
 from openai import AsyncOpenAI
 
 from chatkit.agent_input import simple_to_agent_input
@@ -15,6 +14,7 @@ from chatkit.fastapi import process_request
 from chatkit.server import ChatKitServer
 from chatkit.turns import ResponderEvent, Turn
 from docs.examples.in_memory_thread_store import Context, InMemoryThreadStore
+from docs.examples.quickstart import demo_page
 
 
 class ModelChatKitServer(ChatKitServer[Context]):
@@ -65,8 +65,8 @@ def create_app(
     app = FastAPI(lifespan=lifespan)
 
     @app.get("/")
-    async def index() -> FileResponse:
-        return FileResponse(Path(__file__).with_name("quickstart.html"))
+    async def index() -> HTMLResponse:
+        return demo_page(model_backed=True)
 
     @app.post("/chatkit")
     async def chatkit(request: Request) -> Response:

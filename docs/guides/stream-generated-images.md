@@ -36,8 +36,15 @@ By default, ChatKit stores generated images as a data URL (for example, `data:im
 
 That's convenient for demos, but it can bloat your persisted thread items. In production, you'll usually want to:
 
-- Write the bytes to object storage / a file store
-- Persist only a URL (or a signed URL) on the `GeneratedImageItem`
+- Store the bytes privately under a stable object key and retain a reference
+  to that key from the generated image ID.
+- Use a stable application URL in the `GeneratedImageItem` that checks access
+  before serving the image. If you deliver signed storage URLs directly, mint
+  a fresh one before returning the image to an authorized browser, including
+  on history reload.
+
+Keep the stable object reference for the lifetime of the thread. A signed URL
+issued during generation can expire while the thread is still available.
 
 ### Override `ResponseStreamConverter.base64_image_to_url`
 
@@ -113,10 +120,10 @@ By default, `ThreadItemConverter.generated_image_to_input` sends the generated i
 
 If `item.image.url` is not publicly reachable by the model runtime (for example, it's a private intranet URL, or a localhost URL, or requires cookies), image understanding and image-to-image flows may fail.
 
-Two common fixes:
+Resolve the original object through its stable reference. For each model run:
 
 - Convert the stored image back into a base64 `data:` URL when building model input
-- Generate a temporary public (signed) URL for the duration of the run
+- Generate a fresh signed URL valid for the duration of the run
 
 ### Override `ThreadItemConverter.generated_image_to_input`
 

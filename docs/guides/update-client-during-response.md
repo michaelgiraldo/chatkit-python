@@ -128,6 +128,8 @@ Client tool calls let the agent invoke browser or app callbacks
 while preparing an answer. Register the tool on the client and server. The
 Agents SDK ends its current run at the tool. ChatKit sends the request to the
 browser, and your responder starts a new run with the returned result.
+Use a `ClientToolThreadStore` to persist the callback and its invocation.
+[Store requirements](respond-to-user-message.md#implement-the-client-tool-lifecycle)
 
 Use client effects instead when you do not need to wait for the client callback response for the rest of your response.
 
@@ -208,10 +210,9 @@ const chatkit = useChatKit({
 ### Stream and resume
 
 In `respond(self, turn)`, use `turn.thread` and `turn.context` to construct
-your `AgentContext`, then stream via `stream_agent_response`. ChatKit saves a
-pending client tool call before emitting the request to the browser. The
-agent helper emits a `ThreadItemDoneEvent` for the pending tool item. Use that
-event if you build the tool request directly in a custom responder.
+your `AgentContext`, then stream via `stream_agent_response`. The helper yields
+a server-only `ClientToolRequest`. Turnspan saves the pending call and its
+invocation together, then emits a `ThreadItemDoneEvent` with the browser item.
 
 ChatKit.js posts the callback's return value as `params.result` in the
 existing `threads.add_client_tool_output` operation.
@@ -244,11 +245,9 @@ model state from `turn.input.invocation.model_continuation`.
 | Provider `invocation.call_id` | Associates a function output with its model tool call. |
 
 The browser item carries its name, arguments, status, and output. The
-invocation is a separate record with the private provider data. The
-Agents adapter yields a server-only `ClientToolRequest`. For a custom
+invocation is a separate record with the private provider data. For a custom
 responder, yield `ClientToolRequest(item=display_item, call_id=provider_call_id)`
 and supply `model_continuation` if you use the continuation helper.
-Turnspan saves both records before publishing the display item.
 
 ### Build the next model request
 

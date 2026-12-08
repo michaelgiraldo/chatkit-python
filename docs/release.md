@@ -83,7 +83,7 @@ The source-archive check verifies what a fresh consumer install resolves.
   authenticated request context before deleting its contents or metadata.
   If your app uses custom attachment stores, scope metadata lookup and deletion
   to that context.
-  [Attachment access control](guides/accept-rich-user-input.md#enforce-attachment-access-control) ·
+  [Attachment access control](https://github.com/michaelgiraldo/chatkit-python/blob/fe0844381e373a10f39bc781c2d6b663ae5531f6/docs/guides/accept-rich-user-input.md#enforce-attachment-access-control) ·
   [ChatKit 1.6.6](https://github.com/openai/chatkit-python/releases/tag/v1.6.6)
 - **Agents SDK.** The `agents` extra requires `openai-agents>=0.26.2,<0.27`.
   Refresh your app's lockfile to pick up the per-call approval decision fix.

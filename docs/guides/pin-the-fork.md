@@ -56,11 +56,12 @@ lockfile with a fresh install.
 
 ## Verify the installed build
 
-Replace `COMMIT_SHA` with the same SHA and run this from the app directory with
-the interpreter that runs the app.
+Replace `COMMIT_SHA` with the SHA you pinned. Use the Python interpreter that
+runs your app. If the app uses a virtual environment, activate it first or
+replace `python` with the full path to that environment's interpreter.
 
 ```sh
-uv run --locked --no-sync python - <<'PY'
+python - <<'PY'
 import json
 from importlib.metadata import distribution
 

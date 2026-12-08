@@ -4,6 +4,9 @@
 
 ## Documentation
 
+These guides and API reference describe the checkout that built this site. For
+a stable install, use the matching source docs linked above.
+
 - [Try the demo and connect a model](quickstart.md)
 - [Core concepts](concepts/threads.md)
 - [Respond to a user message](guides/respond-to-user-message.md)

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import HTMLResponse
 
 from chatkit.actions import Action, ActionConfig
 from chatkit.events import (
@@ -32,8 +32,23 @@ from chatkit.widgets import Button, Card, Text
 from docs.examples.in_memory_thread_store import Context, InMemoryThreadStore
 
 _DEMO_PAGE = Path(__file__).with_name("quickstart.html")
+_CANNED_INSTRUCTIONS = (
+    "Try <code>hello</code> for a sample reply, <code>widget</code> for a button, "
+    "or <code>slow</code> to test Stop. After reloading, reopen your thread from "
+    "Conversation history."
+)
+_MODEL_INSTRUCTIONS = (
+    "Send a message to stream a reply from the configured OpenAI model, "
+    "then ask a follow-up in the same conversation."
+)
 _SAVE_WIDGET = "demo.save_widget"
 _SLOW_STEP_SECONDS = 1
+
+
+def demo_page(*, model_backed: bool = False) -> HTMLResponse:
+    instructions = _MODEL_INSTRUCTIONS if model_backed else _CANNED_INSTRUCTIONS
+    page = _DEMO_PAGE.read_text(encoding="utf-8")
+    return HTMLResponse(page.replace("<!-- demo instructions -->", instructions))
 
 
 def demo_widget(*, saved: bool = False) -> WidgetRoot:
@@ -135,8 +150,8 @@ server = MyChatKitServer(store=InMemoryThreadStore())
 
 
 @app.get("/")
-async def index() -> FileResponse:
-    return FileResponse(_DEMO_PAGE, media_type="text/html")
+async def index() -> HTMLResponse:
+    return demo_page()
 
 
 @app.post("/chatkit")

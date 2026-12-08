@@ -12,7 +12,13 @@ Widget actions are specified in the widget definition itself (for example, `Butt
 
 ### Server-handled actions
 
-If you leave the handler unset, the action is delivered to `ChatKitServer.action(thread, action, sender, context)`, where `sender` is the widget item that triggered it when that item is available. Server handling is the right choice when you need to mutate thread state, stream widget or message updates, or start an agent response without a new user message. Record important interactions as hidden context so the model can react on the next turn (for example, “user clicked confirm”), and treat `action.payload` as untrusted input that must be validated and authorized before you persist anything.
+If you leave the handler unset, a streaming action goes to
+`ChatKitServer.action(thread, action, sender, context, *, turn_id)`. The
+`sender` is the widget item when one is available. Use `turn_id` for direct
+store writes so the store can verify that the action still owns the thread.
+The handler can stream widget or message updates and start an agent response.
+Validate and authorize `action.payload` before persisting it. Save important
+interactions as hidden context if the model needs them on the next turn.
 
 ### Client-handled actions
 
@@ -24,11 +30,17 @@ To run a widget action while a response is streaming, set `"streaming": false` i
 
 Return a [`SyncCustomActionResponse`](../api/chatkit/events.md#chatkit.events.SyncCustomActionResponse) with `updated_item` to replace the item in the browser. Call `await self.store.save_item(thread.id, updated_item, context)` if the replacement should survive a reload.
 
-Return `SyncCustomActionResponse()` when the action has no visible update. If the handler returns a `HiddenContextItem` or `SDKHiddenContextItem`, the server sends the same empty JSON reply (`{}`).
+Return `SyncCustomActionResponse()` when the action has no visible update.
+If `updated_item` contains a `HiddenContextItem` or `SDKHiddenContextItem`,
+Turnspan filters it and sends the same empty JSON response (`{}`).
 
 ## Client-sent actions using the chatkit.sendCustomAction() command
 
-Your client integration can also initiate actions directly with `chatkit.sendCustomAction(action, itemId?)`, optionally namespaced to a specific widget item. The server receives these in `ChatKitServer.action` just like a widget-triggered action and can stream widgets, messages, or client effects in response. This pattern is useful when a flow starts outside a widget—or after a client-handled action—but you still want the server to persist results or involve the model.
+Your client integration can also initiate actions directly with
+`chatkit.sendCustomAction(action, itemId?)`, optionally tied to a widget item.
+Streaming calls use `ChatKitServer.action` and can yield widgets, messages, or
+client effects. Use this when a flow starts outside a widget or after a
+client-handled action.
 
 ## Related guides
 

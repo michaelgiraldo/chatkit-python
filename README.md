@@ -9,9 +9,9 @@ Coming from OpenAI's repository? Install `openai-chatkit` from this fork
 and import its modules through `chatkit`. Turnspan requires Python 3.14 or
 newer. Application responders implement `respond(self, turn: Turn)`.
 The Agents SDK and FastAPI adapters are optional extras.
-Use a fresh thread store for your first setup. The
-[server guide](https://michaelgiraldo.github.io/chatkit-python/guides/respond-to-user-message/)
-shows how to wire the responder and storage.
+Use a fresh thread store for your first setup. Follow the server guide that
+matches the code you install. For a stable release, use the source docs linked
+in [Install Turnspan in an app](#install-turnspan-in-an-app).
 
 ## Try the demo
 
@@ -39,7 +39,7 @@ python -m pip install 'openai-chatkit[agents,fastapi] @ https://github.com/micha
 
 Omit `[agents,fastapi]` for the core server alone. Add `templates` to the
 extras if your app loads `.widget` files. See the
-[docs at the release commit](https://github.com/michaelgiraldo/chatkit-python/tree/fe0844381e373a10f39bc781c2d6b663ae5531f6/docs)
+[source docs at the release commit](https://github.com/michaelgiraldo/chatkit-python/tree/fe0844381e373a10f39bc781c2d6b663ae5531f6/docs)
 for the matching Python and storage contracts.
 
 **Upgrading from Turnspan 10?** Apps using the `agents` extra should refresh
@@ -65,8 +65,9 @@ python -m pip install '.[agents,fastapi]'
 
 ## Documentation
 
-Use the [rendered documentation from main](https://michaelgiraldo.github.io/chatkit-python/)
-for guides and the [generated API reference](https://michaelgiraldo.github.io/chatkit-python/api/chatkit/).
+The [rendered guides](https://michaelgiraldo.github.io/chatkit-python/) and
+[API reference](https://michaelgiraldo.github.io/chatkit-python/api/chatkit/)
+follow `main` and may describe unreleased changes.
 Use the [release notes](https://github.com/michaelgiraldo/chatkit-python/releases)
 and their pinned source links for version-specific instructions.
 

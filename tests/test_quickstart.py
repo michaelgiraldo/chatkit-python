@@ -84,12 +84,16 @@ def test_quickstart_runs_two_turns_and_reloads_without_attachment_storage(monkey
         assert items[3]["content"][0]["text"] == "Hello, world!"
 
 
-def test_quickstart_serves_the_official_client_and_saves_widget_actions():
+def test_quickstart_serves_the_official_client_and_saves_widget_actions(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with TestClient(app) as client:
         page = client.get("/")
         assert page.status_code == 200
         assert page.headers["content-type"].startswith("text/html")
         assert "<openai-chatkit>" in page.text
+        assert "<code>widget</code>" in page.text
+        assert "<code>slow</code>" in page.text
+        assert "from the configured OpenAI model" not in page.text
         assert 'new URL("/chatkit", window.location.href)' in page.text
         assert (
             "https://cdn.platform.openai.com/deployments/chatkit/chatkit.js"
@@ -181,6 +185,15 @@ async def test_model_quickstart_streams_and_reuses_saved_history(monkeypatch):
                 transport=httpx2.ASGITransport(app=model_app), base_url="http://test"
             ) as client,
         ):
+            page = await client.get("/")
+            assert page.status_code == 200
+            assert page.headers["content-type"].startswith("text/html")
+            assert "<openai-chatkit>" in page.text
+            assert "from the configured OpenAI model" in page.text
+            assert "<code>widget</code>" not in page.text
+            assert "<code>slow</code>" not in page.text
+            assert not model_requests
+
             first = await client.post(
                 "/chatkit",
                 json={
