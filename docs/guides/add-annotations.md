@@ -8,10 +8,10 @@ When you stream a Responses run through `stream_agent_response`, ChatKit automat
 
 Provide the model with citable evidence via tools to receive citation annotations, most commonly:
 
-- `FileSearchTool` for uploaded documents (emits `file_citation` / `container_file_citation`)
+- `FileSearchTool` for uploaded documents (emits `file_citation`)
 - `WebSearchTool` for live URLs (emits `url_citation`)
 
-No additional server-side wiring is required beyond calling `stream_agent_response`. If the model emits citation annotations from tool usage, ChatKit will forward them automatically as `Annotation` objects on the corresponding content parts.
+Use the default streaming delivery to forward these annotations. The `reviewed_text` delivery mode publishes the final text without annotations.
 
 ### Customize how citations are converted
 
@@ -68,10 +68,10 @@ You can also return an `EntitySource` instead of a `FileSource` to control the i
 
 ## Attach sources manually
 
-If you build assistant messages yourself, include annotations on each `AssistantMessageContent` item.
+If you build assistant messages in `respond`, include annotations on each relevant `AssistantMessageContent` item.
 
 ```python
-from datetime import datetime
+from datetime import UTC, datetime
 from chatkit.events import ThreadItemDoneEvent
 from chatkit.models import (
     Annotation,
@@ -98,9 +98,9 @@ annotations = [
 
 yield ThreadItemDoneEvent(
     item=AssistantMessageItem(
-        id=self.store.generate_item_id("message", thread, context),
-        thread_id=thread.id,
-        created_at=datetime.now(),
+        id=self.store.generate_item_id("message", turn.thread, turn.context),
+        thread_id=turn.thread.id,
+        created_at=datetime.now(UTC),
         content=[AssistantMessageContent(text=text, annotations=annotations)],
     )
 )
@@ -120,7 +120,7 @@ Entity annotations support a few UI-focused fields:
 - `interactive=True`: Wires the annotation to client-side callbacks (`ChatKitOptions.entities.onClick` and `ChatKitOptions.entities.onRequestPreview`).
 
 ```python
-from datetime import datetime
+from datetime import UTC, datetime
 from chatkit.events import ThreadItemDoneEvent
 from chatkit.models import (
     Annotation,
@@ -150,9 +150,9 @@ annotations = [
 
 yield ThreadItemDoneEvent(
     item=AssistantMessageItem(
-        id=self.store.generate_item_id("message", thread, context),
-        thread_id=thread.id,
-        created_at=datetime.now(),
+        id=self.store.generate_item_id("message", turn.thread, turn.context),
+        thread_id=turn.thread.id,
+        created_at=datetime.now(UTC),
         content=[
             AssistantMessageContent(
                 text=text,
@@ -163,4 +163,4 @@ yield ThreadItemDoneEvent(
 )
 ```
 
-Provide richer previews and navigation by handling [`entities.onRequestPreview`](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/entitiesoption/#onrequestpreview) and [`entities.onClick`](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/entitiesoption/#onclick) in ChatKit.js. These callbacks are only invoked for entity annotations with `interactive=True`; use the `data` payload to pass entity information and deep link into your app.
+For annotations with `interactive=True`, use [`entities.onClick`](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/entitiesoption/#onclick) for navigation. Return `{ preview: widget }` with a `Basic` widget, or `{ preview: null }`, from [`entities.onRequestPreview`](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/entitiesoption/#onrequestpreview). The browser receives the `data` payload, so include only values the user can see.

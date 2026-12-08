@@ -23,13 +23,18 @@ archive_action = Action[ArchiveName, None].create(None)
 
 ## Widget actions
 
-Widget actions are specified in the widget definition itself (for example, `Button.onClickAction`), so every interaction carries a typed action payload plus the widget item that fired it. By default actions are routed to the server, but you can set `handler: "client"` when you want to intercept the action in the browser first.
+Configure a widget action on a component such as `Button.onClickAction`.
+The server receives the action name, its optional payload, and the sender
+when the client supplies a widget item ID. Actions go to the server by
+default. Set `handler: "client"` to handle an action in the browser.
 
 ### Server-handled actions
 
 Set `supports_streaming_actions = True` on your server subclass and handle
 `WidgetActionTurn` in `respond(turn)`. Read the incoming action and optional
-widget from `turn.input.action` and `turn.input.sender`. Use `turn.id` for
+widget from `turn.input.action` and `turn.input.sender`. The FastAPI adapter
+returns HTTP 422 for streaming widget actions if the server has left them
+disabled. Use `turn.id` for
 direct store writes so the store can verify that the action still owns the
 thread. The handler can stream widget or message updates and start an agent
 response. Validate and authorize the payload before persisting it. Save

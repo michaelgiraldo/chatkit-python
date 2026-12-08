@@ -271,11 +271,15 @@ and encoding immediate results with `encode_message`.
 To observe or buffer typed events while keeping Turnspan's SSE framing and
 disconnect cleanup, subclass `ChatKitStreamingResponse`, override
 `stream_events(self, result)`, and return your subclass instance from the
-route when the server returns a `StreamingResult`:
+route when the server returns a `StreamingResult`. This example calls an
+app-supplied `observe_event` function for each event.
 
 ```python
+from collections.abc import AsyncIterator
+
 from fastapi import Response
 
+from chatkit.events import ThreadStreamEvent
 from chatkit.fastapi import ChatKitStreamingResponse
 from chatkit.protocol import encode_message
 from chatkit.requests import ChatKitReq
@@ -283,7 +287,9 @@ from chatkit.server import StreamingResult
 
 
 class ObservedResponse(ChatKitStreamingResponse):
-    async def stream_events(self, result):
+    async def stream_events(
+        self, result: StreamingResult
+    ) -> AsyncIterator[ThreadStreamEvent]:
         async for event in result:
             observe_event(event)
             yield event
@@ -292,16 +298,22 @@ class ObservedResponse(ChatKitStreamingResponse):
 async def custom_response(operation: ChatKitReq, context: RequestContext) -> Response:
     result = await server.process(operation, context)
     if isinstance(result, StreamingResult):
-        return ObservedResponse(result)
+        try:
+            return ObservedResponse(result)
+        except BaseException:
+            await result.aclose()
+            raise
     return Response(content=encode_message(result), media_type="application/json")
 ```
 
 When the response runs, it closes both the event iterator and the result.
 Close the result yourself if the endpoint exits before handing it to the
-response. If you implement the HTTP response yourself, encode each event
-with `encode_sse`. On completion, failure, or disconnect, stop and await any
-active reader before calling `result.aclose()`. Protect cleanup from
-cancellation so pending store writes can finish.
+response. If you implement the HTTP response yourself, consume the stream inside
+`async with result` and encode each event with `encode_sse`. Before closing
+from another task, cancel and await the active reader. Protect cleanup from
+cancellation so pending store writes can finish. After the stream ends or
+closes, `result.final_state` reports the state returned by turn persistence.
+[Closing a stream](../concepts/thread-stream-events.md#closing-a-stream)
 
 ### Check thread history with a signed visitor session
 
@@ -315,7 +327,8 @@ uv run --locked --isolated --no-dev --extra fastapi --with httpx2 python -m docs
 It runs a FastAPI route and SQLite store under Uvicorn on a loopback port,
 with temporary signed test identities. The client closes an HTTP stream
 mid-reply. The smoke test reloads the partial reply, verifies owner isolation,
-and sends a follow-up message.
+and sends a follow-up message. It also exercises a cancelled widget action and
+a subsequent action that completes.
 Use the same checks with your application's store factory and session flow.
 
 After deploying, list threads through the same HTTPS endpoint the browser uses.

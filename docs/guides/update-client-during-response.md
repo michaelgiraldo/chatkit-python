@@ -14,7 +14,9 @@ Use `ProgressUpdateEvent` when you need lightweight, real-time status. These upd
 
 ### From tools
 
-Inside a tool, use `AgentContext.stream` to enqueue progress events. They are delivered to the client immediately and are not persisted as thread items.
+Inside a tool, use `AgentContext.stream` to enqueue progress events. In streaming
+mode, `stream_agent_response` forwards them alongside the reply. Progress stays
+out of the stored thread history.
 
 ```python
 from agents import RunContextWrapper, function_tool
@@ -35,19 +37,19 @@ async def ingest_files(ctx: RunContextWrapper[AgentContext], paths: list[str]):
     await ctx.context.stream(ProgressUpdateEvent(icon="check", text="Done"))
 ```
 
-`stream_agent_response` will forward these events for you alongside any assistant text or tool call updates.
-
 ### From custom pipelines
 
-Custom pipelines can yield `ProgressUpdateEvent` directly from `respond` or
-`action`. This example uses your app's `RequestContext`, `search_tickets`, and
-`stream_summary` helpers. `stream_summary` yields ChatKit events.
+Custom pipelines can yield `ProgressUpdateEvent` directly from `respond`,
+including while handling a `WidgetActionTurn`. This example uses your app's
+`RequestContext`, `search_tickets`, and `stream_summary` helpers.
+`stream_summary` is an async generator of ChatKit events.
 
 ```python
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 
-from chatkit.turns import Turn
 from chatkit.events import ProgressUpdateEvent, ThreadStreamEvent
+from chatkit.turns import Turn
 
 
 async def respond(self, turn: Turn[RequestContext]) -> AsyncIterator[ThreadStreamEvent]:
@@ -55,8 +57,9 @@ async def respond(self, turn: Turn[RequestContext]) -> AsyncIterator[ThreadStrea
     results = await search_tickets(turn.context)
 
     yield ProgressUpdateEvent(icon="square-code", text="Generating summary...")
-    async for event in stream_summary(results):
-        yield event
+    async with aclosing(stream_summary(results)) as events:
+        async for event in events:
+            yield event
 ```
 
 Use short, action-oriented messages and throttle updates to meaningful stages instead of every percent to avoid noisy streams.
@@ -105,12 +108,13 @@ async def highlight_text(ctx: RunContextWrapper[AgentContext], index: int, lengt
 
 ### Handle the client effect in ChatKit.js
 
-Register a client effect handler when initializing ChatKit on the client:
+Register `onEffect` with React's `useChatKit`, or listen for `chatkit.effect`
+on the web component. [React hook reference](https://openai.github.io/chatkit-js/quick-reference/use-chatkit/)
 
 ```ts
 const chatkit = useChatKit({
   // ...
-  onEffect: async ({name, data}) => {
+  onEffect: ({name, data}) => {
     if (
       name === "highlight_text" &&
       typeof data?.index === "number" &&
@@ -137,7 +141,8 @@ Use client effects instead when you do not need to wait for the client callback 
 
 Annotate the tool with the Agents SDK's `ToolContext` and call
 `ctx.context.request_client_tool(ctx, ...)` to tie the browser callback to
-the model invocation. Include the client tool in `stop_at_tool_names`.
+the model invocation. Include the client tool in `stop_at_tool_names`. The
+example uses your application's `my_project` helper to supply the project ID.
 `StopAtTools` ends the current run after tool execution. It can execute server
 tools from the same response, and Turnspan preserves their outputs for
 continuation. Turnspan accepts one browser tool invocation per run.
@@ -166,7 +171,7 @@ async def get_selected_canvas_nodes(ctx: ToolContext[AgentContext]) -> None:
 
 
 assistant = Agent[AgentContext](
-    ...,
+    name="Canvas assistant",
     tools=[get_selected_canvas_nodes],
     tool_use_behavior=StopAtTools(stop_at_tool_names=[get_selected_canvas_nodes.name]),
 )

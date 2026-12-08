@@ -6,8 +6,9 @@ you build your app. The installed package's source URL identifies the commit.
 ## Lock the fork as an app dependency
 
 Choose a version from the [published releases](https://github.com/michaelgiraldo/chatkit-python/releases)
-or a reviewed commit on the maintained branch. Open the commit on GitHub and
-copy its full SHA. In your app's `pyproject.toml`, keep `openai-chatkit` in
+and copy the full source commit SHA shown in its release notes. For a
+development build, use the full SHA of the reviewed commit and its matching
+guides. In your app's `pyproject.toml`, keep `openai-chatkit` in
 the `dependencies` list. If you specify an exact version there, use the
 version declared by the chosen commit. Add this uv source, replacing
 `COMMIT_SHA` with the full SHA.
@@ -35,8 +36,8 @@ your build so it installs the reviewed dependency graph.
 
 ## Upgrade from Turnspan 11
 
-Review the [Turnspan 12 migration notes](../release.md#upgrading-from-turnspan-11)
-for the APIs your app uses. Try the candidate against your existing lock,
+Review the [published Turnspan 12 migration notes](https://github.com/michaelgiraldo/chatkit-python/blob/0fa1d4181b1ade8a07420e6b4516f9179fb7abfc/docs/release.md#upgrading-from-turnspan-11)
+for the APIs your app uses. Try the upgrade against your existing lock,
 then run [signed thread-list and stream-disconnect checks](prepare-your-app-for-production.md#check-thread-history-with-a-signed-visitor-session)
 through your app's actual route and store factory.
 

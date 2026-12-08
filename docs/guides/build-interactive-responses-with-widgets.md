@@ -131,10 +131,11 @@ from chatkit.widget_models import WidgetRoot
 
 @function_tool
 async def draft_message_to_harry(ctx: RunContextWrapper[AgentContext]):
-    # message_generator is your model/tool function that streams text
-    message_result = Runner.run_streamed(message_generator, "Draft a message to Harry.")
-
     async def widget_generator() -> AsyncGenerator[WidgetRoot, None]:
+        # message_generator is an Agents SDK Agent configured to draft messages.
+        message_result = Runner.run_streamed(
+            message_generator, "Draft a message to Harry."
+        )
         message = ""
         try:
             async for event in message_result.stream_events():
@@ -211,7 +212,7 @@ a user message.
 
 ```python
 from contextlib import aclosing
-from datetime import datetime
+from datetime import UTC, datetime
 
 from chatkit.errors import CustomStreamError
 from chatkit.models import HiddenContextItem
@@ -240,7 +241,7 @@ class MyChatKitServer(ChatKitServer[RequestContext]):
             hidden = HiddenContextItem(
                 id=self.store.generate_item_id("message", thread, context),
                 thread_id=thread.id,
-                created_at=datetime.now(),
+                created_at=datetime.now(UTC),
                 content=f"User sent message: {text}",
             )
             await self.store.add_thread_item(
@@ -266,7 +267,10 @@ Treat action payloads as untrusted input from the client.
 
 ### Handle actions on the client
 
-Provide [`widgets.onAction`](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/widgetsoption) when creating ChatKit on the client; you can still forward follow-up actions to the server from your `onAction` callback with the `sendCustomAction()` command if needed.
+Provide `widgets.onAction` when creating ChatKit on the client. Use
+`sendCustomAction()` to follow local work with a server action. In this
+example `saveProfile` is an app helper that validates the submitted fields
+and returns a JSON object. [ChatKit.js widget options](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/widgetsoption/)
 
 ```ts
 const chatkit = useChatKit({
@@ -274,13 +278,13 @@ const chatkit = useChatKit({
   widgets: {
     onAction: async (action, widgetItem) => {
       if (action.type === "save_profile") {
-        const result = await saveProfile(action.payload);
+        const result = await saveProfile(action.payload ?? {});
 
         // Optionally invoke a server action after client-side work completes.
         await chatkit.sendCustomAction(
           {
             type: "save_profile_complete",
-            payload: {...result, user_id: action.payload.user_id},
+            payload: result,
           },
           widgetItem.id,
         );
@@ -292,6 +296,7 @@ const chatkit = useChatKit({
 
 On the server, handle the `save_profile_complete` action in the
 `WidgetActionTurn` branch of `respond` to stream refreshed widgets or messages.
+Use the authenticated `turn.context` for the visitor's identity.
 
 ### Control loading behavior
 
@@ -402,7 +407,9 @@ class MyChatKitServer(ChatKitServer[RequestContext]):
 
 `Form` uses basic native form validation; it enforces `required` and `pattern` on configured fields and blocks submission when any field is invalid.
 
-We may add new validation modes with better UX, more expressive validation, and custom error display. Until then, widgets are not a great medium for complex forms with tricky validation. If you need this, a better pattern is to use client-side action handling to trigger a modal, show a custom form there, then pass the result back into ChatKit with `sendCustomAction`.
+For custom validation or inline errors, open an application form from a
+client-side action and submit its result with `sendCustomAction`. Validate the
+submitted payload on the server.
 
 ### Treating `Card` as a `Form`
 

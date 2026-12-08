@@ -6,7 +6,7 @@ application, follow [Install Turnspan in an app](index.md#install-turnspan-in-an
 
 ## Run your ChatKit server
 
-Install `uv`, then run this command from the root of the checkout.
+Install `uv` and `make`, then run this command from the root of the checkout.
 
 ```sh
 make demo
@@ -17,7 +17,8 @@ official ChatKit browser client from its CDN and sends requests to
 `/chatkit` on the same local server. To use a different port, run
 `make demo DEMO_PORT=8001` and open that port in the browser.
 
-You can also start the demo with Python 3.14 and pip.
+You can also install the checkout into a Python 3.14 or 3.15 virtual
+environment and start the demo with pip.
 
 ```sh
 python -m pip install '.[fastapi]'
@@ -38,7 +39,8 @@ python -m uvicorn docs.examples.quickstart:app --host 127.0.0.1 --port 8000
 
 The [runnable backend](examples/quickstart.py) receives every ChatKit
 request at `/chatkit`. Its `ChatKitServer.respond(turn)` yields events for
-a `Turn` with the thread, trigger, and request context. The endpoint calls
+a `Turn` with the thread, trigger, and request context. The widget button
+starts a `WidgetActionTurn`, handled by the same responder. The endpoint calls
 `chatkit.fastapi.process_request(server, request, context={})`. The adapter
 closes streams on disconnect and returns JSON errors for invalid requests,
 missing resources, and conflicting thread state.
@@ -72,7 +74,7 @@ curl --no-buffer --fail-with-body http://127.0.0.1:8000/chatkit \
 ```
 
 Look for a `thread.item.done` event with `item.type` set to `assistant_message`
-and the text `Hello, world!`. The hardcoded responder runs without an API key.
+and the text `Hello, world!`. The sample responder runs without an API key.
 
 ## Generate model responses
 

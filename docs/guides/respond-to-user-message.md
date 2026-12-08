@@ -73,7 +73,7 @@ class MyChatKitServer(ChatKitServer[MyRequestContext]):
         )
 ```
 
-`Turn.input` distinguishes the four ways ChatKit starts or continues a response.
+`Turn.input` identifies what started or continued the response.
 
 | Input | Payload |
 | --- | --- |
@@ -81,6 +81,7 @@ class MyChatKitServer(ChatKitServer[MyRequestContext]):
 | `ClientToolTurn` | The saved display item in `.tool_call` and its private `.invocation`. |
 | `StructuredInputTurn` | The answered or skipped structured input `.item`. |
 | `RetryTurn` | The existing user `.message` that starts the retry. |
+| `WidgetActionTurn` | The incoming `.action` and optional widget `.sender`. Enable it with `supports_streaming_actions = True`. |
 
 ### Prepare new messages before saving them
 
@@ -119,7 +120,8 @@ and [structured results](#save-structured-tool-results-after-a-turn).
 Use `store.load_turn_state(thread_id, turn_id, context)` to inspect the
 persisted milestones. If you own a `StreamingResult`, read
 `result.final_state` after consuming or closing it to get the state from
-finalization without another store read. A saved trigger or callback first
+finalization without another store read. It remains `None` if no turn was
+accepted or the turn record was deleted. A saved trigger or callback first
 records `ACCEPTED`.
 The server records `RUNNING` when it starts processing the stream. Closing
 it before that transition records `ABANDONED`, and the hook runs only for
@@ -203,10 +205,13 @@ checkpoints with the same or a newer compatible Agents SDK.
 
 Expose a single `/chatkit` endpoint. Install the `fastapi` extra to use the
 adapter with your `MyChatKitServer` instance. Construct the request context
-in your app and pass it into the adapter.
+in your app and pass it into the adapter. Supply your application's store and
+an authentication dependency that returns the verified user ID.
 
 ```python
-from fastapi import FastAPI, Request, Response
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Request, Response
 
 from chatkit.fastapi import process_request
 
@@ -216,17 +221,18 @@ server = MyChatKitServer(store)
 
 
 @app.post("/chatkit")
-async def chatkit_endpoint(request: Request) -> Response:
-    # Build a per-request context from the incoming HTTP request.
-    context = MyRequestContext(user_id="abc123")
-
+async def chatkit_endpoint(
+    request: Request,
+    user_id: Annotated[str, Depends(get_current_user_id)],
+) -> Response:
+    context = MyRequestContext(user_id=user_id)
     return await process_request(server, request, context)
 ```
 
 The adapter serves JSON or an SSE stream. It returns HTTP 400 for malformed
 JSON, HTTP 422 for an invalid or unsupported operation, HTTP 404 for a
 missing resource, and HTTP 409 for a conflict with the current thread state.
-Once streaming starts, ChatKit sends error events in the SSE response.
+During a stream, ChatKit can report responder errors as SSE error events.
 [FastAPI adapter reference](../api/chatkit/fastapi.md)
 
 For custom HTTP delivery, call `server.process(operation, context)` directly
@@ -246,7 +252,7 @@ store methods.
 ```python
 from chatkit.protocol import parse_request
 
-context = MyRequestContext(user_id="abc123")
+context = MyRequestContext(user_id=authenticated_user_id)
 result = await server.process(parse_request(await request.body()), context)
 ```
 
@@ -315,7 +321,9 @@ operation and reclaim inactive records separately under your retention
 policy. Test retrying a history larger than a single write batch.
 
 To support uploads, pass `AttachmentStores` with an `AttachmentMetadataStore`
-for records and an `AttachmentStore` for file operations.
+for records. Use an `AttachmentStore` for direct uploads or a
+`TwoPhaseAttachmentStore` when ChatKit registers an upload before the client
+sends its bytes.
 [Attachment setup](accept-rich-user-input.md#configure-an-upload-strategy)
 
 ### Implement the client tool lifecycle
@@ -363,6 +371,8 @@ model-history access and retention rules to that record.
 
 Store implementations can use the [in-memory](../examples/in_memory_thread_store.py)
 and [SQLite](../examples/sqlite_thread_store.py) examples as references.
+The in-memory store shares its history across contexts for single-user demos.
+The SQLite example scopes history and callbacks by authenticated owner.
 Test concurrent claims and verify that cancellation and completion remain
 effective after reopening durable storage. Treat the returned tool output
 as client input before using it in any application decision.
@@ -742,7 +752,7 @@ async with aclosing(
 ```
 
 The visitor receives one completed assistant item containing the exact string
-that passed review. A successful empty answer leaves the transcript unchanged.
+that passed review. A successful empty answer adds no assistant item.
 If a check rejects, raises an error, or is cancelled, the candidate stays out
 of the ChatKit response and transcript. The adapter requires a successful
 output guardrail result for the final text. A run without one fails.

@@ -21,8 +21,8 @@ ChatKit exposes lifecycle events for thread loading and response streaming. Use 
 ## Wire it all together in `useChatKit`
 
 This React inbox mirrors thread changes and loading state. Supply your app's
-`Toolbar` and persist `onActiveThreadChange` in your router or session state.
-Pass the saved ID back as `savedThreadId` when mounting a new instance.
+`Toolbar`, persist the ID reported by `onActiveThreadChange`, and pass it back
+as `savedThreadId` when mounting a new instance.
 
 ```tsx
 import {useState} from "react";
@@ -33,12 +33,15 @@ export function Inbox({
   domainKey,
   savedThreadId,
   onActiveThreadChange,
+  onCommandError,
 }: {
   backendUrl: string;
   domainKey: string;
   savedThreadId: string | null;
   onActiveThreadChange: (threadId: string | null) => void;
+  onCommandError: (error: unknown) => void;
 }) {
+  const [isReady, setIsReady] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isResponding, setIsResponding] = useState(false);
   const {
@@ -50,6 +53,7 @@ export function Inbox({
     api: {url: backendUrl, domainKey},
     initialThread: savedThreadId,
 
+    onReady: () => setIsReady(true),
     onThreadChange: ({threadId}) => onActiveThreadChange(threadId),
 
     onThreadLoadStart: () => setIsLoading(true),
@@ -59,17 +63,21 @@ export function Inbox({
     onResponseEnd: () => setIsResponding(false),
   });
 
-  const isBusy = isLoading || isResponding;
+  const canRunCommand = isReady && !isLoading && !isResponding;
 
   return (
     <>
       <Toolbar
-        disabled={isBusy}
-        onNewThread={() => !isBusy && setThreadId(null)}
-        onFocusComposer={() => !isBusy && focusComposer()}
-        onSendQuickMessage={(text) =>
-          !isBusy && sendUserMessage({text})
-        }
+        disabled={!canRunCommand}
+        onNewThread={() => {
+          if (canRunCommand) void setThreadId(null).catch(onCommandError);
+        }}
+        onFocusComposer={() => {
+          if (canRunCommand) void focusComposer().catch(onCommandError);
+        }}
+        onSendQuickMessage={(text: string) => {
+          if (canRunCommand) void sendUserMessage({text}).catch(onCommandError);
+        }}
       />
       <ChatKit control={control} />
     </>
@@ -79,13 +87,10 @@ export function Inbox({
 
 ## Guard imperative helpers when ChatKit is busy
 
-Commands such as `sendUserMessage`, `focusComposer`, and `setThreadId` can reject if called during a thread load or while a response is streaming.
-
-Use your mirrored `isLoading` / `isResponding` state to:
-
-- Avoid calling commands when ChatKit is busy (as in the example above).
-- Disable your own buttons or menu items until ChatKit finishes.
-- Show “working…” affordances that line up with the actual ChatKit lifecycle.
+Commands such as `sendUserMessage`, `focusComposer`, and `setThreadId` return
+promises. Wait for `onReady`, use your mirrored loading and response state, and
+handle rejected promises in the host app. Disable your command controls
+while ChatKit is busy and show loading feedback based on its lifecycle events.
 
 ## Hook in your own UI state
 
