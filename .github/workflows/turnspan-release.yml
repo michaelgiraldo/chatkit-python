@@ -38,7 +38,11 @@ jobs:
             exit 1
           fi
 
-          merge_base="$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_SHA...main" \
+          api_headers=(
+            --header 'Accept: application/vnd.github+json'
+            --header 'X-GitHub-Api-Version: 2026-03-10'
+          )
+          merge_base="$(gh api "${api_headers[@]}" "repos/$GITHUB_REPOSITORY/compare/$RELEASE_SHA...main" \
             --jq '.merge_base_commit.sha')"
           if [[ "$merge_base" != "$RELEASE_SHA" ]]; then
             echo 'The release commit must be reachable from main.' >&2
@@ -46,7 +50,8 @@ jobs:
           fi
 
           ci_url="$(
-            gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            gh api "${api_headers[@]}" --paginate --method GET \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
               -f branch=main -f head_sha="$RELEASE_SHA" -F per_page=100 \
               --jq '.workflow_runs[]' |
               jq -rs --arg sha "$RELEASE_SHA" '

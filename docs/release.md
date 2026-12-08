@@ -79,6 +79,8 @@ SDK version pair.
 - Pin the CI and release verifier to uv `0.13.13` and verify the download
   checksum. Allow local checks to select an installed Python through uv's
   interpreter preference.
+- Use GitHub REST API version `2026-03-10` for release ancestry and CI
+  verification.
 
 ### Upgrading from Turnspan 13
 
