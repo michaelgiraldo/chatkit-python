@@ -2,12 +2,11 @@ import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import HTMLResponse
 
-from chatkit.actions import Action, ActionConfig
+from chatkit.actions import ActionConfig
 from chatkit.events import (
     AssistantMessageContentPartAdded,
     AssistantMessageContentPartTextDelta,
@@ -21,12 +20,11 @@ from chatkit.fastapi import process_request
 from chatkit.models import (
     AssistantMessageContent,
     AssistantMessageItem,
-    ThreadMetadata,
     UserMessageTextContent,
     WidgetItem,
 )
 from chatkit.server import ChatKitServer
-from chatkit.turns import RetryTurn, Turn, UserMessageTurn
+from chatkit.turns import RetryTurn, Turn, UserMessageTurn, WidgetActionTurn
 from chatkit.widget_models import WidgetRoot
 from chatkit.widgets import Button, Card, Text
 from docs.examples.in_memory_thread_store import Context, InMemoryThreadStore
@@ -66,7 +64,17 @@ def demo_widget(*, saved: bool = False) -> WidgetRoot:
 
 
 class MyChatKitServer(ChatKitServer[Context]):
+    supports_streaming_actions = True
+
     async def respond(self, turn: Turn[Context]) -> AsyncIterator[ThreadStreamEvent]:
+        if isinstance(turn.input, WidgetActionTurn):
+            action, sender = turn.input.action, turn.input.sender
+            if action.type == _SAVE_WIDGET and sender is not None:
+                yield ThreadItemReplacedEvent(
+                    item=sender.model_copy(update={"widget": demo_widget(saved=True)})
+                )
+            return
+
         parts = (
             turn.input.message.content
             if isinstance(turn.input, (UserMessageTurn, RetryTurn))
@@ -129,20 +137,6 @@ class MyChatKitServer(ChatKitServer[Context]):
                 **fields,
             ),
         )
-
-    async def action(
-        self,
-        thread: ThreadMetadata,
-        action: Action[str, Any],
-        sender: WidgetItem | None,
-        context: Context,
-        *,
-        turn_id: str,
-    ) -> AsyncIterator[ThreadStreamEvent]:
-        if action.type == _SAVE_WIDGET and sender is not None:
-            yield ThreadItemReplacedEvent(
-                item=sender.model_copy(update={"widget": demo_widget(saved=True)})
-            )
 
 
 app = FastAPI()

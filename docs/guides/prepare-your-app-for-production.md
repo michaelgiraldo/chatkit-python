@@ -260,12 +260,48 @@ async def chatkit_endpoint(
     return await process_operation(server, operation, context)
 ```
 
-For custom stream delivery, pass a `ChatKitStreamingResponse` subclass as the
-response factory via `streaming_response=YourResponse` on either processing
-helper. Override `stream_events(self, result)` to observe typed events or delay
-a terminal event until app cleanup finishes. Yield `ThreadStreamEvent` objects
-from this hook. The response encodes the events as SSE and closes the original
-result and the custom iterator on disconnect.
+### Own custom HTTP delivery
+
+The FastAPI processing helpers return Turnspan's SSE response for streaming
+operations. If your endpoint needs custom buffering or send deadlines, call
+`server.process(operation, context)` directly after applying its request policy.
+The endpoint is responsible for mapping operation errors to HTTP responses
+and encoding immediate results with `encode_message`.
+
+To observe or buffer typed events while keeping Turnspan's SSE framing and
+disconnect cleanup, subclass `ChatKitStreamingResponse`, override
+`stream_events(self, result)`, and return your subclass instance from the
+route when the server returns a `StreamingResult`:
+
+```python
+from fastapi import Response
+
+from chatkit.fastapi import ChatKitStreamingResponse
+from chatkit.protocol import encode_message
+from chatkit.requests import ChatKitReq
+from chatkit.server import StreamingResult
+
+
+class ObservedResponse(ChatKitStreamingResponse):
+    async def stream_events(self, result):
+        async for event in result:
+            observe_event(event)
+            yield event
+
+
+async def custom_response(operation: ChatKitReq, context: RequestContext) -> Response:
+    result = await server.process(operation, context)
+    if isinstance(result, StreamingResult):
+        return ObservedResponse(result)
+    return Response(content=encode_message(result), media_type="application/json")
+```
+
+When the response runs, it closes both the event iterator and the result.
+Close the result yourself if the endpoint exits before handing it to the
+response. If you implement the HTTP response yourself, encode each event
+with `encode_sse`. On completion, failure, or disconnect, stop and await any
+active reader before calling `result.aclose()`. Protect cleanup from
+cancellation so pending store writes can finish.
 
 ### Check thread history with a signed visitor session
 

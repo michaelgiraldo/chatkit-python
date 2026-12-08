@@ -38,10 +38,10 @@ Set [`ChatKitOptions.api.uploadStrategy`](https://openai.github.io/chatkit-js/ap
 - **Two-phase** uploads first register an attachment with ChatKit. The returned record contains an `upload_descriptor` that tells the client where to upload the bytes.
 
 For either strategy, pass two distinct adapters together as `attachments`
-when constructing the server. The file adapter subclasses `AttachmentStore`
-and handles file operations. The metadata adapter subclasses
-`AttachmentMetadataStore` and saves, loads, and deletes attachment records.
-Your thread store can also serve as the metadata adapter.
+when constructing the server. Subclass `AttachmentStore` for direct uploads
+or `TwoPhaseAttachmentStore` for two-phase uploads. The metadata adapter
+subclasses `AttachmentMetadataStore` and saves, loads, and deletes attachment
+records. Your thread store can also serve as the metadata adapter.
 
 ```python
 from chatkit.store import AttachmentStores
@@ -122,9 +122,10 @@ server-side size and MIME type limits in `upload_to_blob_store`.
 
 ### Two-phase upload
 
-Implement `AttachmentStore.create_attachment` to return an attachment with an
-upload descriptor. ChatKit saves the returned record in the metadata store.
-The client then uploads the bytes using the descriptor.
+Implement `TwoPhaseAttachmentStore.create_attachment` to return an attachment
+with an upload descriptor. ChatKit saves the returned record in the metadata
+store. The client then uploads the bytes using the descriptor. A two-phase
+request to a direct-only adapter returns HTTP 422 in the FastAPI integration.
 
 Client configuration:
 
@@ -139,12 +140,12 @@ Example two-phase store issuing a multipart upload URL:
 ```python
 from pydantic import AnyUrl
 
-from chatkit.store import AttachmentStore
 from chatkit.models import Attachment, AttachmentUploadDescriptor, FileAttachment
 from chatkit.requests import AttachmentCreateParams
+from chatkit.store import TwoPhaseAttachmentStore
 
 
-class BlobAttachmentStore(AttachmentStore[RequestContext]):
+class BlobAttachmentStore(TwoPhaseAttachmentStore[RequestContext]):
     async def create_attachment(
         self, input: AttachmentCreateParams, context: RequestContext
     ) -> Attachment:

@@ -36,11 +36,6 @@ def make_server(
     responder: Callable[[Turn[RequestContext]], AsyncIterator[ResponderEvent]]
     | None = None,
     handle_feedback: Callable[[str, list[str], FeedbackKind, Any], None] | None = None,
-    action_callback: Callable[
-        [ThreadMetadata, Action[str, Any], WidgetItem | None, Any, str],
-        AsyncIterator[ResponderEvent],
-    ]
-    | None = None,
     sync_action_callback: Callable[
         [ThreadMetadata, Action[str, Any], WidgetItem | None, Any],
         SyncCustomActionResponse,
@@ -58,19 +53,6 @@ def make_server(
     class TestChatKitServer(ChatKitServer[RequestContext]):
         def __init__(self):
             super().__init__(SQLiteStore(db_path), attachments=attachments)
-
-        def action(
-            self,
-            thread: ThreadMetadata,
-            action: Action[str, Any],
-            sender: WidgetItem | None,
-            context: Any,
-            *,
-            turn_id: str,
-        ) -> AsyncIterator[ResponderEvent]:
-            if action_callback is None:
-                raise ValueError("action_callback not wired up")
-            return action_callback(thread, action, sender, context, turn_id)
 
         async def sync_action(
             self,

@@ -1,9 +1,12 @@
+import asyncio
 import base64
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from typing import (
     Any,
+    ClassVar,
+    Self,
     assert_never,
 )
 from uuid import uuid4
@@ -84,6 +87,7 @@ from .store import (
     ConflictError,
     ThreadPatch,
     ThreadStore,
+    TwoPhaseAttachmentStore,
 )
 from .turns import (
     ApprovalCheckpoint,
@@ -93,7 +97,9 @@ from .turns import (
     StructuredInputTurn,
     Turn,
     TurnOutcome,
+    TurnState,
     UserMessageTurn,
+    WidgetActionTurn,
 )
 
 DEFAULT_PAGE_SIZE = 20
@@ -114,25 +120,53 @@ class StreamingResult(AsyncIterator[ThreadStreamEvent]):
         self.turn_id = turn_id
         self._stream = stream
         self._on_close_before_start = on_close_before_start
-        self._started = False
+        self._final_state: TurnState | None = None
+        self._reading = False
         self._closed = False
+        self._close_lock = asyncio.Lock()
+
+    @property
+    def final_state(self) -> TurnState | None:
+        """The state returned by turn persistence when the stream ends or closes.
+
+        This is also `None` if the request never accepted a turn or its record
+        was deleted before finalization.
+        """
+        return self._final_state
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        await self.aclose()
 
     async def __anext__(self) -> ThreadStreamEvent:
         if self._closed:
             raise StopAsyncIteration
-        self._started = True
-        return await anext(self._stream)
+        if self._reading:
+            raise RuntimeError("A ChatKit stream allows only one active read.")
+        self._reading = True
+        self._on_close_before_start = None
+        try:
+            return await anext(self._stream)
+        finally:
+            self._reading = False
 
     async def aclose(self) -> None:
-        """Close the stream and run its cleanup."""
-        try:
-            if not self._closed:
-                self._closed = True
-                await _close_stream(self._stream)
-        finally:
-            if not self._started and self._on_close_before_start is not None:
-                await self._on_close_before_start()
-                self._on_close_before_start = None
+        """Close the stream after any active read has exited."""
+        async with self._close_lock:
+            if self._reading:
+                raise RuntimeError(
+                    "Stop the active ChatKit stream read before closing."
+                )
+            try:
+                if not self._closed:
+                    self._closed = True
+                    await _close_stream(self._stream)
+            finally:
+                if self._on_close_before_start is not None:
+                    await self._on_close_before_start()
+                    self._on_close_before_start = None
 
 
 class EmptyResult(BaseModel):
@@ -151,6 +185,9 @@ type ImmediateResult = (
 
 
 class ChatKitServer[TContext = Any](ABC):
+    supports_streaming_actions: ClassVar[bool] = False
+    """Set to true when `respond` handles `WidgetActionTurn` inputs."""
+
     def __init__(
         self,
         store: ThreadStore[TContext],
@@ -168,7 +205,7 @@ class ChatKitServer[TContext = Any](ABC):
 
     @abstractmethod
     def respond(self, turn: Turn[TContext]) -> AsyncIterator[ResponderEvent]:
-        """Stream events for a new message, a resumed turn, or a retry."""
+        """Stream events for a message, continuation, retry, or enabled widget action."""
         pass
 
     async def prepare_user_message(
@@ -251,21 +288,6 @@ class ChatKitServer[TContext = Any](ABC):
         """
         raise NotImplementedError(
             "transcribe() must be overridden to support the input.transcribe request."
-        )
-
-    def action(
-        self,
-        thread: ThreadMetadata,
-        action: Action[str, Any],
-        sender: WidgetItem | None,
-        context: TContext,
-        *,
-        turn_id: str,
-    ) -> AsyncIterator[ResponderEvent]:
-        """Handle a streaming action. Use its turn ID for direct store writes."""
-        raise NotImplementedError(
-            "The action() method must be overridden to react to actions. "
-            "See https://michaelgiraldo.github.io/chatkit-python/guides/build-interactive-responses-with-widgets/#handle-widget-actions"
         )
 
     async def sync_action(
@@ -385,6 +407,10 @@ class ChatKitServer[TContext = Any](ABC):
                 return EmptyResult()
             case AttachmentsCreateReq():
                 attachments = self._require_attachments()
+                if not isinstance(attachments.files, TwoPhaseAttachmentStore):
+                    raise UnsupportedOperationError(
+                        "Two-phase attachment uploads are unavailable."
+                    )
                 attachment = await attachments.files.create_attachment(
                     request.params, context
                 )
@@ -563,7 +589,7 @@ class ChatKitServer[TContext = Any](ABC):
                 )
 
             case ThreadsCustomActionReq():
-                if type(self).action is ChatKitServer.action:
+                if not self.supports_streaming_actions:
                     raise UnsupportedOperationError(
                         "Streaming actions are unavailable."
                     )
@@ -585,17 +611,13 @@ class ChatKitServer[TContext = Any](ABC):
                     )
 
                 await self.store.begin_turn(thread_metadata.id, turn_id, context)
-                return self._stream_turn(
-                    thread_metadata,
-                    turn_id,
-                    context,
-                    lambda: self.action(
+                return self._respond_to_turn(
+                    Turn(
                         thread_metadata,
-                        request.params.action,
-                        item,
+                        WidgetActionTurn(action=request.params.action, sender=item),
                         context,
-                        turn_id=turn_id,
-                    ),
+                        id=turn_id,
+                    )
                 )
 
             case _:
@@ -707,44 +729,26 @@ class ChatKitServer[TContext = Any](ABC):
             if isinstance(turn.input, StructuredInputTurn)
             else None
         )
-        return self._stream_turn(
-            turn.thread,
-            turn.id,
-            turn.context,
-            lambda: self.respond(turn),
-            turn=turn,
-            initial_events=initial_events,
-            form_update=form_update,
-        )
 
-    def _stream_turn(
-        self,
-        thread: ThreadMetadata,
-        turn_id: str,
-        context: TContext,
-        stream: Callable[[], AsyncIterator[ResponderEvent]],
-        *,
-        turn: Turn[TContext] | None = None,
-        initial_events: list[ThreadStreamEvent] | None = None,
-        form_update: ThreadItemReplacedEvent | None = None,
-    ) -> StreamingResult:
-        return StreamingResult(
+        async def settle(outcome: TurnOutcome) -> TurnState | None:
+            result._final_state = await finish_turn(
+                self.store, turn.thread.id, turn.id, outcome, turn.context
+            )
+            return result._final_state
+
+        result = StreamingResult(
             run_turn(
                 self,
-                thread,
-                turn_id,
-                context,
-                stream,
-                turn=turn,
+                turn,
+                settle=settle,
                 initial_events=initial_events,
                 form_update=form_update,
             ),
-            thread_id=thread.id,
-            turn_id=turn_id,
-            on_close_before_start=lambda: finish_turn(
-                self.store, thread.id, turn_id, TurnOutcome.CANCELLED, context
-            ),
+            thread_id=turn.thread.id,
+            turn_id=turn.id,
+            on_close_before_start=lambda: settle(TurnOutcome.CANCELLED),
         )
+        return result
 
     async def _build_user_message_item(
         self, input: UserMessageInput, thread: ThreadMetadata, context: TContext

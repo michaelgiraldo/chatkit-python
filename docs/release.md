@@ -17,7 +17,8 @@ The `openai-chatkit` package on PyPI is published by the
    on Python 3.14 and 3.15 in isolated environments. It exercises the
    quickstart, FastAPI, mocked model calls, and saved tool approvals with
    synthetic inputs. A loopback Uvicorn smoke test verifies that a client
-   disconnect saves the partial reply and allows a follow-up turn.
+   disconnect saves the partial reply and allows a follow-up turn. It also
+   checks completion and cancellation for streaming widget actions.
 2. Open a pull request to `main` and wait for PR CI to pass before merging.
    Wait for CI on the resulting commit on `main`, then run the
    **Verify Turnspan release** workflow with that full commit SHA. It checks
@@ -55,19 +56,38 @@ The source-archive check verifies what a fresh consumer install resolves.
   the adapters in the app if an endpoint or responder needs them. Turnspan
   now keeps the bundle internal to the server.
   [Attachment setup](guides/accept-rich-user-input.md#configure-an-upload-strategy)
-- **Breaking FastAPI subclass hook.** Move any override of `_stream_frames`
-  to `ChatKitStreamingResponse.stream_events` and yield typed events. The
-  response encodes the events as SSE and closes both iterators on disconnect.
-  [Custom FastAPI responses](guides/prepare-your-app-for-production.md#apply-app-request-policy-before-processing)
+- **Breaking streaming widget actions.** Move `action()` handling into
+  `respond(turn)`, set `supports_streaming_actions = True` on the server
+  subclass, and dispatch on `WidgetActionTurn` in `turn.input`. Started
+  widget turns now call `on_turn_finished` after persistence or cleanup.
+  Review finish hooks that branch on the input type. Keep immediate actions
+  in `sync_action`. [Widget actions](concepts/actions.md)
+- **Breaking FastAPI response customization.** Remove `streaming_response=`
+  from calls to `process_request` and `process_operation`. Both helpers own
+  SSE delivery and disconnect cleanup. Custom routes can call
+  `server.process` and return a `ChatKitStreamingResponse` subclass. Move
+  overrides of `_stream_frames` to `stream_events` and yield typed events.
+  [Custom HTTP delivery](guides/prepare-your-app-for-production.md#own-custom-http-delivery)
+- **Stream ownership and persisted state.** Use `async with result` in a
+  custom transport. Read `result.final_state` after the iterator ends or
+  closes. Cancel and await an active read before closing from another task.
+  [Closing a stream](concepts/thread-stream-events.md#closing-a-stream)
+- **Breaking two-phase upload capability.** Have file adapters that support
+  `attachments.create` subclass `TwoPhaseAttachmentStore`. Direct upload
+  adapters use `AttachmentStore`. A two-phase request sent to a direct-only
+  adapter returns HTTP 422. Thread stores can use the default unsupported
+  handlers for optional operations and run core conformance checks against
+  a disposable database. [Attachment guide](guides/accept-rich-user-input.md#configure-an-upload-strategy) ·
+  [Thread store guide](guides/respond-to-user-message.md#check-your-apps-store)
 - **Typed widget action serialization.** `Action.create` stores the serialized
   JSON value in `ActionConfig.payload` using the declared action schema and
   serializers. Keep the typed model separately if your app needs to use it
   in Python. Check action handlers that depend on fields outside the declared
   payload type.
   [Widget actions](concepts/actions.md)
-- **Release checks.** Exercise a real HTTP disconnect through Uvicorn on
-  Python 3.14 and 3.15. Reload the partial reply from SQLite and send another
-  message through the signed FastAPI route.
+- **Release checks.** Exercise real HTTP disconnects on Python 3.14 and 3.15
+  for both user messages and streaming widget actions. Verify SQLite
+  persistence and follow-up turns through the signed FastAPI route.
 
 ## Turnspan 12 (`1.6.6+turnspan.12`)
 

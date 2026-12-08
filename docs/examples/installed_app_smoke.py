@@ -33,7 +33,13 @@ from chatkit.models import (
 from chatkit.protocol import parse_request
 from chatkit.server import ChatKitServer
 from chatkit.store import ThreadStore
-from chatkit.turns import Turn, TurnOutcome, UserMessageTurn
+from chatkit.turns import (
+    Turn,
+    TurnOutcome,
+    TurnState,
+    UserMessageTurn,
+    WidgetActionTurn,
+)
 from docs.examples.sqlite_thread_store import SQLiteThreadStore
 
 
@@ -43,28 +49,35 @@ class TestVisitor:
 
 
 class SmokeServer(ChatKitServer[TestVisitor]):
+    supports_streaming_actions = True
+
     def __init__(self, store: ThreadStore[TestVisitor]) -> None:
         super().__init__(store)
         self.paused = asyncio.Event()
         self.paused_reply_closed = asyncio.Event()
         self.release_pause = asyncio.Event()
-        self.finished_turns: asyncio.Queue[TurnOutcome] = asyncio.Queue()
+        self.finished_turns: asyncio.Queue[tuple[Turn[TestVisitor], TurnOutcome]] = (
+            asyncio.Queue()
+        )
 
     async def respond(
         self, turn: Turn[TestVisitor]
     ) -> AsyncIterator[ThreadStreamEvent]:
-        pause = isinstance(turn.input, UserMessageTurn) and any(
-            isinstance(part, UserMessageTextContent) and part.text == "pause"
-            for part in turn.input.message.content
-        )
+        if isinstance(turn.input, WidgetActionTurn):
+            pause = turn.input.action.type == "pause"
+            reply = "Synthetic widget action."
+        else:
+            pause = isinstance(turn.input, UserMessageTurn) and any(
+                isinstance(part, UserMessageTextContent) and part.text == "pause"
+                for part in turn.input.message.content
+            )
+            reply = "Synthetic reply."
         item = AssistantMessageItem(
             id=self.store.generate_item_id("message", turn.thread, turn.context),
             thread_id=turn.thread.id,
             created_at=datetime.now(UTC),
             content=[
-                AssistantMessageContent(
-                    text="Partial reply." if pause else "Synthetic reply."
-                )
+                AssistantMessageContent(text="Partial reply." if pause else reply)
             ],
         )
         if pause:
@@ -80,7 +93,7 @@ class SmokeServer(ChatKitServer[TestVisitor]):
     async def on_turn_finished(
         self, turn: Turn[TestVisitor], outcome: TurnOutcome
     ) -> None:
-        self.finished_turns.put_nowait(outcome)
+        self.finished_turns.put_nowait((turn, outcome))
 
 
 def create_app(
@@ -211,39 +224,51 @@ async def _check_signed_requests(client: httpx2.AsyncClient, app: FastAPI) -> No
     assert response.status_code == 200 and not response.json()["data"]
     server: SmokeServer = app.state.smoke_server
 
-    async with client.stream(
-        "POST",
-        "/chatkit",
-        json={"type": "threads.create", "params": {"input": user_message("pause")}},
-        headers={"Authorization": f"Bearer {owner}"},
-    ) as stream:
-        assert stream.status_code == 200
-        assert stream.headers["content-type"].startswith("text/event-stream")
+    async def disconnect_after_partial(payload: dict[str, object]) -> str | None:
+        server.paused.clear()
+        server.paused_reply_closed.clear()
         thread_id = None
-        lines = stream.aiter_lines()
-        try:
-            async for line in lines:
-                if not line.startswith("data: "):
-                    continue
-                event = json.loads(line.removeprefix("data: "))
-                if event["type"] == "thread.created":
-                    thread_id = event["thread"]["id"]
-                elif event["type"] == "thread.item.done":
-                    assert event["item"]["type"] != "assistant_message"
-                elif event["type"] == "thread.item.added":
-                    assert event["item"]["content"][0]["text"] == "Partial reply."
-                    break
-            else:
-                raise AssertionError("The HTTP stream ended before the partial reply.")
-            assert thread_id is not None
-            await server.paused.wait()
-            assert not server.paused_reply_closed.is_set()
-            assert server.finished_turns.empty()
-        finally:
-            if isinstance(lines, AsyncGenerator):
-                await lines.aclose()
-    assert await server.finished_turns.get() is TurnOutcome.CANCELLED
-    assert server.paused_reply_closed.is_set()
+        async with client.stream(
+            "POST",
+            "/chatkit",
+            json=payload,
+            headers={"Authorization": f"Bearer {owner}"},
+        ) as stream:
+            assert stream.status_code == 200
+            assert stream.headers["content-type"].startswith("text/event-stream")
+            lines = stream.aiter_lines()
+            try:
+                async for line in lines:
+                    if not line.startswith("data: "):
+                        continue
+                    event = json.loads(line.removeprefix("data: "))
+                    if event["type"] == "thread.created":
+                        thread_id = event["thread"]["id"]
+                    elif event["type"] == "thread.item.done":
+                        assert event["item"]["type"] != "assistant_message"
+                    elif event["type"] == "thread.item.added":
+                        assert event["item"]["content"][0]["text"] == "Partial reply."
+                        break
+                else:
+                    raise AssertionError(
+                        "The HTTP stream ended before the partial reply."
+                    )
+                await server.paused.wait()
+                assert not server.paused_reply_closed.is_set()
+                assert server.finished_turns.empty()
+            finally:
+                if isinstance(lines, AsyncGenerator):
+                    await lines.aclose()
+        return thread_id
+
+    thread_id = await disconnect_after_partial({
+        "type": "threads.create",
+        "params": {"input": user_message("pause")},
+    })
+    assert thread_id is not None
+    first_turn, outcome = await server.finished_turns.get()
+    assert isinstance(first_turn.input, UserMessageTurn)
+    assert outcome is TurnOutcome.CANCELLED and server.paused_reply_closed.is_set()
 
     response = await post(listing, token=owner)
     assert response.status_code == 200
@@ -265,17 +290,42 @@ async def _check_signed_requests(client: httpx2.AsyncClient, app: FastAPI) -> No
         token=owner,
     )
     assert response.status_code == 200 and b"Synthetic reply." in response.content
-    assert await server.finished_turns.get() is TurnOutcome.COMPLETED
+    _, outcome = await server.finished_turns.get()
+    assert outcome is TurnOutcome.COMPLETED
     response = await post(reload_thread, token=owner)
     assert response.status_code == 200 and b"Synthetic reply." in response.content
+
+    def widget_action(name: str) -> dict[str, object]:
+        return {
+            "type": "threads.custom_action",
+            "params": {"thread_id": thread_id, "action": {"type": name}},
+        }
+
+    await disconnect_after_partial(widget_action("pause"))
+    action_turn, outcome = await server.finished_turns.get()
+    assert isinstance(action_turn.input, WidgetActionTurn)
+    assert action_turn.input.action.type == "pause"
+    assert outcome is TurnOutcome.CANCELLED and server.paused_reply_closed.is_set()
+    state = await server.store.load_turn_state(
+        thread_id, action_turn.id, action_turn.context
+    )
+    assert state is TurnState.CANCELLED
+
+    response = await post(widget_action("continue"), token=owner)
+    assert (
+        response.status_code == 200 and b"Synthetic widget action." in response.content
+    )
+    action_turn, outcome = await server.finished_turns.get()
+    assert isinstance(action_turn.input, WidgetActionTurn)
+    assert outcome is TurnOutcome.COMPLETED
 
 
 def main() -> None:
     with TemporaryDirectory() as tmp:
         asyncio.run(run_smoke(Path(tmp) / "smoke.sqlite3"))
     print(
-        "Signed ChatKit smoke passed over Uvicorn with streaming, disconnect cleanup, "
-        "reload, and owner isolation."
+        "Signed ChatKit smoke passed over Uvicorn with messages, widget actions, "
+        "disconnect cleanup, reload, and owner isolation."
     )
 
 

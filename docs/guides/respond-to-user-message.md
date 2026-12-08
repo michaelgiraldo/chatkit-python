@@ -117,7 +117,10 @@ and [structured results](#save-structured-tool-results-after-a-turn).
 [Turn types](../api/chatkit/turns.md)
 
 Use `store.load_turn_state(thread_id, turn_id, context)` to inspect the
-persisted milestones. A saved trigger or callback first records `ACCEPTED`.
+persisted milestones. If you own a `StreamingResult`, read
+`result.final_state` after consuming or closing it to get the state from
+finalization without another store read. A saved trigger or callback first
+records `ACCEPTED`.
 The server records `RUNNING` when it starts processing the stream. Closing
 it before that transition records `ABANDONED`, and the hook runs only for
 started turns. The browser can disconnect after a message or callback is
@@ -162,11 +165,12 @@ original turn still owns the thread and is waiting, then claim the checkpoint
 once.
 
 For example, route the approval through an authenticated application endpoint
-and pass the claimed checkpoint and validated decisions to a streaming
-`ChatKitServer.action` through your server-built request context. Perform the
+and pass the claimed checkpoint and validated decisions through your
+server-built request context. Enable streaming widget actions and handle a
+`WidgetActionTurn` in `respond` to resume the agent. Perform the
 check and claim before dispatching the action, since an accepted streaming
 action starts a new turn. Use a shared transaction or serialize both steps
-with other requests for the thread. In your action handler, use the matching
+with other requests for the thread. In your widget action branch, use the matching
 agent and tool definitions and rebuild the `AgentContext` with the current
 store and request context. Save any additional application data that tools
 need alongside the checkpoint. Yield the resumed events through ChatKit's
@@ -225,23 +229,12 @@ missing resource, and HTTP 409 for a conflict with the current thread state.
 Once streaming starts, ChatKit sends error events in the SSE response.
 [FastAPI adapter reference](../api/chatkit/fastapi.md)
 
-For custom buffering or send deadlines, pass
-`streaming_response=your_response_factory`. ChatKit validates and prepares
-the typed request before calling the factory with a `StreamingResult`,
-including committing any pending-item claim or retry truncation.
-Immediate results and HTTP errors use the adapter's regular responses.
-For logging, read `result.thread_id` and `result.turn_id`. Both are
-available before the first event of an accepted turn.
-
-Subclass `ChatKitStreamingResponse` and override `stream_events` for custom
-event handling with the SDK's SSE encoding and disconnect cleanup.
-[Custom stream delivery](prepare-your-app-for-production.md#apply-app-request-policy-before-processing)
-
-A separate streaming response implementation owns the result.
-Use `encode_sse` for each event and await `result.aclose()` when the response
-ends, fails, or disconnects. Stop and await any active reader before closing
-the result. Protect cleanup from cancellation so pending store writes can
-finish.
+For custom HTTP delivery, call `server.process(operation, context)` directly
+and handle the result in your endpoint. For an accepted turn,
+`StreamingResult.thread_id` and `StreamingResult.turn_id` are available before
+the first event. You can return a `ChatKitStreamingResponse` subclass for custom
+event handling with Turnspan's SSE encoding and disconnect cleanup.
+[Custom HTTP delivery](prepare-your-app-for-production.md#own-custom-http-delivery)
 
 ### How request context flows into ChatKit
 
@@ -276,9 +269,10 @@ the browser's `{item_id, output}` inside `params.result`.
 
 Implement `ThreadStore` to persist threads, turn state, and transcript items.
 The [in-memory example](../examples/in_memory_thread_store.py) implements all
-thread and item methods. Implement `claim_pending_item`, `patch_thread`, and
-`truncate_after` as short atomic operations in your database. Use
-`patch_thread` to edit saved fields, and yield the result of
+thread and item methods. Override `claim_pending_item` for structured input
+or browser callbacks, `truncate_after` for retries, and `delete_thread` for
+caller-initiated thread deletion. The base methods reject unsupported operations.
+Keep supported operations atomic. Use `patch_thread` to edit saved fields and yield the result of
 `ChatKitServer.update_thread` when a connected client should see an edit.
 For `load_thread_items(..., include_hidden=False)`, filter the model-only items
 before computing the page and its cursor. Turnspan rejects a store result
@@ -429,14 +423,19 @@ pages and retries that cross the boundary between legacy and newer items.
 ### Check your app's store
 
 Run `check_thread_store` for every thread store, including text-only apps. It
-checks user isolation, turn ownership, concurrent patches, form claims, and
-retry truncation. It follows history cursors in both directions through
+checks user isolation, turn ownership, and concurrent patches. It follows
+history cursors in both directions through
 interleaved visible items and app and SDK context notes. Each visible item
 must appear exactly once, and a browser cursor must never expose a private
-item ID. If the store also supports
-browser tools, run `check_client_tool_store` to verify private invocations,
-exact callback claims, cancellation, and visible history. Each check creates
-and deletes its own synthetic thread in a disposable database.
+item ID. Set `check_structured_input=False`, `check_retry=False`, or
+`check_thread_deletion=False` for features your app leaves disabled.
+
+For browser tools, also run `check_client_tool_store` to verify private
+invocations, exact callback claims, cancellation, and visible history. It
+accepts the same flags for retry and thread deletion.
+
+Run these checks against a disposable database. Each creates a synthetic thread.
+When `check_thread_deletion=False`, dispose of the database to remove it.
 
 If your request context holds mutable state, pass a `context_factory` to each
 check. It receives the visitor's template and returns a new context with the

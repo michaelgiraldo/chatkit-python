@@ -69,7 +69,7 @@ Client effects are ephemeral: they stream immediately to ChatKit.js, trigger you
 
 ### Stream a client effect from your server
 
-Yield client effects directly from the `respond` or `action` method:
+Yield client effects directly from `respond`:
 
 ```python
 from collections.abc import AsyncIterator

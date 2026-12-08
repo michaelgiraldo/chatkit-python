@@ -2,7 +2,7 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Literal, cast
 
 import httpx2
 import pytest
@@ -19,7 +19,7 @@ from agents import (
 )
 from pydantic import ValidationError
 
-from chatkit.actions import Action, IncomingAction
+from chatkit.actions import IncomingAction
 from chatkit.agents import AgentContext, resume_agent_response, stream_agent_response
 from chatkit.errors import CustomStreamError, ErrorCode
 from chatkit.events import (
@@ -28,7 +28,7 @@ from chatkit.events import (
     ThreadItemDoneEvent,
     ThreadItemUpdatedEvent,
 )
-from chatkit.models import AssistantMessageItem, ThreadMetadata, WidgetItem
+from chatkit.models import AssistantMessageItem, ThreadMetadata
 from chatkit.protocol import encode_message
 from chatkit.requests import (
     ThreadCustomActionParams,
@@ -43,6 +43,7 @@ from chatkit.turns import (
     Turn,
     TurnOutcome,
     TurnState,
+    WidgetActionTurn,
 )
 from tests._types import RequestContext
 from tests.helpers.provider import client_tool_stream, mock_client, responses_stream
@@ -79,6 +80,8 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
         return "found"
 
     class Server(RecordingServer):
+        supports_streaming_actions = True
+
         async def save_approval_checkpoint(
             self,
             thread: ThreadMetadata,
@@ -87,29 +90,6 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
             context: RequestContext,
         ) -> None:
             saved[context.user_id, thread.id, turn_id] = checkpoint.model_dump_json()
-
-        def action(
-            self,
-            thread: ThreadMetadata,
-            action: Action[str, Any],
-            sender: WidgetItem | None,
-            context: RequestContext,
-            *,
-            turn_id: str,
-        ) -> AsyncIterator[ResponderEvent]:
-            assert action.type == "review_approval"
-            return resume_agent_response(
-                AgentContext(
-                    thread=thread,
-                    store=self.store,
-                    request_context=context,
-                    resume_from=None,
-                ),
-                agent,
-                claimed_checkpoint,
-                decisions,
-                run_config=run_config,
-            )
 
     provider_streams = iter([
         client_tool_stream("responses", 1, '{"source":"example"}'),
@@ -142,12 +122,17 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
                 request_context=turn.context,
                 resume_from=None,
             )
-            result = Runner.run_streamed(
-                agent, "Hello", context=context, run_config=run_config
-            )
-            async with aclosing(
-                stream_agent_response(context, result, delivery=delivery)
-            ) as events:
+            if isinstance(turn.input, WidgetActionTurn):
+                assert turn.input.action.type == "review_approval"
+                response = resume_agent_response(
+                    context, agent, claimed_checkpoint, decisions, run_config=run_config
+                )
+            else:
+                result = Runner.run_streamed(
+                    agent, "Hello", context=context, run_config=run_config
+                )
+                response = stream_agent_response(context, result, delivery=delivery)
+            async with aclosing(response) as events:
                 async for event in events:
                     yield event
 
@@ -243,6 +228,13 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
                     action=IncomingAction(type="review_approval", payload=None),
                 )
             )
+        )
+        resumed_turn, outcome, _ = server.finished[-1]
+        assert isinstance(resumed_turn.input, WidgetActionTurn)
+        assert outcome is TurnOutcome.COMPLETED
+        assert (
+            await server.store.load_turn_state(thread.id, resumed_turn.id, turn.context)
+            is TurnState.COMPLETED
         )
         (reply,) = [
             event.item

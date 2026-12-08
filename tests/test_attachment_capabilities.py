@@ -17,6 +17,7 @@ from chatkit.events import (
     ThreadItemDoneEvent,
     ThreadStreamEvent,
 )
+from chatkit.fastapi import process_operation
 from chatkit.models import (
     Attachment,
     FileAttachment,
@@ -40,17 +41,29 @@ from chatkit.requests import (
     ThreadsRetryAfterItemReq,
 )
 from chatkit.server import ChatKitServer, EmptyResult, StreamingResult
-from chatkit.store import AttachmentStore, AttachmentStores, NotFoundError
+from chatkit.store import (
+    AttachmentStore,
+    AttachmentStores,
+    NotFoundError,
+    TwoPhaseAttachmentStore,
+)
 from chatkit.turns import Turn
 from tests._types import RequestContext
 from tests.helpers.mock_store import SQLiteStore
 from tests.helpers.server import DEFAULT_CONTEXT
 
 
-class UploadGateway(AttachmentStore[RequestContext]):
+class DirectFileStore(AttachmentStore[RequestContext]):
     def __init__(self):
         self.files: set[str] = set()
 
+    async def delete_attachment(
+        self, attachment_id: str, context: RequestContext
+    ) -> None:
+        self.files.discard(attachment_id)
+
+
+class UploadGateway(DirectFileStore, TwoPhaseAttachmentStore[RequestContext]):
     async def create_attachment(
         self, input: AttachmentCreateParams, context: RequestContext
     ) -> Attachment:
@@ -58,11 +71,6 @@ class UploadGateway(AttachmentStore[RequestContext]):
         return FileAttachment(
             id="file-example", mime_type=input.mime_type, name=input.name
         )
-
-    async def delete_attachment(
-        self, attachment_id: str, context: RequestContext
-    ) -> None:
-        self.files.discard(attachment_id)
 
 
 class AttachmentTestServer(ChatKitServer[RequestContext]):
@@ -88,6 +96,37 @@ CREATE_THREAD = ThreadsCreateReq(
         )
     )
 )
+
+
+async def test_direct_upload_store_rejects_two_phase_http_create_and_can_delete(
+    tmp_path: Path,
+):
+    store = SQLiteStore(tmp_path / "direct.sqlite")
+    files = DirectFileStore()
+    attachment = FileAttachment(
+        id="file-example", name="example.txt", mime_type="text/plain"
+    )
+    files.files.add(attachment.id)
+    await store.save_attachment(attachment, DEFAULT_CONTEXT)
+    server = AttachmentTestServer(
+        store, attachments=AttachmentStores(files=files, metadata=store)
+    )
+
+    response = await process_operation(server, CREATE_ATTACHMENT, DEFAULT_CONTEXT)
+
+    assert response.status_code == 422
+    assert (
+        response.body == b'{"detail":"Two-phase attachment uploads are unavailable."}'
+    )
+    assert await store.load_attachment(attachment.id, DEFAULT_CONTEXT) == attachment
+    assert files.files == {attachment.id}
+
+    assert isinstance(
+        await server.process(DELETE_ATTACHMENT, DEFAULT_CONTEXT), EmptyResult
+    )
+    assert not files.files
+    with pytest.raises(NotFoundError):
+        await store.load_attachment(attachment.id, DEFAULT_CONTEXT)
 
 
 async def test_attachments_use_explicit_metadata_store(tmp_path: Path):

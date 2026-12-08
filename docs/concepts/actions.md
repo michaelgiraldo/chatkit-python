@@ -27,13 +27,13 @@ Widget actions are specified in the widget definition itself (for example, `Butt
 
 ### Server-handled actions
 
-If you leave the handler unset, a streaming action goes to
-`ChatKitServer.action(thread, action, sender, context, *, turn_id)`. The
-`sender` is the widget item when one is available. Use `turn_id` for direct
-store writes so the store can verify that the action still owns the thread.
-The handler can stream widget or message updates and start an agent response.
-Validate and authorize `action.payload` before persisting it. Save important
-interactions as hidden context if the model needs them on the next turn.
+Set `supports_streaming_actions = True` on your server subclass and handle
+`WidgetActionTurn` in `respond(turn)`. Read the incoming action and optional
+widget from `turn.input.action` and `turn.input.sender`. Use `turn.id` for
+direct store writes so the store can verify that the action still owns the
+thread. The handler can stream widget or message updates and start an agent
+response. Validate and authorize the payload before persisting it. Save
+important interactions as hidden context if the model needs them on the next turn.
 
 ### Client-handled actions
 
@@ -53,8 +53,8 @@ Turnspan filters it and sends the same empty JSON response (`{}`).
 
 Your client integration can also initiate actions directly with
 `chatkit.sendCustomAction(action, itemId?)`, optionally tied to a widget item.
-Streaming calls use `ChatKitServer.action` and can yield widgets, messages, or
-client effects. Use this when a flow starts outside a widget or after a
+Streaming calls reach `respond` as a `WidgetActionTurn` and can yield widgets,
+messages, or client effects. Use this when a flow starts outside a widget or after a
 client-handled action.
 
 ## Related guides

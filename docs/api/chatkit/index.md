@@ -7,9 +7,9 @@ What you'll find here:
 - **FastAPI adapter**: [`chatkit.fastapi`](fastapi.md) – HTTP request handling and disconnect cleanup for the optional `fastapi` extra.
   Use [`invalid_request_response`](fastapi.md#chatkit.fastapi.invalid_request_response)
   for a request parse error, call [`process_operation`](fastapi.md#chatkit.fastapi.process_operation)
-  after applying your app's request policy, and override
-  [`ChatKitStreamingResponse.stream_events`](fastapi.md#chatkit.fastapi.ChatKitStreamingResponse.stream_events)
-  to handle typed events before SSE encoding.
+  after applying your app's request policy. A route that calls `server.process`
+  directly can return a subclass of [`ChatKitStreamingResponse`](fastapi.md#chatkit.fastapi.ChatKitStreamingResponse)
+  and override `stream_events` to handle typed events before SSE encoding.
 - **Protocol**: [`chatkit.protocol`](protocol.md) – JSON request parsing and encoding for transport adapters.
 - **Turns**: [`chatkit.turns`](turns.md) – typed triggers, request context, and response outcomes.
 - **Store integration**: [`chatkit.store`](store.md) – interfaces for threads and items,

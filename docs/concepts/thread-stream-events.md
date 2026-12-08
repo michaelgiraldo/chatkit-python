@@ -46,12 +46,17 @@ See [Trigger client-side effects without blocking](../guides/update-client-durin
 Close the ChatKit iterator when the HTTP response exits. A client can disconnect
 while the transport is sending an event, between reads from the ChatKit stream.
 `StreamingResult` is an async iterator of typed events. For a custom transport,
-own it with `async with aclosing(result)` and encode each event with
+own it with `async with result` and encode each event with
 `chatkit.protocol.encode_sse`. Closing an active stream releases the responder
 and saves partial assistant replies by default. If the stream closes before
 it finishes a client tool handoff, ChatKit cancels the exact pending call
 it opened. A completed handoff leaves the call pending for the browser.
 [Client tool lifecycle](../guides/update-client-during-response.md#know-when-a-callback-can-complete)
+
+If the transport reads from the stream in a separate task, cancel and await
+that task before closing the stream. After the iterator ends or closes,
+`result.final_state` gives the state returned by the store. An item completion
+event can arrive before this state is available.
 
 For FastAPI or Starlette, use `chatkit.fastapi.process_request`. Its default
 streaming response listens for `http.disconnect` while it waits for the next
@@ -60,9 +65,9 @@ advertising ASGI HTTP spec 2.4 or later, a failed write can also signal that
 the connection closed. [ASGI HTTP specification](https://asgi.readthedocs.io/en/stable/specs/www.html#disconnected-client-send-exception)
 · [FastAPI adapter reference](../api/chatkit/fastapi.md)
 
-When your own `respond` or `action` generator forwards another async generator,
-wrap the inner generator in `contextlib.aclosing`. This carries early closure
-through the forwarding generator, including when it is suspended at a `yield`.
+When your `respond` generator forwards another async generator, wrap the
+inner generator in `contextlib.aclosing`. This carries early closure through
+the forwarding generator, including when it is suspended at a `yield`.
 
 ## Related guides
 - [Respond to a user message](../guides/respond-to-user-message.md)

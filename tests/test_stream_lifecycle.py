@@ -33,7 +33,7 @@ from chatkit.models import (
 )
 from chatkit.requests import ThreadCreateParams, ThreadsCreateReq
 from chatkit.server import ChatKitServer, StreamingResult
-from chatkit.turns import Turn
+from chatkit.turns import Turn, TurnState
 from tests._types import RequestContext
 from tests.helpers.server import DEFAULT_CONTEXT, make_server
 
@@ -194,6 +194,44 @@ async def test_stream_close_finalizes_responder_and_persists_partial_message():
             await anext(stream)
 
 
+async def test_stream_context_exposes_final_state_after_the_last_item():
+    async def responder(turn: Turn[RequestContext]) -> AsyncIterator[ThreadStreamEvent]:
+        yield ThreadItemDoneEvent(item=partial_message(turn.thread).item)
+
+    with make_server(responder) as server:
+        async with await start_stream(server) as result:
+            assert result.final_state is None
+            await read_turn_prelude(result)
+            assert isinstance(await anext(result), ThreadItemDoneEvent)
+            assert result.final_state is None
+            assert await anext(result, None) is None
+            assert result.final_state is TurnState.COMPLETED
+
+
+async def test_concurrent_close_settles_unread_turn_once(monkeypatch):
+    async def responder(
+        _turn: Turn[RequestContext],
+    ) -> AsyncIterator[ThreadStreamEvent]:
+        yield ProgressUpdateEvent(text="Unexpected read")
+
+    with make_server(responder) as server:
+        finish_turn = server.store.finish_turn
+        settlements = 0
+
+        async def finish_with_io(*args, **kwargs):
+            nonlocal settlements
+            settlements += 1
+            await asyncio.sleep(0)
+            return await finish_turn(*args, **kwargs)
+
+        monkeypatch.setattr(server.store, "finish_turn", finish_with_io)
+        result = await start_stream(server)
+        await asyncio.gather(result.aclose(), result.aclose())
+        assert settlements == 1
+        assert result.final_state is TurnState.ABANDONED
+        assert await anext(result, None) is None
+
+
 async def test_cancelling_stream_read_finalizes_responder_and_persists_partial_message():
     waiting = asyncio.Event()
     finalized = asyncio.Event()
@@ -215,11 +253,16 @@ async def test_cancelling_stream_read_finalizes_responder_and_persists_partial_m
             async with asyncio.TaskGroup() as tasks:
                 pull = tasks.create_task(anext(stream))
                 await asyncio.wait_for(waiting.wait(), 5)
+                with pytest.raises(RuntimeError, match="one active read"):
+                    await anext(stream)
+                with pytest.raises(RuntimeError, match="before closing"):
+                    await stream.aclose()
                 pull.cancel()
 
             assert pull.cancelled()
             assert finalized.is_set()
             await assert_cancelled_turn(server, created.thread.id, "Partial")
+            assert result.final_state is TurnState.CANCELLED
 
 
 @pytest.mark.parametrize("responder_fails", [False, True])
@@ -249,6 +292,9 @@ async def test_stream_can_be_read_across_tasks(responder_fails):
 
             with pytest.raises(StopAsyncIteration):
                 await asyncio.create_task(anext(stream))
+            assert stream.final_state is (
+                TurnState.FAILED if responder_fails else TurnState.COMPLETED
+            )
 
 
 async def test_stream_accepts_responder_without_aclose():

@@ -65,7 +65,11 @@ async def _check_item_pagination[TContext](
 
 @asynccontextmanager
 async def _disposable_thread[TContext](
-    store: ThreadStore[TContext], new_context: Callable[[], TContext]
+    store: ThreadStore[TContext],
+    peer: ThreadStore[TContext],
+    new_context: Callable[[], TContext],
+    *,
+    check_thread_deletion: bool,
 ) -> AsyncGenerator[ThreadMetadata]:
     context = new_context()
     thread = ThreadMetadata(
@@ -77,7 +81,17 @@ async def _disposable_thread[TContext](
     try:
         yield thread
     finally:
-        await store.delete_thread(thread.id, new_context())
+        if check_thread_deletion:
+            await store.delete_thread(thread.id, new_context())
+    if check_thread_deletion:
+        try:
+            await peer.load_thread(thread.id, new_context())
+        except NotFoundError:
+            pass
+        else:
+            raise AssertionError(
+                "A deleted thread must be unavailable across store instances"
+            )
 
 
 async def _race_claims[TContext](
@@ -146,6 +160,56 @@ async def _check_retry[TContext](
         raise AssertionError("Retry must hide each truncated item from direct reads")
 
 
+async def _check_structured_input[TContext](
+    store: ThreadStore[TContext],
+    peer: ThreadStore[TContext],
+    new_context: Callable[[], TContext],
+    thread: ThreadMetadata,
+) -> str:
+    form_context = new_context()
+    form = StructuredInputItem(
+        id=store.generate_item_id("task", thread, form_context),
+        thread_id=thread.id,
+        created_at=thread.created_at + timedelta(seconds=2),
+        inputs=[],
+    )
+    await store.add_thread_item(thread.id, form, form_context)
+    active_turn = str(uuid4())
+    active_context = new_context()
+    await store.begin_turn(thread.id, active_turn, active_context)
+    answered = form.model_copy(update={"status": "answered"})
+    for active_state in (TurnState.ACCEPTED, TurnState.RUNNING):
+        if active_state == TurnState.RUNNING:
+            await store.start_turn(thread.id, active_turn, active_context)
+        try:
+            await peer.claim_pending_item(
+                thread.id, form, answered, new_context(), next_turn_id=str(uuid4())
+            )
+        except ConflictError:
+            pass
+        else:
+            raise AssertionError(f"A form claim replaced the {active_state} turn")
+        _require(
+            await peer.load_turn_state(thread.id, active_turn, new_context())
+            == active_state
+            and await peer.load_item(thread.id, form.id, new_context()) == form,
+            "A rejected form claim must preserve the active turn and pending form",
+        )
+    await store.finish_turn(
+        thread.id, active_turn, TurnOutcome.COMPLETED, active_context
+    )
+    _, result = await _race_claims(
+        store,
+        peer,
+        new_context,
+        form,
+        answered,
+        form.model_copy(update={"status": "skipped"}),
+    )
+    _require(result is None, "A form claim must return no private invocation")
+    return form.id
+
+
 async def check_thread_store[TContext](
     store: ThreadStore[TContext],
     context: TContext,
@@ -153,13 +217,18 @@ async def check_thread_store[TContext](
     other_context: TContext,
     peer: ThreadStore[TContext] | None = None,
     context_factory: Callable[[TContext], TContext] | None = None,
+    check_structured_input: bool = True,
+    check_retry: bool = True,
+    check_thread_deletion: bool = True,
 ) -> None:
-    """Check core thread storage, including form claims, retries, and hidden items.
+    """Check core thread storage and the optional operations the app supports.
 
     Run against a disposable database with contexts for two distinct users.
     Supply an independent store instance sharing that database to check
-    concurrent operations across connections. The check writes and deletes
-    a synthetic thread. A failed condition raises an informative AssertionError.
+    concurrent operations across connections. Set check_structured_input,
+    check_retry, or check_thread_deletion to False for an unavailable operation.
+    If thread deletion is disabled, dispose of the database to remove the
+    synthetic thread. A failed condition raises an informative AssertionError.
 
     With context_factory, each simulated request gets a context built from its
     visitor's template. Without it, the two supplied contexts are reused.
@@ -167,7 +236,9 @@ async def check_thread_store[TContext](
     peer = peer if peer is not None else store
     fresh = _reuse_context if context_factory is None else context_factory
     new_context: Callable[[], TContext] = partial(fresh, context)
-    async with _disposable_thread(store, new_context) as thread:
+    async with _disposable_thread(
+        store, peer, new_context, check_thread_deletion=check_thread_deletion
+    ) as thread:
         created_at = thread.created_at
         try:
             await peer.load_thread(thread.id, fresh(other_context))
@@ -244,47 +315,11 @@ async def check_thread_store[TContext](
             "Pagination must return each item with a tied timestamp once",
         )
 
-        form_context = new_context()
-        form = StructuredInputItem(
-            id=store.generate_item_id("task", thread, form_context),
-            thread_id=thread.id,
-            created_at=created_at + timedelta(seconds=2),
-            inputs=[],
-        )
-        await store.add_thread_item(thread.id, form, form_context)
-        active_turn = str(uuid4())
-        active_context = new_context()
-        await store.begin_turn(thread.id, active_turn, active_context)
-        answered = form.model_copy(update={"status": "answered"})
-        for active_state in (TurnState.ACCEPTED, TurnState.RUNNING):
-            if active_state == TurnState.RUNNING:
-                await store.start_turn(thread.id, active_turn, active_context)
-            try:
-                await peer.claim_pending_item(
-                    thread.id, form, answered, new_context(), next_turn_id=str(uuid4())
-                )
-            except ConflictError:
-                pass
-            else:
-                raise AssertionError(f"A form claim replaced the {active_state} turn")
-            _require(
-                await peer.load_turn_state(thread.id, active_turn, new_context())
-                == active_state
-                and await peer.load_item(thread.id, form.id, new_context()) == form,
-                "A rejected form claim must preserve the active turn and pending form",
+        form_ids = []
+        if check_structured_input:
+            form_ids.append(
+                await _check_structured_input(store, peer, new_context, thread)
             )
-        await store.finish_turn(
-            thread.id, active_turn, TurnOutcome.COMPLETED, active_context
-        )
-        _, result = await _race_claims(
-            store,
-            peer,
-            new_context,
-            form,
-            answered,
-            form.model_copy(update={"status": "skipped"}),
-        )
-        _require(result is None, "A form claim must return no private invocation")
 
         note_context = new_context()
         app_note = HiddenContextItem(
@@ -313,7 +348,7 @@ async def check_thread_store[TContext](
         stored_ids = [
             *ascending_ids,
             app_note.id,
-            form.id,
+            *form_ids,
             sdk_note.id,
             last_message.id,
         ]
@@ -325,14 +360,15 @@ async def check_thread_store[TContext](
             stored_ids,
             exclude_ids=frozenset({app_note.id, sdk_note.id}),
         )
-        await _check_retry(
-            store,
-            peer,
-            new_context,
-            thread.id,
-            ascending_ids[0],
-            stored_ids[1:],
-        )
+        if check_retry:
+            await _check_retry(
+                store,
+                peer,
+                new_context,
+                thread.id,
+                ascending_ids[0],
+                stored_ids[1:],
+            )
 
 
 async def check_client_tool_store[TContext](
@@ -342,18 +378,22 @@ async def check_client_tool_store[TContext](
     other_context: TContext,
     peer: ThreadStore[TContext] | None = None,
     context_factory: Callable[[TContext], TContext] | None = None,
+    check_retry: bool = True,
+    check_thread_deletion: bool = True,
 ) -> None:
     """Check the optional browser-tool store contract using a disposable thread.
 
     Run this alongside check_thread_store for stores that support browser callbacks.
     Pass two distinct users and, optionally, a second connection to the same database.
-    context_factory has the same per-request behavior as in check_thread_store.
+    context_factory, check_retry, and check_thread_deletion work as in check_thread_store.
     """
     store = require_client_tool_store(store)
     peer = store if peer is None else require_client_tool_store(peer)
     fresh = _reuse_context if context_factory is None else context_factory
     new_context: Callable[[], TContext] = partial(fresh, context)
-    async with _disposable_thread(store, new_context) as thread:
+    async with _disposable_thread(
+        store, peer, new_context, check_thread_deletion=check_thread_deletion
+    ) as thread:
         anchor_context = new_context()
         anchor = UserMessageItem(
             id=store.generate_item_id("message", thread, anchor_context),
@@ -435,22 +475,24 @@ async def check_client_tool_store[TContext](
             == "completed",
             "The callback lifecycle must complete with the winning claim",
         )
-        cancelled, _ = await register_tool()
-        await _check_retry(
-            store,
-            peer,
-            new_context,
-            thread.id,
-            anchor.id,
-            [tool.id, hidden.id, cancelled.id],
-        )
-        _require(
-            await peer.load_client_tool_status(thread.id, cancelled.id, new_context())
-            == "cancelled",
-            "Retry must close active callbacks and retain their lifecycle",
-        )
-
-        await store.add_thread_item(thread.id, hidden, new_context())
+        if check_retry:
+            cancelled, _ = await register_tool()
+            await _check_retry(
+                store,
+                peer,
+                new_context,
+                thread.id,
+                anchor.id,
+                [tool.id, hidden.id, cancelled.id],
+            )
+            _require(
+                await peer.load_client_tool_status(
+                    thread.id, cancelled.id, new_context()
+                )
+                == "cancelled",
+                "Retry must close active callbacks and retain their lifecycle",
+            )
+            await store.add_thread_item(thread.id, hidden, new_context())
         explicitly_cancelled, _ = await register_tool()
         await peer.cancel_client_tool_call(
             thread.id, explicitly_cancelled.id, new_context()
@@ -458,9 +500,11 @@ async def check_client_tool_store[TContext](
         visible = await peer.load_thread_items(
             thread.id, None, 1, "desc", new_context(), include_hidden=False
         )
+        latest_visible_id = anchor.id if check_retry else tool.id
+        has_more = not check_retry
         _require(
-            [item.id for item in visible.data] == [anchor.id]
-            and not visible.has_more
-            and visible.after is None,
+            [item.id for item in visible.data] == [latest_visible_id]
+            and visible.has_more == has_more
+            and (visible.after is not None) == has_more,
             "Visible history must exclude hidden and cancelled items before applying the page limit",
         )

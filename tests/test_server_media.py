@@ -32,7 +32,7 @@ from chatkit.requests import (
     ThreadsAddUserMessageReq,
     ThreadsCreateReq,
 )
-from chatkit.store import AttachmentStore, AttachmentStores
+from chatkit.store import AttachmentStores, TwoPhaseAttachmentStore
 from tests._types import RequestContext
 from tests.helpers.mock_store import SQLiteStore
 from tests.helpers.server import (
@@ -41,7 +41,7 @@ from tests.helpers.server import (
 )
 
 
-class InMemoryFileStore(AttachmentStore):
+class InMemoryFileStore(TwoPhaseAttachmentStore):
     def __init__(self):
         self.files = {}
 
