@@ -16,7 +16,7 @@ from .events import (
 from .logger import logger
 from .models import ClientToolCallItem, StructuredInputItem
 from .store import NotFoundError, ThreadStore, TurnSupersededError
-from .turns import ApprovalRequired, Turn, TurnOutcome, TurnState
+from .turns import Turn, TurnOutcome, TurnState
 
 if TYPE_CHECKING:
     from .server import ChatKitServer
@@ -66,10 +66,6 @@ async def run_turn[TContext](
         ) as events:
             async for event in events:
                 match event:
-                    case ApprovalRequired():
-                        if outcome is TurnOutcome.COMPLETED:
-                            outcome = TurnOutcome.WAITING
-                        continue
                     case ErrorEvent():
                         outcome = TurnOutcome.FAILED
                     case (

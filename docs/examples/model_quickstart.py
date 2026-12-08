@@ -4,17 +4,20 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing, asynccontextmanager, nullcontext
 
 from agents import Agent, OpenAIResponsesModel, RunConfig, Runner
-from fastapi import FastAPI, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, Request
 from openai import AsyncOpenAI
 
 from chatkit.agent_input import simple_to_agent_input
 from chatkit.agents import AgentContext, stream_agent_response
-from chatkit.fastapi import process_request
 from chatkit.server import ChatKitServer
 from chatkit.turns import ResponderEvent, Turn
+from docs.examples.demo_app import create_example_app
 from docs.examples.in_memory_thread_store import Context, InMemoryThreadStore
-from docs.examples.quickstart import demo_page
+
+_MODEL_INSTRUCTIONS = (
+    "Send a message to stream a reply from the configured OpenAI model, "
+    "then ask a follow-up in the same conversation."
+)
 
 
 class ModelChatKitServer(ChatKitServer[Context]):
@@ -62,17 +65,15 @@ def create_app(
             app.state.server = ModelChatKitServer(provider, model)
             yield
 
-    app = FastAPI(lifespan=lifespan)
+    def get_server(request: Request) -> ModelChatKitServer:
+        return request.app.state.server
 
-    @app.get("/")
-    async def index() -> HTMLResponse:
-        return demo_page(model_backed=True)
-
-    @app.post("/chatkit")
-    async def chatkit(request: Request) -> Response:
-        return await process_request(app.state.server, request, context={})
-
-    return app
+    return create_example_app(
+        get_server,
+        lambda _: {},
+        lifespan=lifespan,
+        instructions=_MODEL_INSTRUCTIONS,
+    )
 
 
 app = create_app()

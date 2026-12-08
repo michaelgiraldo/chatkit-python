@@ -1,7 +1,16 @@
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from uuid import uuid4
 
+from chatkit.attachments import (
+    AttachmentRecord,
+    AttachmentRecordStore,
+    DeletingAttachment,
+    PendingAttachment,
+    ReadyAttachment,
+    bind_attachment,
+)
 from chatkit.models import (
     ClientToolCallItem,
     Page,
@@ -12,6 +21,7 @@ from chatkit.models import (
 )
 from chatkit.store import (
     HIDDEN_ITEM_TYPES,
+    ApprovalThreadStore,
     ClientToolCallbackStatus,
     ClientToolThreadStore,
     ConflictError,
@@ -20,10 +30,12 @@ from chatkit.store import (
     ThreadPatch,
     TurnSupersededError,
     apply_thread_patch,
+    validate_approval_decisions,
     validate_client_tool_registration,
     validate_pending_claim,
 )
 from chatkit.turns import (
+    ApprovalCheckpoint,
     ClientToolInvocation,
     TurnOutcome,
     TurnState,
@@ -39,16 +51,22 @@ class _ClientToolCallback:
     status: ClientToolCallbackStatus = "pending"
 
 
-class InMemoryThreadStore(ClientToolThreadStore[Context]):
+class InMemoryThreadStore(
+    ClientToolThreadStore[Context],
+    ApprovalThreadStore[Context],
+    AttachmentRecordStore[Context],
+):
     """Store threads and items on one local development event loop.
 
     Mutations run without awaiting so that each one is atomic on that loop.
     """
 
     def __init__(self):
+        self._attachment_records: dict[str, AttachmentRecord] = {}
         self.threads: dict[str, ThreadMetadata] = {}
         self.items: dict[str, dict[str, ThreadItem]] = {}
         self._callbacks: dict[str, dict[str, _ClientToolCallback]] = {}
+        self._approvals: dict[str, ApprovalCheckpoint] = {}
         self._turns: dict[str, dict[str, TurnState]] = {}
         self._current_turns: dict[str, str] = {}
         self._current_forms: dict[str, set[str]] = {}
@@ -58,8 +76,41 @@ class InMemoryThreadStore(ClientToolThreadStore[Context]):
             raise NotFoundError(f"Thread {thread_id} not found")
         return self.threads[thread_id].model_copy(deep=True)
 
-    async def save_thread(self, thread: ThreadMetadata, context: Context) -> None:
-        self.threads[thread.id] = thread.model_copy(deep=True)
+    async def create_attachment_record(
+        self, record: PendingAttachment | ReadyAttachment, context: Context
+    ) -> None:
+        key = record.attachment.id
+        if key in self._attachment_records:
+            raise ConflictError("The attachment ID is already reserved.")
+        self._attachment_records[key] = record.model_copy(deep=True)
+
+    def _load_attachment_record(self, attachment_id: str) -> AttachmentRecord:
+        record = self._attachment_records.get(attachment_id)
+        if record is None:
+            raise NotFoundError("Attachment is unavailable.")
+        return record
+
+    async def load_attachment_record(
+        self, attachment_id: str, context: Context
+    ) -> AttachmentRecord:
+        return self._load_attachment_record(attachment_id).model_copy(deep=True)
+
+    async def begin_attachment_deletion(
+        self, attachment_id: str, context: Context
+    ) -> DeletingAttachment:
+        record = self._load_attachment_record(attachment_id)
+        if isinstance(record, DeletingAttachment):
+            return record.model_copy(deep=True)
+        claim = DeletingAttachment(attachment=record.attachment, claim_id=uuid4().hex)
+        self._attachment_records[attachment_id] = claim
+        return claim.model_copy(deep=True)
+
+    async def finish_attachment_deletion(
+        self, attachment_id: str, claim_id: str, context: Context
+    ) -> None:
+        record = self._attachment_records.get(attachment_id)
+        if isinstance(record, DeletingAttachment) and record.claim_id == claim_id:
+            del self._attachment_records[attachment_id]
 
     async def begin_turn(
         self,
@@ -69,6 +120,7 @@ class InMemoryThreadStore(ClientToolThreadStore[Context]):
         *,
         message: UserMessageItem | None = None,
         create_thread: ThreadMetadata | None = None,
+        verified_attachments: tuple[ReadyAttachment, ...] = (),
     ) -> None:
         self._require_new_turn(thread_id, turn_id)
         if create_thread is None:
@@ -79,6 +131,18 @@ class InMemoryThreadStore(ClientToolThreadStore[Context]):
             if thread_id in self.threads:
                 raise ConflictError("The thread already exists")
             create_thread = create_thread.model_copy(deep=True)
+        attachments = message.attachments if message is not None else ()
+        bindings = {
+            attachment.id: bind_attachment(
+                self._load_attachment_record(attachment.id),
+                verified,
+                attachment,
+                thread_id,
+            ).model_copy(deep=True)
+            for attachment, verified in zip(
+                attachments, verified_attachments, strict=True
+            )
+        }
         if message is not None:
             if message.thread_id != thread_id:
                 raise ValueError("Item must belong to the requested thread")
@@ -86,6 +150,7 @@ class InMemoryThreadStore(ClientToolThreadStore[Context]):
         if create_thread is not None:
             self.threads[thread_id] = create_thread
         self._replace_current_turn(thread_id, turn_id)
+        self._attachment_records.update(bindings)
 
     def _require_new_turn(self, thread_id: str, turn_id: str) -> None:
         if turn_id in self._turns.get(thread_id, {}):
@@ -103,6 +168,7 @@ class InMemoryThreadStore(ClientToolThreadStore[Context]):
         ):
             turns[previous] = TurnState.WAITING if continuing else TurnState.SUPERSEDED
         self._cancel_pending_callbacks(thread_id)
+        self._approvals.pop(thread_id, None)
         self._current_forms.pop(thread_id, None)
         turns[turn_id] = TurnState.ACCEPTED
         self._current_turns[thread_id] = turn_id
@@ -153,6 +219,54 @@ class InMemoryThreadStore(ClientToolThreadStore[Context]):
             self._cancel_pending_callbacks(thread_id, turn_id=turn_id)
         turns[turn_id] = next_state
         return next_state
+
+    async def pause_for_approval(
+        self,
+        thread_id: str,
+        turn_id: str,
+        checkpoint: ApprovalCheckpoint,
+        context: Context,
+    ) -> None:
+        self._require_running_turn(thread_id, turn_id)
+        if self._current_forms.get(thread_id) or any(
+            callback.status == "pending"
+            for callback in self._callbacks.get(thread_id, {}).values()
+        ):
+            raise ConflictError("The turn already has another pending input")
+        self._approvals[thread_id] = checkpoint.model_copy(deep=True)
+        self._turns[thread_id][turn_id] = TurnState.WAITING
+
+    def _require_pending_approval(
+        self, thread_id: str, turn_id: str
+    ) -> ApprovalCheckpoint:
+        self._require_thread(thread_id)
+        checkpoint = self._approvals.get(thread_id)
+        if (
+            checkpoint is None
+            or self._require_current_turn(thread_id, turn_id) is not TurnState.WAITING
+        ):
+            raise ConflictError("The approval is no longer pending")
+        return checkpoint
+
+    async def load_pending_approval(
+        self, thread_id: str, turn_id: str, context: Context
+    ) -> tuple[str, ...]:
+        return self._require_pending_approval(thread_id, turn_id).pending_call_ids
+
+    async def claim_approval(
+        self,
+        thread_id: str,
+        turn_id: str,
+        decisions: Mapping[str, bool],
+        context: Context,
+        *,
+        next_turn_id: str,
+    ) -> ApprovalCheckpoint:
+        checkpoint = self._require_pending_approval(thread_id, turn_id)
+        validate_approval_decisions(checkpoint, decisions)
+        self._require_new_turn(thread_id, next_turn_id)
+        self._replace_current_turn(thread_id, next_turn_id, continuing=True)
+        return checkpoint
 
     async def patch_thread(
         self,
@@ -428,6 +542,7 @@ class InMemoryThreadStore(ClientToolThreadStore[Context]):
         self.threads.pop(thread_id, None)
         self.items.pop(thread_id, None)
         self._callbacks.pop(thread_id, None)
+        self._approvals.pop(thread_id, None)
         self._turns.pop(thread_id, None)
         self._current_turns.pop(thread_id, None)
         self._current_forms.pop(thread_id, None)

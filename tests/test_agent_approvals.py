@@ -1,8 +1,10 @@
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from importlib.metadata import version
 from pathlib import Path
 from typing import Literal, cast
+from unittest.mock import Mock
 
 import httpx2
 import pytest
@@ -19,9 +21,8 @@ from agents import (
 )
 from pydantic import ValidationError
 
-from chatkit.actions import IncomingAction
 from chatkit.agents import AgentContext, resume_agent_response, stream_agent_response
-from chatkit.errors import CustomStreamError, ErrorCode
+from chatkit.errors import CustomStreamError, ErrorCode, InvalidOperationError
 from chatkit.events import (
     ErrorEvent,
     StreamOptionsEvent,
@@ -30,22 +31,19 @@ from chatkit.events import (
 )
 from chatkit.models import AssistantMessageItem, ThreadMetadata
 from chatkit.protocol import encode_message
-from chatkit.requests import (
-    ThreadCustomActionParams,
-    ThreadGetByIdParams,
-    ThreadsCustomActionReq,
-    ThreadsGetByIdReq,
-)
+from chatkit.requests import ThreadGetByIdParams, ThreadsGetByIdReq
+from chatkit.store import ApprovalThreadStore, ConflictError, ThreadStore
 from chatkit.turns import (
     ApprovalCheckpoint,
     ApprovalRequired,
+    ApprovalTurn,
     ResponderEvent,
     Turn,
     TurnOutcome,
     TurnState,
-    WidgetActionTurn,
 )
 from tests._types import RequestContext
+from tests.helpers.mock_store import SQLiteStore
 from tests.helpers.provider import client_tool_stream, mock_client, responses_stream
 from tests.helpers.server import DEFAULT_CONTEXT
 from tests.helpers.turn_server import RecordingServer, create_thread
@@ -56,7 +54,7 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
     tmp_path: Path, delivery: Literal["streaming", "reviewed_text"]
 ):
     calls: list[str] = []
-    saved: dict[tuple[str, str, str], str] = {}
+    emitted_checkpoints: list[ApprovalCheckpoint] = []
     reviewed: list[str] = []
     provider_calls = 0
 
@@ -78,18 +76,6 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
         """Look up the example value."""
         calls.append("server_lookup")
         return "found"
-
-    class Server(RecordingServer):
-        supports_streaming_actions = True
-
-        async def save_approval_checkpoint(
-            self,
-            thread: ThreadMetadata,
-            turn_id: str,
-            checkpoint: ApprovalCheckpoint,
-            context: RequestContext,
-        ) -> None:
-            saved[context.user_id, thread.id, turn_id] = checkpoint.model_dump_json()
 
     provider_streams = iter([
         client_tool_stream("responses", 1, '{"source":"example"}'),
@@ -122,10 +108,13 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
                 request_context=turn.context,
                 resume_from=None,
             )
-            if isinstance(turn.input, WidgetActionTurn):
-                assert turn.input.action.type == "review_approval"
+            if isinstance(turn.input, ApprovalTurn):
                 response = resume_agent_response(
-                    context, agent, claimed_checkpoint, decisions, run_config=run_config
+                    context,
+                    agent,
+                    turn.input.checkpoint,
+                    turn.input.decisions,
+                    run_config=run_config,
                 )
             else:
                 result = Runner.run_streamed(
@@ -134,9 +123,11 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
                 response = stream_agent_response(context, result, delivery=delivery)
             async with aclosing(response) as events:
                 async for event in events:
+                    if isinstance(event, ApprovalRequired):
+                        emitted_checkpoints.append(event.checkpoint)
                     yield event
 
-        server = Server(tmp_path, respond)
+        server = RecordingServer(tmp_path, respond)
         events = await server.consume(create_thread())
         ((turn, outcome, _),) = server.finished
         assert outcome is TurnOutcome.WAITING
@@ -146,15 +137,21 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
         )
         assert calls == []
         assert reviewed == []
-        checkpoint_key = (turn.context.user_id, turn.thread.id, turn.id)
-        persisted = saved[checkpoint_key]
-        checkpoint = ApprovalCheckpoint.model_validate_json(persisted)
-        assert checkpoint.model_dump_json() == persisted
+        (checkpoint,) = emitted_checkpoints
         assert checkpoint.sdk_version == version("openai-agents")
         assert checkpoint.delivery == delivery
         assert checkpoint.pending_call_ids == (
             "call_client_read_1",
             "call_server_lookup_1",
+        )
+        # Reopen the independently persisted checkpoint before the review.
+        server.store = SQLiteStore(tmp_path / "turns.sqlite")
+        assert isinstance(server.store, ApprovalThreadStore)
+        assert (
+            await server.store.load_pending_approval(
+                turn.thread.id, turn.id, turn.context
+            )
+            == checkpoint.pending_call_ids
         )
         assert "synthetic-opaque-reasoning" in checkpoint.payload
         assert "synthetic-opaque-reasoning" not in repr(checkpoint)
@@ -218,19 +215,31 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
         assert calls == []
         assert provider_calls == 1
 
-        claimed_checkpoint = ApprovalCheckpoint.model_validate_json(
-            saved.pop(checkpoint_key)
-        )
-        resumed_events = await server.consume(
-            ThreadsCustomActionReq(
-                params=ThreadCustomActionParams(
-                    thread_id=thread.id,
-                    action=IncomingAction(type="review_approval", payload=None),
-                )
+        with pytest.raises(InvalidOperationError, match="one boolean decision"):
+            await server.resume_approval(
+                thread.id, turn.id, {first: True}, turn.context
             )
-        )
+        async with await server.resume_approval(
+            thread.id, turn.id, decisions, turn.context
+        ) as resumed:
+            assert resumed.turn_id is not None
+            assert (
+                await server.store.load_turn_state(
+                    thread.id, resumed.turn_id, turn.context
+                )
+                is TurnState.ACCEPTED
+            )
+            with pytest.raises(ConflictError, match="no longer pending"):
+                await server.resume_approval(
+                    thread.id, turn.id, decisions, turn.context
+                )
+            resumed_events = [event async for event in resumed]
         resumed_turn, outcome, _ = server.finished[-1]
-        assert isinstance(resumed_turn.input, WidgetActionTurn)
+        assert isinstance(resumed_turn.input, ApprovalTurn)
+        assert resumed_turn.input.parent_turn_id == turn.id
+        assert resumed_turn.input.checkpoint == checkpoint
+        assert resumed_turn.input.decisions == decisions
+        assert "synthetic-opaque-reasoning" not in repr(resumed_turn.input)
         assert outcome is TurnOutcome.COMPLETED
         assert (
             await server.store.load_turn_state(thread.id, resumed_turn.id, turn.context)
@@ -261,7 +270,7 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
 
 @pytest.mark.parametrize("error", ["unconfigured", "write_failed", "custom"])
 async def test_turn_fails_when_approval_checkpoint_cannot_be_saved(
-    tmp_path: Path, error: str
+    tmp_path: Path, error: str, monkeypatch: pytest.MonkeyPatch
 ):
     async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
         yield ApprovalRequired(
@@ -273,23 +282,151 @@ async def test_turn_fails_when_approval_checkpoint_cannot_be_saved(
             )
         )
 
-    class FailingServer(RecordingServer):
-        async def save_approval_checkpoint(
-            self,
-            thread: ThreadMetadata,
-            turn_id: str,
-            checkpoint: ApprovalCheckpoint,
-            context: RequestContext,
-        ) -> None:
-            if error == "custom":
-                raise CustomStreamError(f"Unable to save {checkpoint.payload}")
-            raise OSError("example storage failure")
+    async def fail_pause(
+        thread_id: str,
+        turn_id: str,
+        checkpoint: ApprovalCheckpoint,
+        context: RequestContext,
+    ) -> None:
+        if error == "custom":
+            raise CustomStreamError(f"Unable to save {checkpoint.payload}")
+        raise OSError("example storage failure")
 
-    server = (RecordingServer if error == "unconfigured" else FailingServer)(
-        tmp_path, respond
-    )
+    server = RecordingServer(tmp_path, respond)
+    if error == "unconfigured":
+        server.store = Mock(spec=ThreadStore, wraps=server.store)
+    else:
+        monkeypatch.setattr(server.store, "pause_for_approval", fail_pause)
     events = await server.consume(create_thread())
     assert events[-1] == ErrorEvent(code=ErrorCode.STREAM_ERROR, allow_retry=True)
     ((_, outcome, _),) = server.finished
     assert outcome is TurnOutcome.FAILED
     assert all(b"private-checkpoint" not in encode_message(event) for event in events)
+
+
+@pytest.mark.parametrize("supersede", [False, True])
+async def test_approval_becomes_claimable_only_after_responder_closes(
+    tmp_path: Path, supersede: bool
+):
+    closing = asyncio.Event()
+    finish_close = asyncio.Event()
+    ran_past_pause = False
+    checkpoint = ApprovalCheckpoint(
+        sdk_version=version("openai-agents"),
+        payload="example checkpoint",
+        pending_call_ids=("example-call",),
+        delivery="streaming",
+    )
+
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+        nonlocal ran_past_pause
+        try:
+            yield ApprovalRequired(checkpoint)
+            ran_past_pause = True
+        finally:
+            closing.set()
+            await finish_close.wait()
+
+    server = RecordingServer(tmp_path, respond)
+    assert isinstance(server.store, ApprovalThreadStore)
+    async with await server.open_stream(create_thread()) as stream:
+        assert stream.thread_id and stream.turn_id
+
+        async def consume() -> None:
+            async for _ in stream:
+                pass
+
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(consume())
+            try:
+                await asyncio.wait_for(closing.wait(), timeout=5)
+                assert (
+                    await server.store.load_turn_state(
+                        stream.thread_id, stream.turn_id, DEFAULT_CONTEXT
+                    )
+                    is TurnState.RUNNING
+                )
+                with pytest.raises(ConflictError):
+                    await server.store.load_pending_approval(
+                        stream.thread_id, stream.turn_id, DEFAULT_CONTEXT
+                    )
+                if supersede:
+                    await server.store.begin_turn(
+                        stream.thread_id, "newer", DEFAULT_CONTEXT
+                    )
+            finally:
+                finish_close.set()
+
+        assert not ran_past_pause
+        if supersede:
+            assert stream.final_state is TurnState.SUPERSEDED
+            with pytest.raises(ConflictError):
+                await server.store.load_pending_approval(
+                    stream.thread_id, stream.turn_id, DEFAULT_CONTEXT
+                )
+        else:
+            assert stream.final_state is TurnState.WAITING
+            assert (
+                await server.store.load_pending_approval(
+                    stream.thread_id, stream.turn_id, DEFAULT_CONTEXT
+                )
+                == checkpoint.pending_call_ids
+            )
+            async with await server.resume_approval(
+                stream.thread_id,
+                stream.turn_id,
+                {"example-call": True},
+                DEFAULT_CONTEXT,
+            ) as continuation:
+                pass
+            assert continuation.final_state is TurnState.ABANDONED
+            with pytest.raises(ConflictError):
+                await server.resume_approval(
+                    stream.thread_id,
+                    stream.turn_id,
+                    {"example-call": True},
+                    DEFAULT_CONTEXT,
+                )
+        assert len(server.received) == 1
+
+
+async def test_cancelling_delivery_after_approval_commit_keeps_review_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    committed = asyncio.Event()
+    checkpoint = ApprovalCheckpoint(
+        sdk_version=version("openai-agents"),
+        payload="example checkpoint",
+        pending_call_ids=("example-call",),
+        delivery="streaming",
+    )
+
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+        yield ApprovalRequired(checkpoint)
+
+    server = RecordingServer(tmp_path, respond)
+    assert isinstance(server.store, ApprovalThreadStore)
+    original_pause = server.store.pause_for_approval
+
+    async def pause_then_wait(
+        thread_id: str,
+        turn_id: str,
+        checkpoint: ApprovalCheckpoint,
+        context: RequestContext,
+    ) -> None:
+        await original_pause(thread_id, turn_id, checkpoint, context)
+        committed.set()
+        await asyncio.Future[None]()
+
+    monkeypatch.setattr(server.store, "pause_for_approval", pause_then_wait)
+    async with asyncio.TaskGroup() as tasks:
+        delivery = tasks.create_task(server.consume(create_thread()))
+        await asyncio.wait_for(committed.wait(), timeout=5)
+        delivery.cancel()
+    assert delivery.cancelled()
+    ((turn, outcome, _),) = server.finished
+    assert outcome is TurnOutcome.WAITING
+    assert (
+        await server.store.load_pending_approval(turn.thread.id, turn.id, turn.context)
+        == checkpoint.pending_call_ids
+    )

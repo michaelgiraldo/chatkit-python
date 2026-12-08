@@ -9,15 +9,16 @@ from tempfile import TemporaryDirectory
 
 CORE_IMPORTS = """\
 from chatkit.actions import Action, ActionConfig
+from chatkit.attachments import AttachmentService, AttachmentFileStore, AttachmentRecordStore, PreparedUpload
 from chatkit.errors import ErrorCode
 from chatkit.events import ThreadItemUpdatedEvent, ThreadStreamEvent
 from chatkit.models import ThreadMetadata
-from chatkit.protocol import encode_message, encode_sse, parse_request
+from chatkit.operations import CreateThread, Operation
+from chatkit.protocol import BrowserReply, encode_message, encode_sse, parse_request, to_operation
 from chatkit.requests import ChatKitReq
 from chatkit.server import ChatKitServer, StreamingResult
 from chatkit.store import (
-    AttachmentStores, ClientToolThreadStore, ThreadPatch, ThreadStore,
-    TwoPhaseAttachmentStore,
+    ApprovalThreadStore, ClientToolThreadStore, ThreadPatch, ThreadStore,
 )
 from chatkit.store_checks import check_client_tool_store, check_thread_store
 from chatkit.turns import Turn, TurnOutcome, WidgetActionTurn

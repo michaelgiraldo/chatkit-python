@@ -2,7 +2,7 @@
 
 import asyncio
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import closing, suppress
 from datetime import UTC, datetime
 from functools import partial, wraps
@@ -10,10 +10,19 @@ from pathlib import Path
 from threading import Lock
 from types import CoroutineType
 from typing import Any, Concatenate, Protocol, cast
+from uuid import uuid4
 
 from anyio import CancelScope
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
+from chatkit.attachments import (
+    AttachmentRecord,
+    AttachmentRecordStore,
+    DeletingAttachment,
+    PendingAttachment,
+    ReadyAttachment,
+    bind_attachment,
+)
 from chatkit.logger import logger
 from chatkit.models import (
     ClientToolCallItem,
@@ -25,6 +34,7 @@ from chatkit.models import (
 )
 from chatkit.store import (
     HIDDEN_ITEM_TYPES,
+    ApprovalThreadStore,
     ClientToolCallbackStatus,
     ClientToolThreadStore,
     ConflictError,
@@ -33,10 +43,12 @@ from chatkit.store import (
     ThreadPatch,
     TurnSupersededError,
     apply_thread_patch,
+    validate_approval_decisions,
     validate_client_tool_registration,
     validate_pending_claim,
 )
 from chatkit.turns import (
+    ApprovalCheckpoint,
     ClientToolInvocation,
     TurnOutcome,
     TurnState,
@@ -121,7 +133,14 @@ def _on_worker[TStore: SQLiteThreadStore[Any], **P, T](
     return run
 
 
-class SQLiteThreadStore[TContext: UserContext](ClientToolThreadStore[TContext]):
+_ATTACHMENT_RECORD = TypeAdapter[AttachmentRecord](AttachmentRecord)
+
+
+class SQLiteThreadStore[TContext: UserContext](
+    ClientToolThreadStore[TContext],
+    ApprovalThreadStore[TContext],
+    AttachmentRecordStore[TContext],
+):
     """A durable local store with a database transaction per write."""
 
     def __init__(self, db_path: str | Path):
@@ -142,6 +161,13 @@ class SQLiteThreadStore[TContext: UserContext](ClientToolThreadStore[TContext]):
 
     def _create_tables(self) -> None:
         with closing(self._create_connection()) as conn, conn:
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS attachment_records (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                data TEXT NOT NULL
+                )"""
+            )
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS threads (
                 id TEXT PRIMARY KEY,
@@ -198,6 +224,17 @@ class SQLiteThreadStore[TContext: UserContext](ClientToolThreadStore[TContext]):
                 ON client_tool_callbacks (thread_id, user_id) WHERE status = 'pending'"""
             )
             conn.execute(
+                """CREATE TABLE IF NOT EXISTS approval_checkpoints (
+                thread_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                turn_id TEXT NOT NULL,
+                checkpoint TEXT NOT NULL,
+                PRIMARY KEY (thread_id, user_id, turn_id),
+                FOREIGN KEY (thread_id, user_id, turn_id)
+                    REFERENCES thread_turns (thread_id, user_id, id) ON DELETE CASCADE
+                )"""
+            )
+            conn.execute(
                 "CREATE INDEX IF NOT EXISTS threads_by_user ON threads (user_id, created_at, id)"
             )
             conn.execute(
@@ -217,23 +254,66 @@ class SQLiteThreadStore[TContext: UserContext](ClientToolThreadStore[TContext]):
             return ThreadData.model_validate_json(thread_cursor[0]).thread
 
     @_on_worker
-    def save_thread(self, thread: ThreadMetadata, context: TContext) -> None:
+    def create_attachment_record(
+        self, record: PendingAttachment | ReadyAttachment, context: TContext
+    ) -> None:
         with closing(self._create_connection()) as conn, conn:
-            thread_data = ThreadData(thread=thread)
-            saved = conn.execute(
-                """INSERT INTO threads (id, user_id, created_at, data) VALUES (?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    created_at = excluded.created_at, data = excluded.data
-                WHERE threads.user_id = excluded.user_id""",
-                (
-                    thread.id,
-                    context.user_id,
-                    _sort_timestamp(thread.created_at),
-                    thread_data.model_dump_json(),
-                ),
+            inserted = conn.execute(
+                """INSERT INTO attachment_records (id, user_id, data)
+                VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING""",
+                (record.attachment.id, context.user_id, record.model_dump_json()),
             )
-            if not saved.rowcount:
-                raise NotFoundError(f"Thread {thread.id} not found")
+            if not inserted.rowcount:
+                raise ConflictError("The attachment ID is already reserved.")
+
+    def _load_attachment_record(
+        self, conn: sqlite3.Connection, attachment_id: str, user_id: str
+    ) -> AttachmentRecord:
+        row = conn.execute(
+            "SELECT data FROM attachment_records WHERE id = ? AND user_id = ?",
+            (attachment_id, user_id),
+        ).fetchone()
+        if row is None:
+            raise NotFoundError("Attachment is unavailable.")
+        return _ATTACHMENT_RECORD.validate_json(row[0])
+
+    @_on_worker
+    def load_attachment_record(
+        self, attachment_id: str, context: TContext
+    ) -> AttachmentRecord:
+        with closing(self._create_connection()) as conn:
+            return self._load_attachment_record(conn, attachment_id, context.user_id)
+
+    @_on_worker
+    def begin_attachment_deletion(
+        self, attachment_id: str, context: TContext
+    ) -> DeletingAttachment:
+        with closing(self._create_connection()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            scope = (attachment_id, context.user_id)
+            record = self._load_attachment_record(conn, *scope)
+            if isinstance(record, DeletingAttachment):
+                return record
+            claim = DeletingAttachment(
+                attachment=record.attachment, claim_id=uuid4().hex
+            )
+            conn.execute(
+                "UPDATE attachment_records SET data = ? WHERE id = ? AND user_id = ?",
+                (claim.model_dump_json(), *scope),
+            )
+            return claim
+
+    @_on_worker
+    def finish_attachment_deletion(
+        self, attachment_id: str, claim_id: str, context: TContext
+    ) -> None:
+        with closing(self._create_connection()) as conn, conn:
+            conn.execute(
+                """DELETE FROM attachment_records WHERE id = ? AND user_id = ?
+                AND json_extract(data, '$.state') = 'deleting'
+                AND json_extract(data, '$.claim_id') = ?""",
+                (attachment_id, context.user_id, claim_id),
+            )
 
     async def begin_turn(
         self,
@@ -243,6 +323,7 @@ class SQLiteThreadStore[TContext: UserContext](ClientToolThreadStore[TContext]):
         *,
         message: UserMessageItem | None = None,
         create_thread: ThreadMetadata | None = None,
+        verified_attachments: tuple[ReadyAttachment, ...] = (),
     ) -> None:
         await _run_sqlite(
             self._operations,
@@ -253,6 +334,7 @@ class SQLiteThreadStore[TContext: UserContext](ClientToolThreadStore[TContext]):
                 context,
                 message=message,
                 create_thread=create_thread,
+                verified_attachments=verified_attachments,
             ),
             abandon=partial(self._abandon_accepted_turn, thread_id, turn_id, context),
         )
@@ -265,6 +347,7 @@ class SQLiteThreadStore[TContext: UserContext](ClientToolThreadStore[TContext]):
         *,
         message: UserMessageItem | None,
         create_thread: ThreadMetadata | None,
+        verified_attachments: tuple[ReadyAttachment, ...],
     ) -> None:
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -286,6 +369,18 @@ class SQLiteThreadStore[TContext: UserContext](ClientToolThreadStore[TContext]):
                 if not inserted.rowcount:
                     raise ConflictError("The thread already exists")
             self._replace_current_turn(conn, *scope, turn_id)
+            attachments = message.attachments if message is not None else ()
+            for attachment, verified in zip(
+                attachments, verified_attachments, strict=True
+            ):
+                record = self._load_attachment_record(
+                    conn, attachment.id, context.user_id
+                )
+                bound = bind_attachment(record, verified, attachment, thread_id)
+                conn.execute(
+                    "UPDATE attachment_records SET data = ? WHERE id = ? AND user_id = ?",
+                    (bound.model_dump_json(), attachment.id, context.user_id),
+                )
             if message is not None:
                 self._insert_item(conn, *scope, message)
 
@@ -319,6 +414,10 @@ class SQLiteThreadStore[TContext: UserContext](ClientToolThreadStore[TContext]):
         if not inserted.rowcount:
             raise ConflictError("The turn ID is already reserved")
         self._cancel_pending_callbacks(conn, *scope)
+        conn.execute(
+            "DELETE FROM approval_checkpoints WHERE thread_id = ? AND user_id = ?",
+            scope,
+        )
 
     @staticmethod
     def _load_turn(
@@ -433,6 +532,105 @@ class SQLiteThreadStore[TContext: UserContext](ClientToolThreadStore[TContext]):
                 )
             self._write_turn_state(conn, scope, next_state)
             return next_state
+
+    @_on_worker
+    def pause_for_approval(
+        self,
+        thread_id: str,
+        turn_id: str,
+        checkpoint: ApprovalCheckpoint,
+        context: TContext,
+    ) -> None:
+        with closing(self._create_connection()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            scope = (thread_id, context.user_id, turn_id)
+            self._require_running_turn(conn, *scope)
+            pending = conn.execute(
+                """SELECT 1 FROM client_tool_callbacks
+                WHERE thread_id = ? AND user_id = ? AND turn_id = ? AND status = 'pending'
+                UNION ALL
+                SELECT 1 FROM items WHERE thread_id = ? AND user_id = ?
+                    AND json_extract(data, '$.form_turn_id') = ?
+                    AND json_extract(data, '$.item.status') = 'pending'
+                LIMIT 1""",
+                (*scope, *scope),
+            ).fetchone()
+            if pending is not None:
+                raise ConflictError("The turn already has another pending input")
+            conn.execute(
+                """INSERT INTO approval_checkpoints (thread_id, user_id, turn_id, checkpoint)
+                VALUES (?, ?, ?, ?)""",
+                (*scope, checkpoint.model_dump_json()),
+            )
+            self._write_turn_state(conn, scope, TurnState.WAITING)
+
+    def _require_pending_approval(
+        self, conn: sqlite3.Connection, thread_id: str, user_id: str, turn_id: str
+    ) -> ApprovalCheckpoint:
+        self._require_thread(conn, thread_id, user_id)
+        row = conn.execute(
+            """SELECT approval.checkpoint FROM approval_checkpoints AS approval
+            JOIN thread_turns AS turn ON turn.thread_id = approval.thread_id
+                AND turn.user_id = approval.user_id AND turn.id = approval.turn_id
+            WHERE approval.thread_id = ? AND approval.user_id = ? AND approval.turn_id = ?
+                AND turn.is_current = 1 AND turn.state = ?""",
+            (thread_id, user_id, turn_id, TurnState.WAITING),
+        ).fetchone()
+        if row is None:
+            raise ConflictError("The approval is no longer pending")
+        return ApprovalCheckpoint.model_validate_json(row[0])
+
+    @_on_worker
+    def load_pending_approval(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> tuple[str, ...]:
+        with closing(self._create_connection()) as conn, conn:
+            conn.execute("BEGIN")
+            checkpoint = self._require_pending_approval(
+                conn, thread_id, context.user_id, turn_id
+            )
+            return checkpoint.pending_call_ids
+
+    async def claim_approval(
+        self,
+        thread_id: str,
+        turn_id: str,
+        decisions: Mapping[str, bool],
+        context: TContext,
+        *,
+        next_turn_id: str,
+    ) -> ApprovalCheckpoint:
+        return await _run_sqlite(
+            self._operations,
+            partial(
+                self._claim_approval,
+                thread_id,
+                turn_id,
+                dict(decisions),
+                context,
+                next_turn_id=next_turn_id,
+            ),
+            abandon=partial(
+                self._abandon_accepted_turn, thread_id, next_turn_id, context
+            ),
+        )
+
+    def _claim_approval(
+        self,
+        thread_id: str,
+        turn_id: str,
+        decisions: Mapping[str, bool],
+        context: TContext,
+        *,
+        next_turn_id: str,
+    ) -> ApprovalCheckpoint:
+        with closing(self._create_connection()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            scope = (thread_id, context.user_id)
+            checkpoint = self._require_pending_approval(conn, *scope, turn_id)
+            validate_approval_decisions(checkpoint, decisions)
+            self._replace_current_turn(conn, *scope, next_turn_id, continuing=True)
+            return checkpoint
 
     @_on_worker
     def patch_thread(

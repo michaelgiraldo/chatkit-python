@@ -4,9 +4,7 @@ import asyncio
 import hmac
 import json
 import secrets
-import socket
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Generator
-from contextlib import contextmanager
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cache
@@ -15,22 +13,18 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import httpx2
-import uvicorn
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request
 
-from chatkit.errors import InvalidRequestError
 from chatkit.events import (
     ThreadItemAddedEvent,
     ThreadItemDoneEvent,
     ThreadStreamEvent,
 )
-from chatkit.fastapi import invalid_request_response, process_operation
 from chatkit.models import (
     AssistantMessageContent,
     AssistantMessageItem,
     UserMessageTextContent,
 )
-from chatkit.protocol import parse_request
 from chatkit.server import ChatKitServer
 from chatkit.store import ThreadStore
 from chatkit.turns import (
@@ -40,6 +34,8 @@ from chatkit.turns import (
     UserMessageTurn,
     WidgetActionTurn,
 )
+from docs.examples.demo_app import create_example_app
+from docs.examples.loopback_server import serve_loopback
 from docs.examples.sqlite_thread_store import SQLiteThreadStore
 
 
@@ -49,10 +45,8 @@ class TestVisitor:
 
 
 class SmokeServer(ChatKitServer[TestVisitor]):
-    supports_streaming_actions = True
-
     def __init__(self, store: ThreadStore[TestVisitor]) -> None:
-        super().__init__(store)
+        super().__init__(store, streaming_actions=True)
         self.paused = asyncio.Event()
         self.paused_reply_closed = asyncio.Event()
         self.release_pause = asyncio.Event()
@@ -100,7 +94,6 @@ def create_app(
     store_factory: Callable[[], ThreadStore[TestVisitor]], signing_key: bytes
 ) -> FastAPI:
     """Create a test app that constructs its store on the first authenticated request."""
-    app = FastAPI()
 
     @cache
     def get_server() -> SmokeServer:
@@ -111,13 +104,7 @@ def create_app(
     def signature(visitor_id: str) -> bytes:
         return hmac.digest(signing_key, visitor_id.encode(), "sha256").hex().encode()
 
-    @app.post("/session")
-    async def session() -> dict[str, str]:
-        visitor_id = uuid4().hex
-        return {"token": f"{visitor_id}.{signature(visitor_id).decode()}"}
-
-    @app.post("/chatkit")
-    async def chatkit(request: Request) -> Response:
+    def identify_visitor(request: Request) -> TestVisitor:
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
         visitor_id, _, supplied = token.partition(".")
         if (
@@ -126,20 +113,16 @@ def create_app(
             or not hmac.compare_digest(supplied.encode(), signature(visitor_id))
         ):
             raise HTTPException(401, "Invalid test visitor session.")
-        try:
-            operation = parse_request(await request.body())
-        except InvalidRequestError as error:
-            return invalid_request_response(error)
-        return await process_operation(get_server(), operation, TestVisitor(visitor_id))
+        return TestVisitor(visitor_id)
+
+    app = create_example_app(lambda _: get_server(), identify_visitor)
+
+    @app.post("/session")
+    async def session() -> dict[str, str]:
+        visitor_id = uuid4().hex
+        return {"token": f"{visitor_id}.{signature(visitor_id).decode()}"}
 
     return app
-
-
-class _LoopbackServer(uvicorn.Server):
-    @contextmanager
-    def capture_signals(self) -> Generator[None]:
-        # The smoke runner owns the process signal handlers.
-        yield
 
 
 async def run_smoke(db_path: Path) -> None:
@@ -147,48 +130,18 @@ async def run_smoke(db_path: Path) -> None:
         lambda: SQLiteThreadStore[TestVisitor](db_path), secrets.token_bytes(32)
     )
 
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-        listener.bind(("127.0.0.1", 0))
-        host, port = listener.getsockname()
-        server = _LoopbackServer(
-            uvicorn.Config(
-                app,
-                access_log=False,
-                http="h11",
-                lifespan="off",
-                ws="none",
-                proxy_headers=False,
-                log_config=None,
-                timeout_graceful_shutdown=2,
-            )
-        )
-        async with asyncio.TaskGroup() as tasks:
-            serving = tasks.create_task(server.serve(sockets=[listener]))
-            try:
-                async with asyncio.timeout(5):
-                    while not server.started:
-                        if serving.done():
-                            raise RuntimeError(
-                                "The loopback smoke server did not start."
-                            )
-                        await asyncio.sleep(0.01)
-                async with (
-                    asyncio.timeout(10),
-                    httpx2.AsyncClient(
-                        base_url=f"http://{host}:{port}", timeout=5, trust_env=False
-                    ) as client,
-                ):
-                    await _check_signed_requests(client, app)
-            finally:
-                # Let an interrupted check drain its fixture before the database is removed.
-                smoke_server: SmokeServer | None = getattr(
-                    app.state, "smoke_server", None
-                )
-                if smoke_server is not None:
-                    smoke_server.release_pause.set()
-                server.should_exit = True
-                async with asyncio.timeout(5):
-                    await asyncio.shield(serving)
+    async with serve_loopback(app) as url:
+        try:
+            async with (
+                asyncio.timeout(10),
+                httpx2.AsyncClient(base_url=url, timeout=5, trust_env=False) as client,
+            ):
+                await _check_signed_requests(client, app)
+        finally:
+            # Let an interrupted check drain its fixture before the database is removed.
+            smoke_server: SmokeServer | None = getattr(app.state, "smoke_server", None)
+            if smoke_server is not None:
+                smoke_server.release_pause.set()
 
 
 async def _check_signed_requests(client: httpx2.AsyncClient, app: FastAPI) -> None:

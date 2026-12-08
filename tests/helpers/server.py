@@ -6,6 +6,7 @@ from typing import Any
 from pydantic import TypeAdapter
 
 from chatkit.actions import Action
+from chatkit.attachments import AttachmentService
 from chatkit.events import SyncCustomActionResponse, ThreadStreamEvent
 from chatkit.models import (
     AudioInput,
@@ -16,7 +17,6 @@ from chatkit.models import (
 )
 from chatkit.requests import NonStreamingReq, StreamingReq
 from chatkit.server import ChatKitServer, StreamingResult
-from chatkit.store import AttachmentStores
 from chatkit.turns import ResponderEvent, Turn
 from tests._types import RequestContext
 from tests.helpers.mock_store import SQLiteStore
@@ -41,7 +41,8 @@ def make_server(
         SyncCustomActionResponse,
     ]
     | None = None,
-    attachments: AttachmentStores[RequestContext] | None = None,
+    attachments: AttachmentService[RequestContext] | None = None,
+    store: SQLiteStore | None = None,
     transcribe_callback: Callable[[AudioInput, Any], TranscriptionResult] | None = None,
 ):
     global server_id
@@ -52,7 +53,7 @@ def make_server(
 
     class TestChatKitServer(ChatKitServer[RequestContext]):
         def __init__(self):
-            super().__init__(SQLiteStore(db_path), attachments=attachments)
+            super().__init__(store or SQLiteStore(db_path), attachments=attachments)
 
         async def sync_action(
             self,

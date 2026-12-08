@@ -1,17 +1,14 @@
 import asyncio
 import base64
-from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from datetime import UTC, datetime
+from types import MappingProxyType
 from typing import (
     Any,
-    ClassVar,
     Self,
     assert_never,
 )
 from uuid import uuid4
-
-from pydantic import BaseModel
 
 from chatkit.errors import (
     CustomStreamError,
@@ -20,6 +17,7 @@ from chatkit.errors import (
     UnsupportedOperationError,
 )
 
+from . import operations
 from ._browser_output import (
     browser_thread,
     browser_widget_response,
@@ -30,6 +28,13 @@ from ._stream import _close_stream
 from ._turn_events import stream_error_event
 from ._turn_execution import finish_turn, run_turn
 from .actions import Action
+from .attachments import (
+    AttachmentRecordStore,
+    AttachmentService,
+    PendingAttachment,
+    ReadyAttachment,
+    UploadRequest,
+)
 from .events import (
     StreamOptions,
     SyncCustomActionResponse,
@@ -59,38 +64,12 @@ from .models import (
     UserMessageItem,
     WidgetItem,
 )
-from .requests import (
-    AttachmentsCreateReq,
-    AttachmentsDeleteReq,
-    ChatKitReq,
-    InputTranscribeReq,
-    ItemsFeedbackReq,
-    ItemsListReq,
-    NonStreamingReq,
-    StreamingReq,
-    StructuredInputSubmission,
-    ThreadsAddClientToolOutputReq,
-    ThreadsAddStructuredInputReq,
-    ThreadsAddUserMessageReq,
-    ThreadsCreateReq,
-    ThreadsCustomActionReq,
-    ThreadsDeleteReq,
-    ThreadsGetByIdReq,
-    ThreadsListReq,
-    ThreadsRetryAfterItemReq,
-    ThreadsSyncCustomActionReq,
-    ThreadsUpdateReq,
-    is_streaming_req,
-)
-from .store import (
-    AttachmentStores,
-    ConflictError,
-    ThreadPatch,
-    ThreadStore,
-    TwoPhaseAttachmentStore,
-)
+from .operations import StructuredInputSubmission
+from .protocol import BrowserReply, EmptyResult, to_operation
+from .requests import ChatKitReq
+from .store import ConflictError, ThreadPatch, ThreadStore, _require_approval_store
 from .turns import (
-    ApprovalCheckpoint,
+    ApprovalTurn,
     ClientToolTurn,
     ResponderEvent,
     RetryTurn,
@@ -169,44 +148,62 @@ class StreamingResult(AsyncIterator[ThreadStreamEvent]):
                     self._on_close_before_start = None
 
 
-class EmptyResult(BaseModel):
-    """An acknowledgement without response fields."""
-
-
-type ImmediateResult = (
-    Thread
-    | Page[Thread]
-    | Page[ThreadItem]
-    | Attachment
-    | TranscriptionResult
-    | SyncCustomActionResponse
-    | EmptyResult
-)
-
-
-class ChatKitServer[TContext = Any](ABC):
-    supports_streaming_actions: ClassVar[bool] = False
-    """Set to true when `respond` handles `WidgetActionTurn` inputs."""
-
+class ChatKitServer[TContext = Any]:
     def __init__(
         self,
         store: ThreadStore[TContext],
         *,
-        attachments: AttachmentStores[TContext] | None = None,
+        responder: Callable[[Turn[TContext]], AsyncIterator[ResponderEvent]]
+        | None = None,
+        streaming_actions: bool = False,
+        attachments: AttachmentService[TContext] | None = None,
     ):
-        """Configure thread persistence and optional attachment capabilities."""
+        """Configure the responder, persistence, and enabled capabilities.
+
+        Provide a responder callback or override `respond`. Enable
+        `streaming_actions` when that responder handles `WidgetActionTurn`.
+        """
+        if responder is None and type(self).respond is ChatKitServer.respond:
+            raise TypeError("ChatKitServer requires a responder.")
+        self._responder = responder
+        self._streaming_actions = streaming_actions
         self.store = store
         self._attachments = attachments
+        if attachments is not None and not isinstance(store, AttachmentRecordStore):
+            raise TypeError(
+                "Attachments require a conversation store with attachment records."
+            )
 
-    def _require_attachments(self) -> AttachmentStores[TContext]:
-        if self._attachments is None:
+    def _require_attachments(
+        self,
+    ) -> tuple[AttachmentService[TContext], AttachmentRecordStore[TContext]]:
+        if self._attachments is None or not isinstance(
+            self.store, AttachmentRecordStore
+        ):
             raise UnsupportedOperationError("Attachments are unavailable.")
-        return self._attachments
+        return self._attachments, self.store
 
-    @abstractmethod
+    async def register_uploaded_attachment(
+        self, attachment: Attachment, context: TContext
+    ) -> Attachment:
+        """Register verified bytes after an app-owned direct upload."""
+        service, records = self._require_attachments()
+        attachment = attachment.model_copy(
+            update={"upload_descriptor": None, "thread_id": None}
+        )
+        reference = await service.files.verify_upload(attachment, context)
+        if not reference:
+            raise ConflictError("The attachment upload is not complete.")
+        await records.create_attachment_record(
+            ReadyAttachment(attachment=attachment, file_reference=reference), context
+        )
+        return attachment
+
     def respond(self, turn: Turn[TContext]) -> AsyncIterator[ResponderEvent]:
         """Stream events for a message, continuation, retry, or enabled widget action."""
-        pass
+        if self._responder is None:
+            raise NotImplementedError("No responder is configured.")
+        return self._responder(turn)
 
     async def prepare_user_message(
         self, thread: ThreadMetadata, item: UserMessageItem, context: TContext
@@ -224,16 +221,33 @@ class ChatKitServer[TContext = Any](ABC):
         """
         return item
 
-    async def save_approval_checkpoint(
+    async def resume_approval(
         self,
-        thread: ThreadMetadata,
-        turn_id: str,
-        checkpoint: ApprovalCheckpoint,
+        thread_id: str,
+        approval_turn_id: str,
+        decisions: Mapping[str, bool],
         context: TContext,
-    ) -> None:
-        """Save the paused run privately for an authorized reviewer to resume."""
-        raise UnsupportedOperationError(
-            "Override save_approval_checkpoint to handle runs that require approval."
+    ) -> StreamingResult:
+        """Claim a waiting run and return its continuation as an accepted stream.
+
+        Call this from an application endpoint after authenticating and
+        authorizing the reviewer. Pass the same scoped context used for the
+        thread. The store validates and consumes the approval once.
+        """
+        store = _require_approval_store(self.store)
+        review = MappingProxyType(dict(decisions))
+        thread = await store.load_thread(thread_id, context)
+        turn_id = uuid4().hex
+        checkpoint = await store.claim_approval(
+            thread_id, approval_turn_id, review, context, next_turn_id=turn_id
+        )
+        return self._respond_to_turn(
+            Turn(
+                thread,
+                ApprovalTurn(approval_turn_id, checkpoint, review),
+                context,
+                turn_id,
+            )
         )
 
     async def on_turn_finished(  # noqa: B027
@@ -248,16 +262,11 @@ class ChatKitServer[TContext = Any](ABC):
         pass
 
     async def update_thread(
-        self,
-        thread_id: str,
-        patch: ThreadPatch,
-        context: TContext,
-        *,
-        turn_id: str,
+        self, turn: Turn[TContext], patch: ThreadPatch
     ) -> ThreadUpdatedEvent:
-        """Apply a patch as the active responder and return its browser event."""
+        """Apply the active turn's patch and return its browser event."""
         updated = await self.store.patch_thread(
-            thread_id, patch, context, turn_id=turn_id
+            turn.thread.id, patch, turn.context, turn_id=turn.id
         )
         return ThreadUpdatedEvent(thread=browser_thread(updated))
 
@@ -361,13 +370,19 @@ class ChatKitServer[TContext = Any](ABC):
 
     async def process(
         self, request: ChatKitReq, context: TContext
-    ) -> StreamingResult | ImmediateResult:
+    ) -> StreamingResult | BrowserReply:
         """Process a validated request. Resolve streaming inputs before returning."""
         logger.info("Received request op: %s", request.type)
-        if not is_streaming_req(request):
-            return await self._process_non_streaming(request, context)
+        return await self.execute(to_operation(request), context)
+
+    async def execute(
+        self, operation: operations.Operation, context: TContext
+    ) -> StreamingResult | BrowserReply:
+        """Execute a typed conversation operation."""
+        if not operations.is_streaming_operation(operation):
+            return await self._process_non_streaming(operation, context)
         try:
-            return await self._prepare_streaming(request, context)
+            return await self._prepare_streaming(operation, context)
         except (CustomStreamError, StreamError) as error:
             event = stream_error_event(error)
 
@@ -377,19 +392,18 @@ class ChatKitServer[TContext = Any](ABC):
             return StreamingResult(rejection())
 
     async def _process_non_streaming(
-        self, request: NonStreamingReq, context: TContext
-    ) -> ImmediateResult:
+        self, request: operations.ImmediateOperation, context: TContext
+    ) -> BrowserReply:
         match request:
-            case ThreadsGetByIdReq():
+            case operations.ReadThread():
                 return await self._load_thread_with_first_page(
-                    request.params.thread_id, context
+                    request.thread_id, context
                 )
-            case ThreadsListReq():
-                params = request.params
+            case operations.ListThreads():
                 threads = await self.store.load_threads(
-                    limit=params.limit or DEFAULT_PAGE_SIZE,
-                    after=params.after,
-                    order=params.order,
+                    limit=request.limit or DEFAULT_PAGE_SIZE,
+                    after=request.after,
+                    order=request.order,
                     context=context,
                 )
                 return Page(
@@ -397,113 +411,116 @@ class ChatKitServer[TContext = Any](ABC):
                     after=threads.after,
                     data=[browser_thread(thread) for thread in threads.data],
                 )
-            case ItemsFeedbackReq():
+            case operations.RecordFeedback():
                 await self.add_feedback(
-                    request.params.thread_id,
-                    request.params.item_ids,
-                    request.params.kind,
+                    request.thread_id,
+                    request.item_ids,
+                    request.kind,
                     context,
                 )
                 return EmptyResult()
-            case AttachmentsCreateReq():
-                attachments = self._require_attachments()
-                if not isinstance(attachments.files, TwoPhaseAttachmentStore):
+            case operations.PrepareAttachmentUpload():
+                service, records = self._require_attachments()
+                if service.prepare_upload is None:
                     raise UnsupportedOperationError(
                         "Two-phase attachment uploads are unavailable."
                     )
-                attachment = await attachments.files.create_attachment(
-                    request.params, context
+                prepared = await service.prepare_upload(
+                    UploadRequest(request.name, request.size, request.mime_type),
+                    context,
                 )
-                await attachments.metadata.save_attachment(attachment, context=context)
-                return attachment
-            case AttachmentsDeleteReq():
-                attachments = self._require_attachments()
-                attachment = await attachments.metadata.load_attachment(
-                    request.params.attachment_id, context=context
+                attachment = prepared.attachment.model_copy(
+                    update={"upload_descriptor": None, "thread_id": None}
                 )
-                await attachments.files.delete_attachment(
-                    attachment.id, context=context
+                await records.create_attachment_record(
+                    PendingAttachment(attachment=attachment), context
                 )
-                await attachments.metadata.delete_attachment(
-                    attachment.id, context=context
+                return attachment.model_copy(
+                    update={"upload_descriptor": prepared.target}
+                )
+            case operations.DeleteAttachment():
+                service, records = self._require_attachments()
+                claim = await records.begin_attachment_deletion(
+                    request.attachment_id, context=context
+                )
+                await service.files.delete_attachment(
+                    claim.attachment.id, context=context
+                )
+                await records.finish_attachment_deletion(
+                    claim.attachment.id, claim.claim_id, context=context
                 )
                 return EmptyResult()
-            case InputTranscribeReq():
+            case operations.TranscribeAudio():
                 if type(self).transcribe is ChatKitServer.transcribe:
                     raise UnsupportedOperationError("Transcription is unavailable.")
                 try:
-                    audio_bytes = base64.b64decode(
-                        request.params.audio_base64, validate=True
-                    )
+                    audio_bytes = base64.b64decode(request.audio_base64, validate=True)
                 except ValueError as error:
                     raise InvalidOperationError(
                         "Audio must be Base64 encoded."
                     ) from error
                 return await self.transcribe(
-                    AudioInput(data=audio_bytes, mime_type=request.params.mime_type),
+                    AudioInput(data=audio_bytes, mime_type=request.mime_type),
                     context=context,
                 )
-            case ItemsListReq():
-                items_list_params = request.params
+            case operations.ListThreadItems():
                 items = await self.store.load_thread_items(
-                    items_list_params.thread_id,
-                    limit=items_list_params.limit or DEFAULT_PAGE_SIZE,
-                    order=items_list_params.order,
-                    after=items_list_params.after,
+                    request.thread_id,
+                    limit=request.limit or DEFAULT_PAGE_SIZE,
+                    order=request.order,
+                    after=request.after,
                     context=context,
                     include_hidden=False,
                 )
                 return require_visible_page(items)
-            case ThreadsUpdateReq():
+            case operations.RenameThread():
                 updated = await self.store.patch_thread(
-                    request.params.thread_id, {"title": request.params.title}, context
+                    request.thread_id, {"title": request.title}, context
                 )
                 return browser_thread(updated)
-            case ThreadsDeleteReq():
-                await self.store.delete_thread(
-                    request.params.thread_id, context=context
-                )
+            case operations.DeleteThread():
+                await self.store.delete_thread(request.thread_id, context=context)
                 return EmptyResult()
-            case ThreadsSyncCustomActionReq():
+            case operations.RunWidgetAction():
                 return await self._process_sync_custom_action(request, context)
             case _:
                 assert_never(request)
 
     async def _prepare_streaming(
-        self, request: StreamingReq, context: TContext
+        self, request: operations.StreamingOperation, context: TContext
     ) -> StreamingResult:
         turn_id = str(uuid4())
         match request:
-            case ThreadsCreateReq():
+            case operations.CreateThread():
                 thread = ThreadMetadata(
                     id=self.store.generate_thread_id(context),
                     created_at=datetime.now(UTC),
                 )
-                user_message = await self._build_user_message_item(
-                    request.params.input, thread, context
+                user_message, verified = await self._build_user_message_item(
+                    request.input, thread, context
                 )
                 return await self._accept_user_message(
                     Turn(thread, UserMessageTurn(user_message), context, id=turn_id),
                     create_thread=True,
+                    verified_attachments=verified,
                 )
 
-            case ThreadsAddUserMessageReq():
+            case operations.AddUserMessage():
                 thread = await self.store.load_thread(
-                    request.params.thread_id, context=context
+                    request.thread_id, context=context
                 )
-                user_message = await self._build_user_message_item(
-                    request.params.input, thread, context
+                user_message, verified = await self._build_user_message_item(
+                    request.input, thread, context
                 )
                 return await self._accept_user_message(
                     Turn(thread, UserMessageTurn(user_message), context, id=turn_id),
+                    verified_attachments=verified,
                 )
 
-            case ThreadsAddClientToolOutputReq():
+            case operations.ResumeClientTool():
                 store = require_client_tool_store(self.store)
-                thread = await store.load_thread(
-                    request.params.thread_id, context=context
-                )
-                result = request.params.result
+                thread = await store.load_thread(request.thread_id, context=context)
+                result = request.result
                 status = await store.load_client_tool_status(
                     thread.id, result.item_id, context
                 )
@@ -542,13 +559,13 @@ class ChatKitServer[TContext = Any](ABC):
                     )
                 )
 
-            case ThreadsAddStructuredInputReq():
+            case operations.SubmitForm():
                 thread = await self.store.load_thread(
-                    request.params.thread_id, context=context
+                    request.thread_id, context=context
                 )
                 item = await self.store.load_item(
-                    request.params.thread_id,
-                    request.params.item_id,
+                    request.thread_id,
+                    request.item_id,
                     context=context,
                 )
                 if not isinstance(item, StructuredInputItem):
@@ -558,7 +575,7 @@ class ChatKitServer[TContext = Any](ABC):
 
                 updated_item = self._apply_structured_input_submission(
                     item,
-                    request.params.input,
+                    request.input,
                 )
                 await self.store.claim_pending_item(
                     thread.id, item, updated_item, context, next_turn_id=turn_id
@@ -568,14 +585,14 @@ class ChatKitServer[TContext = Any](ABC):
                     Turn(thread, StructuredInputTurn(updated_item), context, id=turn_id)
                 )
 
-            case ThreadsRetryAfterItemReq():
+            case operations.RetryResponse():
                 thread_metadata = await self.store.load_thread(
-                    request.params.thread_id, context=context
+                    request.thread_id, context=context
                 )
 
                 user_message_item = await self.store.truncate_after(
                     thread_metadata.id,
-                    request.params.item_id,
+                    request.item_id,
                     context,
                     next_turn_id=turn_id,
                 )
@@ -588,20 +605,20 @@ class ChatKitServer[TContext = Any](ABC):
                     )
                 )
 
-            case ThreadsCustomActionReq():
-                if not self.supports_streaming_actions:
+            case operations.StreamWidgetAction():
+                if not self._streaming_actions:
                     raise UnsupportedOperationError(
                         "Streaming actions are unavailable."
                     )
                 thread_metadata = await self.store.load_thread(
-                    request.params.thread_id, context=context
+                    request.thread_id, context=context
                 )
 
                 item: ThreadItem | None = None
-                if request.params.item_id:
+                if request.item_id:
                     item = await self.store.load_item(
-                        request.params.thread_id,
-                        request.params.item_id,
+                        request.thread_id,
+                        request.item_id,
                         context=context,
                     )
 
@@ -614,7 +631,7 @@ class ChatKitServer[TContext = Any](ABC):
                 return self._respond_to_turn(
                     Turn(
                         thread_metadata,
-                        WidgetActionTurn(action=request.params.action, sender=item),
+                        WidgetActionTurn(action=request.action, sender=item),
                         context,
                         id=turn_id,
                     )
@@ -624,19 +641,19 @@ class ChatKitServer[TContext = Any](ABC):
                 assert_never(request)
 
     async def _process_sync_custom_action(
-        self, request: ThreadsSyncCustomActionReq, context: TContext
+        self, request: operations.RunWidgetAction, context: TContext
     ) -> SyncCustomActionResponse:
         if type(self).sync_action is ChatKitServer.sync_action:
             raise UnsupportedOperationError("Synchronous actions are unavailable.")
         thread_metadata = await self.store.load_thread(
-            request.params.thread_id, context=context
+            request.thread_id, context=context
         )
 
         item: ThreadItem | None = None
-        if request.params.item_id:
+        if request.item_id:
             item = await self.store.load_item(
-                request.params.thread_id,
-                request.params.item_id,
+                request.thread_id,
+                request.item_id,
                 context=context,
             )
 
@@ -644,7 +661,7 @@ class ChatKitServer[TContext = Any](ABC):
             raise InvalidOperationError("A custom action needs a widget sender.")
         response = await self.sync_action(
             thread_metadata,
-            request.params.action,
+            request.action,
             item,
             context,
         )
@@ -695,19 +712,17 @@ class ChatKitServer[TContext = Any](ABC):
         turn: Turn[TContext],
         *,
         create_thread: bool = False,
+        verified_attachments: tuple[ReadyAttachment, ...] = (),
     ) -> StreamingResult:
         assert isinstance(turn.input, UserMessageTurn)
         item = turn.input.message
-        for attachment in item.attachments:
-            await self._require_attachments().metadata.save_attachment(
-                attachment, context=turn.context
-            )
         await self.store.begin_turn(
             turn.thread.id,
             turn.id,
             turn.context,
             message=item,
             create_thread=turn.thread if create_thread else None,
+            verified_attachments=verified_attachments,
         )
         initial_events: list[ThreadStreamEvent] = []
         if create_thread:
@@ -752,18 +767,19 @@ class ChatKitServer[TContext = Any](ABC):
 
     async def _build_user_message_item(
         self, input: UserMessageInput, thread: ThreadMetadata, context: TContext
-    ) -> UserMessageItem:
+    ) -> tuple[UserMessageItem, tuple[ReadyAttachment, ...]]:
+        verified = []
+        if input.attachments:
+            service, records = self._require_attachments()
+            for attachment_id in input.attachments:
+                verified.append(await service.resolve(records, attachment_id, context))
         item = UserMessageItem(
             id=self.store.generate_item_id("message", thread, context),
             content=input.content,
             thread_id=thread.id,
             attachments=[
-                (
-                    await self._require_attachments().metadata.load_attachment(
-                        attachment_id, context
-                    )
-                ).model_copy(update={"thread_id": thread.id})
-                for attachment_id in input.attachments
+                record.attachment.model_copy(update={"thread_id": thread.id})
+                for record in verified
             ],
             quoted_text=input.quoted_text,
             inference_options=input.inference_options,
@@ -773,7 +789,11 @@ class ChatKitServer[TContext = Any](ABC):
         prepared = await self.prepare_user_message(thread, item, context)
         if (prepared.id, prepared.thread_id, prepared.created_at) != identity:
             raise ValueError("prepare_user_message must preserve message identity")
-        return prepared
+        if [attachment.id for attachment in prepared.attachments] != input.attachments:
+            raise ValueError(
+                "prepare_user_message must preserve verified attachment IDs"
+            )
+        return prepared, tuple(verified)
 
     async def _load_thread_with_first_page(
         self, thread_id: str, context: TContext

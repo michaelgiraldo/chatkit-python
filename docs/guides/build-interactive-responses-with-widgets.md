@@ -50,7 +50,8 @@ def build_message_widget(user_name: str, message: str):
 ## Build widgets in Python
 
 Use named builders for editor completion and field validation when writing
-widgets in code. `stream_widget` accepts a `Card` or `ListView` directly. Call
+widgets in code. Builders reject unknown properties and require component
+objects for their children. `stream_widget` accepts a `Card` or `ListView` directly. Call
 `.build()` to get the `WidgetRoot` for a manually constructed `WidgetItem` or
 root replacement event. A child builder such as `Text` also provides `.build()`
 for manually constructed component replacement events.
@@ -60,6 +61,11 @@ from chatkit.widgets import Card, Text
 
 widget = Card(children=[Text(value="Your order is ready.")]).build()
 ```
+
+For a widget tree supplied as JSON, use `WidgetRoot.model_validate(data)`.
+To insert a raw child in a builder that accepts arbitrary components, first
+construct it with `WidgetComponent.model_validate(data)`. These canonical
+models preserve extension properties and explicit JSON nulls.
 
 ## Stream widgets from `respond`
 
@@ -204,7 +210,7 @@ Example widget definition with a client action handler:
 
 ### Handle actions on the server
 
-Set `supports_streaming_actions = True` on the server subclass and add a
+Pass `streaming_actions=True` when creating the server and add a
 `WidgetActionTurn` branch to `respond`. The input includes the incoming action
 and the triggering widget when one is available. Use `turn.id` for direct
 store writes. The turn uses the same completion and cancellation hooks as
@@ -222,8 +228,6 @@ from chatkit.widget_stream import stream_widget
 
 
 class MyChatKitServer(ChatKitServer[RequestContext]):
-    supports_streaming_actions = True
-
     async def respond(self, turn: Turn[RequestContext]):
         if (
             isinstance(turn.input, WidgetActionTurn)
@@ -369,8 +373,6 @@ from chatkit.turns import Turn, WidgetActionTurn
 
 
 class MyChatKitServer(ChatKitServer[RequestContext]):
-    supports_streaming_actions = True
-
     async def respond(
         self, turn: Turn[RequestContext]
     ) -> AsyncIterator[ThreadStreamEvent]:

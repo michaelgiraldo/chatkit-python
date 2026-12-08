@@ -33,8 +33,12 @@ class RecordingServer(ChatKitServer[RequestContext]):
         self,
         path: Path,
         responder: Callable[[Turn[RequestContext]], AsyncIterator[ResponderEvent]],
+        *,
+        streaming_actions: bool = False,
     ):
-        super().__init__(SQLiteStore(str(path / "turns.sqlite")))
+        super().__init__(
+            SQLiteStore(str(path / "turns.sqlite")), streaming_actions=streaming_actions
+        )
         self.responder = responder
         self.received: list[Turn[RequestContext]] = []
         self.finished: list[

@@ -236,12 +236,13 @@ existing `threads.add_client_tool_output` operation.
 ```
 
 The Python request model exposes that result as
-[`ClientToolCallbackResult`](../api/chatkit/requests.md#chatkit.requests.ClientToolCallbackResult).
+[`ClientToolCallbackResult`](../api/chatkit/operations.md#chatkit.operations.ClientToolCallbackResult).
 The server uses the authenticated request context, the thread ID, and the
 item ID to find the pending invocation. It commits the claim and output before
 calling `respond` again. On that turn, `turn.input` is a `ClientToolTurn`.
-Read the browser result from `turn.input.tool_call.output` and the native
-model state from `turn.input.invocation.model_continuation`.
+Read the browser result from `turn.input.tool_call.output`. The invocation's
+`model_continuation` holds an adapter ID, format version, and private payload.
+Use the originating adapter to interpret that payload.
 
 | Identifier | Purpose |
 | --- | --- |
@@ -249,26 +250,26 @@ model state from `turn.input.invocation.model_continuation`.
 | Turnspan `turn.id` | Identifies the server execution that owns writes for the thread. |
 | Provider `invocation.call_id` | Associates a function output with its model tool call. |
 
-The browser item carries its name, arguments, status, and output. The
-invocation is a separate record with the private provider data. For a custom
-responder, yield `ClientToolRequest(item=display_item, call_id=provider_call_id)`
-and supply `model_continuation` if you use the continuation helper.
+The browser item carries its name, arguments, status, and output. A custom
+responder can yield `ClientToolRequest(item=display_item, call_id=provider_call_id)`
+and supply a `ClientToolContinuation` if its adapter needs private state.
 
 ### Build the next model request
 
-Use `client_tool_continuation_input(turn.input)` to build the
-next input for the exact completed call. It uses the original model
-`call_id` for each tool result and preserves sibling server tool outputs.
+Use `prepare_client_tool_run(turn.input)` to build keyword arguments for the
+next OpenAI runner call. It uses the original model `call_id` and preserves
+sibling server tool outputs. The helper is available with the `openai` and
+`agents` extras.
 
-| Strategy | Input returned by the helper | How to invoke the runner |
-| --- | --- | --- |
-| `local` | Native input and output items through the stopped run, with the browser result replacing its placeholder. | Pass the list as the next run's input. |
-| `responses` | Function outputs the provider still needs, including the browser result. | Pass the list and the invocation's saved `model_continuation.response_id` as `previous_response_id`. If your app uses a provider-managed conversation, use its same trusted `conversation_id` instead. |
+| Strategy | Arguments returned by the helper |
+| --- | --- |
+| `local` | Full native `input` through the stopped run, with the browser result in its matching tool output. |
+| `responses` | Function outputs as `input` and the saved `previous_response_id`. Pass `conversation_id` to the helper when the app uses a provider-managed conversation. |
 
 For `responses`, configure the originating run so the provider retains the
 predecessor. For example, use `ModelSettings(store=True)` for response ID
 chaining when your application's provider retention policy allows it. Use
-exactly one provider context identifier. Resolve a conversation ID from your
+one provider context identifier. Resolve a conversation ID from your
 authorized application state. Keep captured continuation data in server-side
 storage with the same access and retention rules as your model history.
 [OpenAI function calling](https://developers.openai.com/api/docs/guides/function-calling#handling-function-calls) ·
@@ -280,29 +281,20 @@ run as follows:
 ```python
 from agents import Runner
 
-from chatkit.agent_input import client_tool_continuation_input
+from chatkit.agent_input import prepare_client_tool_run
 from chatkit.turns import ClientToolTurn
 
 
 if isinstance(turn.input, ClientToolTurn):
-    continuation = turn.input.invocation.model_continuation
-    input_items = client_tool_continuation_input(turn.input)
-    previous_response_id = (
-        continuation.response_id
-        if continuation is not None and continuation.type == "responses"
-        else None
-    )
     result = Runner.run_streamed(
         assistant,
-        input_items,
         context=agent_context,
-        previous_response_id=previous_response_id,
+        **prepare_client_tool_run(turn.input),
     )
 ```
 
-Custom responders that generate their own provider input can use
-`ClientToolTurn` to receive the claimed result. The continuation helper
-requires a saved native model continuation.
+Custom responders can use `ClientToolTurn` to receive the claimed result and
+their own adapter to prepare provider input.
 
 Prepare UI progress separately. Pass `resume_from=None` to start a fresh
 display workflow or load an explicitly linked

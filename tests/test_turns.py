@@ -618,10 +618,7 @@ async def test_turn_metadata_patch_does_not_overwrite_concurrent_title(tmp_path:
         started.set()
         await renamed.wait()
         yield await server.update_thread(
-            turn.thread.id,
-            {"metadata_set": {"provider_response": "example"}},
-            turn.context,
-            turn_id=turn.id,
+            turn, {"metadata_set": {"provider_response": "example"}}
         )
 
     server = RecordingServer(tmp_path, respond)

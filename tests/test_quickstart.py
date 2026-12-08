@@ -13,7 +13,6 @@ from chatkit.events import (
 )
 from chatkit.models import AssistantMessageItem
 from docs.examples import model_quickstart, quickstart
-from docs.examples.quickstart import app
 from tests.helpers.provider import mock_client, responses_stream
 from tests.helpers.server import decode_event
 
@@ -35,7 +34,7 @@ def _events(body: bytes) -> list[ThreadStreamEvent]:
 def test_quickstart_runs_two_turns_and_reloads_without_attachment_storage(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
-    with TestClient(app) as client:
+    with TestClient(quickstart.create_app()) as client:
         attachment = client.post(
             "/chatkit",
             json={
@@ -95,7 +94,7 @@ def test_quickstart_runs_two_turns_and_reloads_without_attachment_storage(monkey
 
 def test_quickstart_serves_the_official_client_and_saves_widget_actions(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    with TestClient(app) as client:
+    with TestClient(quickstart.create_app()) as client:
         page = client.get("/")
         assert page.status_code == 200
         assert page.headers["content-type"].startswith("text/html")
@@ -151,7 +150,7 @@ def test_quickstart_serves_the_official_client_and_saves_widget_actions(monkeypa
 
 def test_quickstart_slow_reply_streams_text_before_finishing(monkeypatch):
     monkeypatch.setattr(quickstart, "_SLOW_STEP_SECONDS", 0)
-    with TestClient(app) as client:
+    with TestClient(quickstart.create_app()) as client:
         response = client.post(
             "/chatkit",
             json={"type": "threads.create", "params": {"input": _message("slow")}},

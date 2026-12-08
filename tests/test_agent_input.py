@@ -10,9 +10,14 @@ from openai.types.responses import (
 from openai.types.responses.response_input_item_param import Message
 from pydantic import JsonValue
 
+from chatkit._openai_continuation import (
+    LocalContinuation,
+    ResponsesContinuation,
+    encode_continuation,
+)
 from chatkit.agent_input import (
     ThreadItemConverter,
-    client_tool_continuation_input,
+    prepare_client_tool_run,
     simple_to_agent_input,
 )
 from chatkit.models import (
@@ -37,7 +42,6 @@ from chatkit.models import (
 )
 from chatkit.turns import (
     ClientToolInvocation,
-    ClientToolLocalContinuation,
     ClientToolTurn,
 )
 from chatkit.widgets import Card, Text
@@ -432,18 +436,18 @@ def test_client_tool_continuation_replaces_only_the_deferred_output():
     )
     turn = ClientToolTurn(call, invocation)
     with pytest.raises(ValueError, match="Complete"):
-        client_tool_continuation_input(turn)
+        prepare_client_tool_run(turn)
 
     completed = call.model_copy(update={"status": "completed", "output": None})
     turn = ClientToolTurn(
         completed, invocation.model_copy(update={"continuation_turn_id": "callback"})
     )
     with pytest.raises(ValueError, match="must match"):
-        client_tool_continuation_input(
+        prepare_client_tool_run(
             replace(turn, tool_call=completed.model_copy(update={"id": "other"}))
         )
     with pytest.raises(ValueError, match="no captured native model continuation"):
-        client_tool_continuation_input(turn)
+        prepare_client_tool_run(turn)
 
     deferred: dict[str, JsonValue] = {
         "type": "function_call_output",
@@ -455,27 +459,69 @@ def test_client_tool_continuation_replaces_only_the_deferred_output():
         "call_id": "call_sibling",
         "output": "server result",
     }
-    continuation = ClientToolLocalContinuation(items=[sibling, deferred])
+    continuation = encode_continuation(LocalContinuation(items=[sibling, deferred]))
     turn = replace(
         turn,
         invocation=turn.invocation.model_copy(
             update={"model_continuation": continuation}
         ),
     )
-    assert client_tool_continuation_input(turn) == [
-        sibling,
-        {**deferred, "output": "null"},
-    ]
-    assert continuation.items == [sibling, deferred]
+    expected = [sibling, {**deferred, "output": "null"}]
+    assert prepare_client_tool_run(turn) == {"input": expected}
+    assert prepare_client_tool_run(turn) == {"input": expected}
+    with pytest.raises(ValueError, match="requires an OpenAI-managed continuation"):
+        prepare_client_tool_run(turn, conversation_id="conv_example")
+
+    response = encode_continuation(
+        ResponsesContinuation(response_id="resp_example", items=[sibling, deferred])
+    )
+    response_turn = replace(
+        turn,
+        invocation=turn.invocation.model_copy(update={"model_continuation": response}),
+    )
+    assert prepare_client_tool_run(response_turn) == {
+        "input": expected,
+        "previous_response_id": "resp_example",
+    }
+    assert prepare_client_tool_run(response_turn, conversation_id="conv_example") == {
+        "input": expected,
+        "conversation_id": "conv_example",
+    }
+
+    for fields in ({"adapter": "example.provider"}, {"version": 2}):
+        unsupported = response.model_copy(update=fields)
+        unsupported_turn = replace(
+            turn,
+            invocation=turn.invocation.model_copy(
+                update={"model_continuation": unsupported}
+            ),
+        )
+        with pytest.raises(
+            ValueError, match="Unsupported OpenAI client tool continuation format"
+        ):
+            prepare_client_tool_run(unsupported_turn)
+
+    corrupt = response.model_copy(update={"payload": "private-invalid-payload"})
+    corrupt_turn = replace(
+        turn,
+        invocation=turn.invocation.model_copy(update={"model_continuation": corrupt}),
+    )
+    with pytest.raises(
+        ValueError, match="Invalid OpenAI client tool continuation payload"
+    ) as error:
+        prepare_client_tool_run(corrupt_turn)
+    assert "private-invalid-payload" not in str(error.value)
 
     for invalid_items in ([sibling], [deferred, deferred]):
         invalid = turn.invocation.model_copy(
             update={
-                "model_continuation": ClientToolLocalContinuation(items=invalid_items)
+                "model_continuation": encode_continuation(
+                    LocalContinuation(items=invalid_items)
+                )
             }
         )
         with pytest.raises(ValueError, match="exactly one matching output"):
-            client_tool_continuation_input(replace(turn, invocation=invalid))
+            prepare_client_tool_run(replace(turn, invocation=invalid))
 
 
 async def test_input_item_converter_with_structured_input():

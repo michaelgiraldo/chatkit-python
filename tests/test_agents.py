@@ -80,7 +80,7 @@ from chatkit.models import (
 from chatkit.turns import PersistWorkflow
 from chatkit.widgets import Card, Text
 from tests.helpers.agent_stream import RunResult, all_events, make_thread_and_store
-from tests.helpers.mock_store import SQLiteStore
+from tests.helpers.mock_store import SQLiteStore, seed_thread
 from tests.helpers.server import DEFAULT_CONTEXT
 
 thread, mock_store = make_thread_and_store()
@@ -940,7 +940,7 @@ async def test_web_search_finishes_resumed_workflow_with_replacement(tmp_path: P
     )
     path = tmp_path / "thread.sqlite"
     store = SQLiteStore(path)
-    await store.save_thread(thread, DEFAULT_CONTEXT)
+    await seed_thread(store, thread, DEFAULT_CONTEXT)
     await store.add_thread_item(thread.id, previous, DEFAULT_CONTEXT)
     unrelated = previous.model_copy(
         update={

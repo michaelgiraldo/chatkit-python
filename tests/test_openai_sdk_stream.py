@@ -20,7 +20,11 @@ from agents.tool_context import ToolContext
 from openai.types.responses.response_input_item_param import ResponseInputItemParam
 from pydantic import TypeAdapter
 
-from chatkit.agent_input import client_tool_continuation_input, simple_to_agent_input
+from chatkit.agent_input import (
+    ClientToolRunInput,
+    prepare_client_tool_run,
+    simple_to_agent_input,
+)
 from chatkit.agents import AgentContext, stream_agent_response
 from chatkit.events import (
     AssistantMessageContentPartAnnotationAdded,
@@ -53,7 +57,6 @@ from chatkit.requests import (
 )
 from chatkit.store import ClientToolThreadStore
 from chatkit.turns import (
-    ClientToolResponsesContinuation,
     ClientToolTurn,
     ResponderEvent,
     Turn,
@@ -514,24 +517,22 @@ async def test_client_tool_handoff_uses_invocation_id_and_survives_reload(
                 request_context=turn.context,
                 resume_from=None,
             )
-            previous_response_id = None
+            run_input: ClientToolRunInput
             if isinstance(turn.input, ClientToolTurn):
                 assert turn.input.invocation.continuation_turn_id == turn.id
-                input_items = client_tool_continuation_input(turn.input)
-                if mode == "previous_response":
-                    saved = turn.input.invocation.model_continuation
-                    assert isinstance(saved, ClientToolResponsesContinuation)
-                    previous_response_id = saved.response_id
+                run_input = prepare_client_tool_run(
+                    turn.input, conversation_id=conversation_id
+                )
             else:
                 assert isinstance(turn.input, UserMessageTurn)
-                input_items = await simple_to_agent_input(turn.input.message)
+                run_input = {"input": await simple_to_agent_input(turn.input.message)}
+                if conversation_id is not None:
+                    run_input["conversation_id"] = conversation_id
             result = Runner.run_streamed(
                 agent,
-                input_items,
                 context=context,
                 run_config=RunConfig(tracing_disabled=True),
-                conversation_id=conversation_id,
-                previous_response_id=previous_response_id,
+                **run_input,
             )
             async with aclosing(stream_agent_response(context, result)) as events:
                 async for event in events:
@@ -574,6 +575,8 @@ async def test_client_tool_handoff_uses_invocation_id_and_survives_reload(
                 )
                 assert invocation.call_id == f"call_client_read_{turn}"
                 assert invocation.model_continuation is not None
+                assert invocation.model_continuation.adapter == "openai.responses"
+                assert invocation.model_continuation.version == 1
                 pending_items.append(pending)
                 expected_arguments = {"item_id": pending.id, "input": browser_arguments}
                 assert pending.arguments == browser_arguments

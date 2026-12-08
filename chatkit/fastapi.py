@@ -6,9 +6,8 @@ from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 from anyio import CancelScope
-from fastapi import Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
-from starlette.requests import ClientDisconnect
+from starlette.requests import ClientDisconnect, Request
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
 
 from ._stream import _close_stream, _closing_stream

@@ -43,6 +43,11 @@ from pydantic import (
 
 from ._agent_checkpoints import create_approval_checkpoint, restore_approval_checkpoint
 from ._agent_output import _CHAT_COMPLETIONS_PLACEHOLDER_ID, _StreamedOutput
+from ._openai_continuation import (
+    LocalContinuation,
+    ResponsesContinuation,
+    encode_continuation,
+)
 from ._stream import _close_stream
 from ._web_search import _WebSearchProgress
 from .errors import BaseStreamError, ErrorCode, StreamError
@@ -77,10 +82,8 @@ from .store import HIDDEN_ITEM_TYPES, StoreItemType, ThreadStore
 from .turns import (
     ApprovalCheckpoint,
     ApprovalRequired,
-    ClientToolLocalContinuation,
-    ClientToolModelContinuation,
+    ClientToolContinuation,
     ClientToolRequest,
-    ClientToolResponsesContinuation,
     PersistWorkflow,
     ResponderEvent,
 )
@@ -102,7 +105,7 @@ class _ClientToolRequest:
 
 def _capture_model_continuation(
     request: _ClientToolRequest, result: RunResultStreaming
-) -> ClientToolModelContinuation:
+) -> ClientToolContinuation:
     if not result.is_complete or not result.raw_responses or result.interruptions:
         raise ValueError("The Agents SDK run did not finish on the browser tool call.")
 
@@ -172,7 +175,7 @@ def _capture_model_continuation(
             raise ValueError(
                 "The Agents SDK did not preserve the original browser function call."
             )
-        return ClientToolLocalContinuation(items=items)
+        return encode_continuation(LocalContinuation(items=items))
 
     response_id = result.last_response_id
     if not response_id or response_id == _CHAT_COMPLETIONS_PLACEHOLDER_ID:
@@ -181,7 +184,9 @@ def _capture_model_continuation(
         )
     if len(items) != len(call_ids):
         raise ValueError("Responses continuation may contain only function outputs.")
-    return ClientToolResponsesContinuation(response_id=response_id, items=items)
+    return encode_continuation(
+        ResponsesContinuation(response_id=response_id, items=items)
+    )
 
 
 class AgentContext[TContext](BaseModel):
@@ -735,9 +740,10 @@ async def resume_agent_response[TContext](
 ) -> AsyncGenerator[ResponderEvent]:
     """Apply tool approval decisions and stream the run with its saved delivery mode.
 
-    The application must authorize the reviewer and atomically claim the
-    checkpoint from private storage before calling this helper. Use the original
-    agent definition and a fresh AgentContext for the authorized thread.
+    Authorize the reviewer in your app and call ChatKitServer.resume_approval
+    to claim the checkpoint and admit the continuation. In the resulting
+    ApprovalTurn, pass the claimed checkpoint and decisions to this helper
+    with the original agent definition and a fresh AgentContext.
     """
     state = await restore_approval_checkpoint(agent, context, checkpoint, decisions)
     result = Runner.run_streamed(agent, state, run_config=run_config, session=session)

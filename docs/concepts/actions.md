@@ -30,7 +30,7 @@ default. Set `handler: "client"` to handle an action in the browser.
 
 ### Server-handled actions
 
-Set `supports_streaming_actions = True` on your server subclass and handle
+Pass `streaming_actions=True` when creating the server and handle
 `WidgetActionTurn` in `respond(turn)`. Read the incoming action and optional
 widget from `turn.input.action` and `turn.input.sender`. The FastAPI adapter
 returns HTTP 422 for streaming widget actions if the server has left them

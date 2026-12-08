@@ -1,10 +1,8 @@
 import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from pathlib import Path
 
-from fastapi import FastAPI, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI
 
 from chatkit.actions import ActionConfig
 from chatkit.events import (
@@ -16,7 +14,6 @@ from chatkit.events import (
     ThreadItemUpdatedEvent,
     ThreadStreamEvent,
 )
-from chatkit.fastapi import process_request
 from chatkit.models import (
     AssistantMessageContent,
     AssistantMessageItem,
@@ -27,26 +24,16 @@ from chatkit.server import ChatKitServer
 from chatkit.turns import RetryTurn, Turn, UserMessageTurn, WidgetActionTurn
 from chatkit.widget_models import WidgetRoot
 from chatkit.widgets import Button, Card, Text
+from docs.examples.demo_app import create_example_app
 from docs.examples.in_memory_thread_store import Context, InMemoryThreadStore
 
-_DEMO_PAGE = Path(__file__).with_name("quickstart.html")
 _CANNED_INSTRUCTIONS = (
     "Try <code>hello</code> for a sample reply, <code>widget</code> for a button, "
     "or <code>slow</code> to test Stop. After reloading, reopen your thread from "
     "Conversation history."
 )
-_MODEL_INSTRUCTIONS = (
-    "Send a message to stream a reply from the configured OpenAI model, "
-    "then ask a follow-up in the same conversation."
-)
 _SAVE_WIDGET = "demo.save_widget"
 _SLOW_STEP_SECONDS = 1
-
-
-def demo_page(*, model_backed: bool = False) -> HTMLResponse:
-    instructions = _MODEL_INSTRUCTIONS if model_backed else _CANNED_INSTRUCTIONS
-    page = _DEMO_PAGE.read_text(encoding="utf-8")
-    return HTMLResponse(page.replace("<!-- demo instructions -->", instructions))
 
 
 def demo_widget(*, saved: bool = False) -> WidgetRoot:
@@ -64,8 +51,6 @@ def demo_widget(*, saved: bool = False) -> WidgetRoot:
 
 
 class MyChatKitServer(ChatKitServer[Context]):
-    supports_streaming_actions = True
-
     async def respond(self, turn: Turn[Context]) -> AsyncIterator[ThreadStreamEvent]:
         if isinstance(turn.input, WidgetActionTurn):
             action, sender = turn.input.action, turn.input.sender
@@ -139,15 +124,11 @@ class MyChatKitServer(ChatKitServer[Context]):
         )
 
 
-app = FastAPI()
-server = MyChatKitServer(store=InMemoryThreadStore())
+def create_app() -> FastAPI:
+    server = MyChatKitServer(InMemoryThreadStore(), streaming_actions=True)
+    return create_example_app(
+        lambda _: server, lambda _: {}, instructions=_CANNED_INSTRUCTIONS
+    )
 
 
-@app.get("/")
-async def index() -> HTMLResponse:
-    return demo_page()
-
-
-@app.post("/chatkit")
-async def chatkit(request: Request) -> Response:
-    return await process_request(server, request, context={})
+app = create_app()

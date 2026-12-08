@@ -38,7 +38,6 @@ uv --no-config run --locked --isolated --only-dev --default-index https://pypi.o
 check_install '[fastapi]' - <<'PY'
 from importlib.util import find_spec
 
-import uvicorn
 from fastapi import FastAPI
 
 from chatkit.fastapi import (
@@ -53,7 +52,17 @@ assert callable(process_operation)
 assert callable(invalid_request_response)
 assert callable(ChatKitStreamingResponse.stream_events)
 FastAPI()
-for dependency in ("agents", "openai"):
+for dependency in ("agents", "openai", "uvicorn"):
+    assert find_spec(dependency) is None, dependency
+PY
+check_install '[openai]' - <<'PY'
+from importlib.util import find_spec
+
+from chatkit.agent_input import ThreadItemConverter, prepare_client_tool_run
+
+assert callable(ThreadItemConverter().to_agent_input)
+assert callable(prepare_client_tool_run)
+for dependency in ("agents", "fastapi", "uvicorn"):
     assert find_spec(dependency) is None, dependency
 PY
 check_install '[agents]' - <<'PY'

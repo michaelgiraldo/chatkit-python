@@ -1,68 +1,31 @@
-from contextlib import closing
-from pathlib import Path
+from uuid import uuid4
 
-from pydantic import BaseModel
-
-from chatkit.models import Attachment
-from chatkit.store import AttachmentMetadataStore, NotFoundError
+from chatkit.attachments import ReadyAttachment
+from chatkit.models import Attachment, ThreadMetadata
+from chatkit.store import ThreadStore
+from chatkit.turns import TurnOutcome
 from docs.examples.sqlite_thread_store import SQLiteThreadStore
 from tests._types import RequestContext
 
 
-class AttachmentData(BaseModel):
-    attachment: Attachment
-
-
-class SQLiteStore(
-    SQLiteThreadStore[RequestContext], AttachmentMetadataStore[RequestContext]
-):
-    def __init__(self, db_path: str | Path):
-        super().__init__(db_path)
-        with closing(self._create_connection()) as conn, conn:
-            conn.execute(
-                """CREATE TABLE IF NOT EXISTS files (
-                id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                data TEXT NOT NULL
-                )"""
-            )
-
+class SQLiteStore(SQLiteThreadStore[RequestContext]):
     async def save_attachment(
         self, attachment: Attachment, context: RequestContext
     ) -> None:
-        with closing(self._create_connection()) as conn, conn:
-            conn.execute(
-                """
-                INSERT INTO files (id, user_id, data) VALUES (?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET data = excluded.data
-                WHERE files.user_id = excluded.user_id
-                """,
-                (
-                    attachment.id,
-                    context.user_id,
-                    AttachmentData(attachment=attachment).model_dump_json(),
-                ),
-            )
-            conn.commit()
+        await self.create_attachment_record(
+            ReadyAttachment(attachment=attachment, file_reference=attachment.id),
+            context,
+        )
 
     async def load_attachment(
         self, attachment_id: str, context: RequestContext
     ) -> Attachment:
-        with closing(self._create_connection()) as conn, conn:
-            file_cursor = conn.execute(
-                "SELECT data FROM files WHERE id = ? AND user_id = ?",
-                (attachment_id, context.user_id),
-            ).fetchone()
-            if file_cursor is None:
-                raise NotFoundError(f"File {attachment_id} not found")
-            return AttachmentData.model_validate_json(file_cursor[0]).attachment
+        return (await self.load_attachment_record(attachment_id, context)).attachment
 
-    async def delete_attachment(
-        self, attachment_id: str, context: RequestContext
-    ) -> None:
-        with closing(self._create_connection()) as conn, conn:
-            conn.execute(
-                "DELETE FROM files WHERE id = ? AND user_id = ?",
-                (attachment_id, context.user_id),
-            )
-            conn.commit()
+
+async def seed_thread[TContext](
+    store: ThreadStore[TContext], thread: ThreadMetadata, context: TContext
+) -> None:
+    turn_id = str(uuid4())
+    await store.begin_turn(thread.id, turn_id, context, create_thread=thread)
+    await store.finish_turn(thread.id, turn_id, TurnOutcome.CANCELLED, context)

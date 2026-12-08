@@ -321,7 +321,7 @@ Run the [local signed smoke example](../examples/installed_app_smoke.py) from
 the Turnspan checkout before testing your deployed endpoint.
 
 ```sh
-uv run --locked --isolated --no-dev --extra fastapi --with httpx2 python -m docs.examples.installed_app_smoke
+uv run --locked --isolated --no-dev --group demo --extra fastapi python -m docs.examples.installed_app_smoke
 ```
 
 It runs a FastAPI route and SQLite store under Uvicorn on a loopback port,

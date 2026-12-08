@@ -17,6 +17,11 @@ def test_signed_chat_constructs_the_real_store_factory():
         session = client.post("/session")
         assert session.status_code == 200
         token = session.json()["token"]
+        assert client.post("/chatkit", content="{").status_code == 401
+        malformed = client.post(
+            "/chatkit", content="{", headers={"Authorization": f"Bearer {token}"}
+        )
+        assert malformed.status_code == 400
         response = client.post(
             "/chatkit",
             json={"type": "threads.list", "params": {}},

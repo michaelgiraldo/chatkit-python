@@ -20,29 +20,29 @@ from chatkit.models import (
 )
 from chatkit.store import ConflictError, NotFoundError, ThreadStore
 from chatkit.store_checks import check_client_tool_store, check_thread_store
-from chatkit.turns import ClientToolResponsesContinuation, TurnOutcome, TurnState
+from chatkit.turns import ClientToolContinuation, TurnOutcome, TurnState
 from docs.examples.in_memory_thread_store import InMemoryThreadStore
 from docs.examples.sqlite_thread_store import SQLiteThreadStore
 from tests._types import RequestContext
-from tests.helpers.mock_store import SQLiteStore
+from tests.helpers.mock_store import SQLiteStore, seed_thread
 from tests.helpers.storage_contract import (
     ALTERNATIVE_CONTEXT,
     DEFAULT_CONTEXT,
-    AttachmentMetadataStoreContract,
+    AttachmentRecordStoreContract,
     ThreadStoreContract,
     make_thread,
     tool_invocation,
 )
 
 
-class TestSqliteStore(ThreadStoreContract, AttachmentMetadataStoreContract):
+class TestSqliteStore(ThreadStoreContract, AttachmentRecordStoreContract):
     def setup_method(self, method):
         db_path = f"file:{method.__name__}?mode=memory&cache=shared"
         # Keep the shared in-memory database from being deleted when the last connection is closed
         self.db = sqlite3.connect(db_path, uri=True)
         store = SQLiteStore(db_path)
         self.store = store
-        self.attachment_metadata_store = store
+        self.attachment_records = store
 
     def teardown_method(self, method):
         self.db.close()
@@ -61,7 +61,7 @@ class TestSqliteStore(ThreadStoreContract, AttachmentMetadataStoreContract):
         assert self.store.generate_item_id("workflow", thread, ctx).startswith("wf_")
 
 
-class TestSqliteStoreCustomIds(ThreadStoreContract, AttachmentMetadataStoreContract):
+class TestSqliteStoreCustomIds(ThreadStoreContract, AttachmentRecordStoreContract):
     def setup_method(self, method):
         db_path = f"file:{method.__name__}_custom?mode=memory&cache=shared"
         # Keep the shared in-memory database from being deleted when the last connection is closed
@@ -84,7 +84,7 @@ class TestSqliteStoreCustomIds(ThreadStoreContract, AttachmentMetadataStoreContr
 
         store = CustomSQLiteStore(db_path)
         self.store = store
-        self.attachment_metadata_store = store
+        self.attachment_records = store
 
     def teardown_method(self, method):
         self.db.close()
@@ -121,7 +121,7 @@ async def test_sqlite_claim_and_patch_across_independent_connections(tmp_path: P
     first_store, second_store = SQLiteStore(db_path), SQLiteStore(db_path)
     thread = make_thread()
     ctx = DEFAULT_CONTEXT
-    await first_store.save_thread(thread, ctx)
+    await seed_thread(first_store, thread, ctx)
     pending = StructuredInputItem(
         id="form", thread_id=thread.id, created_at=thread.created_at, inputs=[]
     )
@@ -580,7 +580,7 @@ async def test_file_backed_example_reopens_with_stable_timestamp_order(tmp_path:
     path = tmp_path / "turns.sqlite3"
     thread = make_thread()
     store = SQLiteThreadStore[RequestContext](path)
-    await store.save_thread(thread, DEFAULT_CONTEXT)
+    await seed_thread(store, thread, DEFAULT_CONTEXT)
     instant = datetime.now(UTC)
     for item_id, offset in (("b", timedelta()), ("a", timedelta(hours=-3))):
         await store.add_thread_item(
@@ -623,15 +623,8 @@ async def test_sqlite_lifecycle_reopens_with_private_invocation_separate_from_it
     )
     invocation = tool_invocation(active, "parent").model_copy(
         update={
-            "model_continuation": ClientToolResponsesContinuation(
-                response_id="resp_original",
-                items=[
-                    {
-                        "type": "function_call_output",
-                        "call_id": "call_private",
-                        "output": "None",
-                    }
-                ],
+            "model_continuation": ClientToolContinuation(
+                adapter="example.provider", version=2, payload="private-native-state"
             )
         }
     )
@@ -653,7 +646,7 @@ async def test_sqlite_lifecycle_reopens_with_private_invocation_separate_from_it
             "SELECT data FROM items WHERE id = ?", (active.id,)
         ).fetchone()
     assert "call_active" not in transcript
-    assert "resp_original" not in transcript
+    assert "private-native-state" not in transcript
     assert "model_continuation" not in transcript
     reopened = SQLiteThreadStore[RequestContext](path)
     assert await reopened.load_item(thread.id, active.id, context) == active
@@ -781,21 +774,16 @@ async def test_in_memory_save_user_message_cancels_unfinished_callback():
         name="example",
         arguments={},
     )
-    continuation = ClientToolResponsesContinuation(
-        response_id="resp_private", items=[{"example": "original"}]
+    continuation = ClientToolContinuation(
+        adapter="example.provider", version=1, payload="private-native-state"
     )
     invocation = tool_invocation(tool, "parent").model_copy(
         update={"model_continuation": continuation}
     )
     await store.register_client_tool_call(thread.id, tool, invocation, context)
-    continuation.items[0]["example"] = "changed after registration"
     saved = await store.load_client_tool_invocation(thread.id, tool.id, context)
-    assert isinstance(saved.model_continuation, ClientToolResponsesContinuation)
-    assert saved.model_continuation.items == [{"example": "original"}]
-    saved.model_continuation.items[0]["example"] = "changed after reading"
-    reloaded = await store.load_client_tool_invocation(thread.id, tool.id, context)
-    assert isinstance(reloaded.model_continuation, ClientToolResponsesContinuation)
-    assert reloaded.model_continuation.items == [{"example": "original"}]
+    assert saved.model_continuation == continuation
+    assert "private-native-state" not in repr(continuation)
     user_message = UserMessageItem(
         id="user",
         thread_id=thread.id,

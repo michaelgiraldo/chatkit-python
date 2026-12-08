@@ -34,6 +34,7 @@ from chatkit.server import ChatKitServer, StreamingResult
 from chatkit.turns import TurnOutcome, TurnState
 from chatkit.widgets import Card, Text
 from tests._types import RequestContext
+from tests.helpers.mock_store import seed_thread
 from tests.helpers.server import DEFAULT_CONTEXT, decode_event, make_server
 from tests.helpers.storage_contract import make_thread
 
@@ -175,7 +176,7 @@ async def test_sync_widget_reply_visibility(reply: str):
         make_server(sync_action_callback=lambda *_: result) as server,
         make_client(server) as client,
     ):
-        await server.store.save_thread(thread, DEFAULT_CONTEXT)
+        await seed_thread(server.store, thread, DEFAULT_CONTEXT)
         await server.store.add_thread_item(thread.id, sender, DEFAULT_CONTEXT)
         response = client.post(
             "/chatkit",
@@ -353,7 +354,7 @@ async def test_browser_reopens_thread_and_continues_from_first_page_cursor():
     thread = make_thread()
     visible_ids = [f"message-{i:02}" for i in range(1, 26)]
     with make_server() as server, make_client(server) as client:
-        await server.store.save_thread(thread, DEFAULT_CONTEXT)
+        await seed_thread(server.store, thread, DEFAULT_CONTEXT)
         for index, item_id in enumerate(visible_ids, start=1):
             message = AssistantMessageItem(
                 id=item_id,
@@ -431,7 +432,7 @@ async def test_history_rejects_a_store_page_containing_hidden_items(
         make_server() as server,
         make_client(server, raise_server_exceptions=False) as client,
     ):
-        await server.store.save_thread(thread, DEFAULT_CONTEXT)
+        await seed_thread(server.store, thread, DEFAULT_CONTEXT)
         monkeypatch.setattr(server.store, "load_thread_items", broken_page)
         response = client.post(
             "/chatkit", json={"type": operation, "params": {"thread_id": thread.id}}

@@ -178,7 +178,7 @@ async def test_reviewed_text_releases_only_approved_final_reply(
             (reply,) = replies
             assert reply.id == "msg_1"
             assert reply.phase == "final_answer"
-            assert b'"phase"' not in encode_message(reply)
+            assert b'"phase"' not in encode_message(ThreadItemDoneEvent(item=reply))
             assert [part.text for part in reply.content] == ["Example reply"]
             # The model's citation metadata was not included in the reviewed final string.
             assert reply.content[0].annotations == []

@@ -1,11 +1,10 @@
 import uuid
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
-from typing import Any, Literal, TypedDict
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
-from .errors import UnsupportedOperationError
+from .errors import InvalidOperationError, UnsupportedOperationError
 from .models import (
-    Attachment,
     ClientToolCallItem,
     Page,
     StructuredInputItem,
@@ -14,8 +13,10 @@ from .models import (
     ThreadStatus,
     UserMessageItem,
 )
-from .requests import AttachmentCreateParams
-from .turns import ClientToolInvocation, TurnOutcome, TurnState
+from .turns import ApprovalCheckpoint, ClientToolInvocation, TurnOutcome, TurnState
+
+if TYPE_CHECKING:
+    from .attachments import ReadyAttachment
 
 StoreItemType = Literal[
     "thread",
@@ -136,35 +137,6 @@ def validate_client_tool_registration(
         raise ValueError("A new client tool call must be pending")
 
 
-class AttachmentStore[TContext = Any](ABC):
-    """Manage file data for direct or two-phase attachments."""
-
-    @abstractmethod
-    async def delete_attachment(self, attachment_id: str, context: TContext) -> None:
-        """Authorize and delete file contents, allowing retries after deletion.
-
-        Treat missing bytes for an authorized attachment as success. Turnspan
-        removes the attachment record from the metadata store after this call.
-        """
-        pass
-
-    def generate_attachment_id(self, mime_type: str, context: TContext) -> str:
-        """Return a new identifier for a file. Override this method to customize file ID generation."""
-
-        return default_generate_id("attachment")
-
-
-class TwoPhaseAttachmentStore[TContext = Any](AttachmentStore[TContext]):
-    """Prepare client uploads in addition to managing attachment file data."""
-
-    @abstractmethod
-    async def create_attachment(
-        self, input: AttachmentCreateParams, context: TContext
-    ) -> Attachment:
-        """Return an attachment with upload instructions for the browser."""
-        pass
-
-
 class ThreadStore[TContext = Any](ABC):
     """Persist threads and their items, with access scoped by the request context."""
 
@@ -186,11 +158,6 @@ class ThreadStore[TContext = Any](ABC):
         pass
 
     @abstractmethod
-    async def save_thread(self, thread: ThreadMetadata, context: TContext) -> None:
-        """Save an initial thread snapshot. Use `patch_thread` for live edits."""
-        pass
-
-    @abstractmethod
     async def begin_turn(
         self,
         thread_id: str,
@@ -199,10 +166,12 @@ class ThreadStore[TContext = Any](ABC):
         *,
         message: UserMessageItem | None = None,
         create_thread: ThreadMetadata | None = None,
+        verified_attachments: tuple[ReadyAttachment, ...] = (),
     ) -> None:
         """Atomically accept a new current turn and cancel pending callbacks.
 
-        Save the optional new thread and user message in the same transaction.
+        Save the optional new thread, user message, and attachment bindings in
+        the same transaction. Bind each verified record to its message attachment.
         Preserve the previous turn's disposition and reject reused turn IDs.
         """
         pass
@@ -475,42 +444,72 @@ class ClientToolThreadStore[TContext = Any](ThreadStore[TContext]):
         pass
 
 
-class AttachmentMetadataStore[TContext = Any](ABC):
-    """Persist attachment records, with access scoped by the request context."""
+def validate_approval_decisions(
+    checkpoint: ApprovalCheckpoint, decisions: Mapping[str, bool]
+) -> None:
+    """Require precisely one boolean decision for every pending tool call."""
+    if decisions.keys() != set(checkpoint.pending_call_ids) or any(
+        type(decision) is not bool for decision in decisions.values()
+    ):
+        raise InvalidOperationError(
+            "Provide exactly one boolean decision for each pending tool call."
+        )
+
+
+class ApprovalThreadStore[TContext = Any](ThreadStore[TContext]):
+    """Thread store that persists private checkpoints and admits approval turns."""
 
     @abstractmethod
-    async def save_attachment(self, attachment: Attachment, context: TContext) -> None:
-        """Upsert attachment metadata."""
+    async def pause_for_approval(
+        self,
+        thread_id: str,
+        turn_id: str,
+        checkpoint: ApprovalCheckpoint,
+        context: TContext,
+    ) -> None:
+        """Atomically save a private checkpoint and mark the running turn waiting.
+
+        Require the scoped turn to be current and running, with no pending form
+        or browser callback belonging to it.
+        """
         pass
 
     @abstractmethod
-    async def load_attachment(
-        self, attachment_id: str, context: TContext
-    ) -> Attachment:
-        """Load attachment metadata or raise `NotFoundError`."""
+    async def load_pending_approval(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> tuple[str, ...]:
+        """Read the pending call IDs of the current waiting turn in scope.
+
+        Raise `NotFoundError` for an unavailable thread and `ConflictError` if
+        the expected approval is unavailable. Keep the SDK payload private.
+        """
         pass
 
     @abstractmethod
-    async def delete_attachment(self, attachment_id: str, context: TContext) -> None:
-        """Delete attachment metadata by id."""
+    async def claim_approval(
+        self,
+        thread_id: str,
+        turn_id: str,
+        decisions: Mapping[str, bool],
+        context: TContext,
+        *,
+        next_turn_id: str,
+    ) -> ApprovalCheckpoint:
+        """Consume the exact current approval and atomically accept its successor.
+
+        Validate owner scope, original turn, and decisions inside the transaction.
+        Raise `ConflictError` for stale approvals or reused turn IDs, and
+        `InvalidOperationError` for invalid decisions. An unsuccessful claim
+        leaves the checkpoint and turn state unchanged.
+        """
         pass
 
 
-@dataclass(frozen=True, kw_only=True, slots=True)
-class AttachmentStores[TContext = Any]:
-    """The separate file and metadata stores that enable attachments."""
-
-    files: AttachmentStore[TContext]
-    metadata: AttachmentMetadataStore[TContext]
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.files, AttachmentStore) or not isinstance(
-            self.metadata, AttachmentMetadataStore
-        ):
-            raise TypeError(
-                "AttachmentStores requires a file store and a metadata store."
-            )
-        if self.files is self.metadata:
-            raise ValueError(
-                "AttachmentStores requires separate file and metadata stores."
-            )
+def _require_approval_store[TContext](
+    store: ThreadStore[TContext],
+) -> ApprovalThreadStore[TContext]:
+    if not isinstance(store, ApprovalThreadStore):
+        raise UnsupportedOperationError(
+            "Tool approvals require an ApprovalThreadStore."
+        )
+    return store

@@ -133,8 +133,8 @@ const chatkit = useChatKit({
 Configure the agent to [stop at the client tool](update-client-during-response.md#define-a-client-tool-in-your-agent).
 Use a `ClientToolThreadStore` so the server can claim the callback atomically.
 ChatKit sends the echoed item ID and result back to the server. In the
-`ClientToolTurn` branch of `respond`, use `client_tool_continuation_input` to
-provide the selected nodes in the next agent run.
+`ClientToolTurn` branch of `respond`, pass the keyword arguments returned by
+`prepare_client_tool_run` to the next agent run.
 [Build the next model request](update-client-during-response.md#build-the-next-model-request)
 
 ## Inject extra context as model input item

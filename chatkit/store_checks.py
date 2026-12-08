@@ -77,7 +77,9 @@ async def _disposable_thread[TContext](
         created_at=datetime.now(UTC),
         metadata={"kept": True, "remove": True},
     )
-    await store.save_thread(thread, context)
+    seed_turn_id = str(uuid4())
+    await store.begin_turn(thread.id, seed_turn_id, context, create_thread=thread)
+    await store.finish_turn(thread.id, seed_turn_id, TurnOutcome.CANCELLED, context)
     try:
         yield thread
     finally:
