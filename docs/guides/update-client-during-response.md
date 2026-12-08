@@ -39,8 +39,8 @@ async def ingest_files(ctx: RunContextWrapper[AgentContext], paths: list[str]):
 
 ### From custom pipelines
 
-Custom pipelines can yield `ProgressUpdateEvent` directly from `respond`,
-including while handling a `WidgetActionTurn`. This example uses your app's
+Custom responders and registered streaming widget handlers can yield
+`ProgressUpdateEvent` directly. This responder example uses your app's
 `RequestContext`, `search_tickets`, and `stream_summary` helpers.
 `stream_summary` is an async generator of ChatKit events.
 
@@ -147,9 +147,10 @@ example uses your application's `my_project` helper to supply the project ID.
 tools from the same response, and Turnspan preserves their outputs for
 continuation. Turnspan accepts one browser tool invocation per run.
 
-Choose a continuation strategy before running the agent. Pass
-`continuation="local"` if your app holds the model input and output history,
-or `continuation="responses"` if OpenAI holds the preceding response or
+Choose a continuation strategy before running the agent. To override the
+responder's default for one request, pass `continuation="local"` to
+`request_client_tool` if your app holds the model input and output history.
+Pass `continuation="responses"` if OpenAI holds the preceding response or
 conversation. The browser handler name and parameters can differ from the
 model function name and arguments.
 [Agents SDK tool use](https://openai.github.io/openai-agents-python/agents/#tool-use-behavior)

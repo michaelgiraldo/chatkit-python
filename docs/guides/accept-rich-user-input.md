@@ -170,13 +170,18 @@ const chatkit = useChatKit({
 });
 ```
 
-This callback issues a signed `PUT` URL.
+This callback issues a signed `PUT` URL and gives images a separate preview URL.
 
 ```python
 from pydantic import AnyUrl
 
 from chatkit.attachments import AttachmentService, PreparedUpload, UploadRequest
-from chatkit.models import AttachmentUploadDescriptor, FileAttachment
+from chatkit.models import (
+    Attachment,
+    AttachmentUploadDescriptor,
+    FileAttachment,
+    ImageAttachment,
+)
 from chatkit.store import default_generate_id
 
 
@@ -185,13 +190,25 @@ async def prepare_upload(
 ) -> PreparedUpload:
     attachment_id = default_generate_id("attachment")
     upload_url = await issue_upload_url(attachment_id, upload, context)
-    return PreparedUpload(
-        attachment=FileAttachment(
+    metadata = {"expected_size": upload.size}
+    attachment: Attachment
+    if upload.mime_type.startswith("image/"):
+        attachment = ImageAttachment(
             id=attachment_id,
             mime_type=upload.mime_type,
             name=upload.name,
-            metadata={"expected_size": upload.size},
-        ),
+            metadata=metadata,
+            preview_url=AnyUrl(preview_url_for(attachment_id)),
+        )
+    else:
+        attachment = FileAttachment(
+            id=attachment_id,
+            mime_type=upload.mime_type,
+            name=upload.name,
+            metadata=metadata,
+        )
+    return PreparedUpload(
+        attachment=attachment,
         target=AttachmentUploadDescriptor(
             url=AnyUrl(upload_url),
             method="PUT",
@@ -205,11 +222,12 @@ attachment_service = AttachmentService(files=file_store, prepare_upload=prepare_
 
 Implement `issue_upload_url` to enforce the file type and size limits for the
 caller and sign the upload with the headers the descriptor returns. Use a
-short expiration. Have `verify_upload` check the actual uploaded object,
-including the size recorded during preparation. Expire abandoned uploads and
-their pending records according to your retention policy. When deleting a
-pending upload, revoke its target if your storage permits it or configure
-cleanup for bytes that arrive through the target before it expires.
+short expiration. Have `preview_url_for` build an HTTPS URL to your app's
+authorized preview endpoint. Have `verify_upload` check the actual uploaded
+object, including the size recorded during preparation. Expire abandoned
+uploads and their pending records according to your retention policy. When
+deleting a pending upload, revoke its target if your storage permits it or
+configure cleanup for bytes that arrive through the target before it expires.
 
 ### Convert attachments to model input
 
@@ -280,12 +298,27 @@ Have `read_verified_bytes` raise `NotFoundError` if the verified object is gone
 or the caller cannot read it. The fallback also handles deletion between the
 record lookup and the file read.
 
+Create the converter inside your custom responder so it uses the current turn's
+authenticated context. Use `conversation_store` from the attachment setup above
+and the [recent thread items](respond-to-user-message.md#load-thread-history-recommended-default)
+you loaded for the turn.
+
+```python
+converter = MyConverter(conversation_store, turn.context)
+input_items = await converter.to_agent_input(items)
+```
+
 ### Show image attachment previews in thread
 
 Set `ImageAttachment.preview_url` to allow the client to render thumbnails.
 
-- If your preview URLs are **permanent/public**, set `preview_url` once when creating the attachment and persist it.
-- For **expiring URLs**, generate a fresh `preview_url` when returning attachments in `ThreadStore.load_thread_items`. You can also expose a stable app preview URL that authorizes each request and serves the verified file or redirects to a fresh signed URL. Serve the image bytes with the CORS headers the client requires.
+- For public images with permanent URLs, set `preview_url` when you create
+  the attachment and persist it.
+- For private images, expose a stable app URL that authorizes each request and
+  serves the verified file or redirects to a fresh signed URL. If you return
+  an expiring URL directly, refresh it when returning attachments from
+  `ThreadStore.load_thread_items`. Serve the image bytes with the CORS headers
+  the client requires.
 
 ## Dictation: speech-to-text input
 
@@ -494,6 +527,9 @@ class MyThreadItemConverter(ThreadItemConverter):
             ),
         )
 ```
+
+In your responder, create `MyThreadItemConverter(turn.context)` before converting
+thread history. Each turn gets the authenticated context for its own tag lookups.
 
 ### Pair mentions with retrieval tool calls
 

@@ -111,7 +111,7 @@ changes that fully address the reported need.
 | --- | --- |
 | Mypy checks on the SDK source | Mypy 2.4.1 on Python 3.14 reports 27 errors in three Turnspan source files. A smoke check importing public types from an installed Turnspan wheel passes, as does the supported Pyright check. Revisit if an app demonstrates a typing blocker or Turnspan adopts mypy as a supported checker. [PR #7](https://github.com/openai/chatkit-python/pull/7) |
 | Large inline PDF persistence | The mocked transport captured an inline PDF in a request to `/v1/responses` and zero Files API requests. The hosted service's storage behavior and the reported size threshold still need verification on the Responses API side. [Issue #109](https://github.com/openai/chatkit-python/issues/109) |
-| Report without a ChatKit reproduction | The report provides no ChatKit behavior or reproduction steps to test. Revisit when an example identifies a failing SDK operation. [Issue #130](https://github.com/openai/chatkit-python/issues/130) |
+| Report without a ChatKit reproduction | The report provides no ChatKit behavior or reproduction steps to test. Upstream issue #130 is no longer publicly available. Revisit when an example identifies a failing SDK operation. |
 
 ## Reviewed, no fix needed
 

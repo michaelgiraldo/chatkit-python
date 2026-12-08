@@ -189,11 +189,12 @@ Configure actions as part of the widget definition while you design it in <https
 
 ### Choose client vs server handling
 
-Actions are handled on the server by default. An enabled server receives a
-streaming action in `respond` as a `WidgetActionTurn`. Set `handler: "client"`
-in the action to route it to your frontend’s `widgets.onAction`. Use the server
-to update thread state or stream widgets. Use the client for immediate UI work
-or a follow-up `sendCustomAction` after local logic completes.
+Actions are handled on the server by default. Turnspan routes a streaming
+action to the handler registered for its name in `stream_actions`. Set
+`handler: "client"` in the action to route it to your frontend’s
+`widgets.onAction`. Use the server to update thread state or stream widgets.
+Use the client for immediate UI work or a follow-up `sendCustomAction` after
+local logic completes.
 
 Example widget definition with a client action handler:
 
@@ -211,8 +212,9 @@ Example widget definition with a client action handler:
 ### Handle actions on the server
 
 Register the action name in `stream_actions` when creating the server. The
-handler receives a `WidgetActionTurn` with the incoming action and the
-triggering widget when one is available. Use `turn.id` for direct store writes.
+handler receives a `Turn` whose `WidgetActionTurn` input carries the incoming
+action and the triggering widget when one is available. Use `turn.id` for
+direct store writes.
 The turn uses the same completion and cancellation hooks as a user message.
 
 ```python
@@ -282,9 +284,9 @@ const chatkit = useChatKit({
 });
 ```
 
-On the server, handle the `save_profile_complete` action in the
-`WidgetActionTurn` branch of `respond` to stream refreshed widgets or messages.
-Use the authenticated `turn.context` for the visitor's identity.
+On the server, register a handler for `save_profile_complete` in
+`stream_actions` to stream refreshed widgets or messages. Use the
+authenticated `turn.context` for the visitor's identity.
 
 ### Control loading behavior
 

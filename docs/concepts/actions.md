@@ -33,8 +33,7 @@ default. Set `handler: "client"` to handle an action in the browser.
 Register the handler by name in `ChatKitServer(stream_actions={name: handler}, ...)`.
 The handler takes the current turn. Read the incoming action and optional
 widget from `turn.input.action` and `turn.input.sender`. The FastAPI adapter
-returns HTTP 422 for streaming widget actions if the server has left them
-disabled. Use `turn.id` for
+returns HTTP 422 for unregistered streaming actions. Use `turn.id` for
 direct store writes so the store can verify that the action still owns the
 thread. The handler can stream widget or message updates and start an agent
 response. Validate and authorize the payload before persisting it. Save
@@ -58,9 +57,10 @@ Turnspan filters it and sends the same empty JSON response (`{}`).
 
 Your client integration can also initiate actions directly with
 `chatkit.sendCustomAction(action, itemId?)`, optionally tied to a widget item.
-Streaming calls reach `respond` as a `WidgetActionTurn` and can yield widgets,
-messages, or client effects. Use this when a flow starts outside a widget or after a
-client-handled action.
+Turnspan dispatches the action by name to a handler in `stream_actions`.
+The handler receives a turn with `WidgetActionTurn` input and can yield
+widgets, messages, or client effects. Use this when a flow starts outside a
+widget or after a client-handled action.
 
 ## Related guides
 

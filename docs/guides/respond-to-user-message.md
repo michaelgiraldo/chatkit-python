@@ -77,6 +77,7 @@ class MyChatKitServer(ChatKitServer[MyRequestContext]):
 | `UserMessageTurn` | The saved user `.message` on a new or existing thread. |
 | `ClientToolTurn` | The saved display item in `.tool_call` and its private `.invocation`. |
 | `StructuredInputTurn` | The answered or skipped structured input `.item`. |
+| `ApprovalTurn` | The reviewed run's `.parent_turn_id`, private `.checkpoint`, and `.decisions`. |
 | `RetryTurn` | The existing user `.message` that starts the retry. |
 | `WidgetActionTurn` | The incoming `.action` and optional widget `.sender`. Register its handler by name with `stream_actions`. |
 
@@ -134,12 +135,11 @@ when it closes. ChatKit logs exceptions from `on_turn_finished`.
 
 Use an `ApprovalThreadStore` for Agents SDK tools that require human review.
 The [SQLite store](../api/chatkit/sqlite.md) implements this
-capability across database connections. When `stream_agent_response` emits
-`ApprovalRequired`, forward it through `respond`. Turnspan closes the
-responder, then saves the private checkpoint and marks the original turn
-`WAITING` in one store transaction. The store scopes both by the authenticated
-owner, thread, and turn. A failed save produces a generic stream error and a
-`FAILED` turn.
+capability across database connections. Turnspan closes the responder when
+it receives `ApprovalRequired`, then saves the private checkpoint and marks
+the original turn `WAITING` in one store transaction. The store scopes both
+by the authenticated owner, thread, and turn. A failed save produces a
+generic stream error and a `FAILED` turn.
 
 Authenticate and authorize the reviewer in your application endpoint. Use
 `store.load_pending_approval(thread_id, turn_id, context)` to read the
@@ -147,26 +147,51 @@ pending call IDs for that review. Keep the opaque checkpoint payload in
 private storage. Send exactly one boolean decision per call ID. Use
 `server.approve(thread_id, turn_id, decisions, context)` to save the decision
 and receive an `ApprovalReceipt` with the successor ID and its recorded state.
-Use `server.continue_approval(thread_id, receipt.turn_id, context)` to open its
-stream. Both calls require the app's authenticated and authorized context.
+Open a stream while the successor is `ACCEPTED`. An identical submission
+returns the same successor and its current state. Conflicting decisions raise
+`ConflictError`. Apply your app's usual error mapping for conflicting decisions
+and missing resources.
 
 ```python
-from chatkit.fastapi import ChatKitStreamingResponse
+from fastapi import Response
+from fastapi.responses import JSONResponse
 
-receipt = await server.approve(thread_id, approval_turn_id, decisions, context)
-stream = await server.continue_approval(thread_id, receipt.turn_id, context)
-response = ChatKitStreamingResponse(stream)
+from chatkit.fastapi import ChatKitStreamingResponse
+from chatkit.store import ConflictError
+from chatkit.turns import TurnState
+
+
+async def submit_review(
+    thread_id: str,
+    approval_turn_id: str,
+    decisions: dict[str, bool],
+    context: MyRequestContext,
+) -> Response:
+    receipt = await server.approve(thread_id, approval_turn_id, decisions, context)
+    state = receipt.state
+    if state is TurnState.ACCEPTED:
+        try:
+            stream = await server.continue_approval(thread_id, receipt.turn_id, context)
+        except ConflictError:
+            state = await store.load_turn_state(thread_id, receipt.turn_id, context)
+        else:
+            return ChatKitStreamingResponse(stream)
+    return JSONResponse({"turn_id": receipt.turn_id, "state": state.value})
 ```
 
-`resume_approval` combines those steps for an endpoint that streams immediately.
-Retrying an identical decision returns the existing successor and its current
-state. Conflicting decisions are rejected. Once the successor begins, the store
-reserves execution once and removes the saved private input.
+If two streams open while the same successor is accepted, only the stream
+that starts the turn in the store runs the responder. The other stream ends
+without events. Your app can read the recorded state by successor ID.
+`resume_approval` combines the two calls to stream immediately. Map a
+continuation conflict through your app's usual error handling when using
+that shortcut.
 
-Handle `ApprovalTurn` in `respond`. Rebuild the `AgentContext` for the
-successor and use the same agent and tools associated with the paused run.
-Keep any additional application data those tools need in your application's
-scoped storage.
+The packaged `AgentResponder` forwards `ApprovalRequired` and resumes
+`ApprovalTurn` for you. In a custom responder, forward `ApprovalRequired`
+from `stream_agent_response` and handle `ApprovalTurn` as shown below.
+Rebuild the `AgentContext` for the successor and use the same agent and tools
+associated with the paused run. Keep any additional data those tools need in
+your application's scoped storage.
 
 ```python
 from contextlib import aclosing
@@ -288,17 +313,20 @@ cursor. Turnspan can filter a complete, unpaginated snapshot directly.
 
 Keep one current turn ID per authenticated thread. `begin_turn` saves the
 trigger, supersedes the current turn, and cancels any pending callback in
-one transaction. A retry and a successful pending-item claim establish
+one transaction. Include the keyword-only parameter `verified_attachments`
+with a default of `()` in a custom store. The server passes an empty tuple
+for text-only messages. A retry and a successful pending-item claim establish
 their new owner in the same transaction as the history change. Validate
 current ownership inside each responder write transaction. A read before
 the write is insufficient because another request can take ownership
 between the two operations. Keep network and model calls outside these
 transactions. Yield responder events through `ChatKitServer` for fenced
 SDK writes, and pass `turn.id` to any app-managed store writes that belong
-to that response. While forwarding transient updates, the server checks
-ownership at most once per 250 ms of emitted updates, with fresh checks
-at durable event boundaries. A transient frame already in flight can
-still reach the browser when a newer turn takes ownership.
+to that response. A new turn on the same server instance can stop an older
+responder while it waits for a model event. While forwarding transient
+updates, the server checks ownership at most once per 250 ms of emitted
+updates, with fresh checks at durable event boundaries. A transient frame
+already in flight can still reach the browser when a newer turn takes ownership.
 
 Use [`finish_turn_state`](../api/chatkit/turns.md#chatkit.turns.finish_turn_state)
 to calculate a terminal transition after reading the saved state and current
@@ -483,8 +511,8 @@ Customize ID generation by overriding `generate_thread_id` and `generate_item_id
 
 ## Generate a response using your model
 
-Install the `agents` extra and bind `AgentResponder` to the same
-conversation store as the server.
+Install the `agents` and `sqlite` extras for this example. Bind
+`AgentResponder` to the same conversation store as the server.
 
 ```python
 from agents import Agent
@@ -509,7 +537,10 @@ browser-tool result resumes its captured continuation. A confirmed
 approval resumes its saved run with the saved delivery mode. Keep
 authentication, reviewer authorization, and tool permissions in your app.
 
-Set `input_converter` for app-specific attachment or mention conversion.
+Set `input_converter` for a converter that can be shared across requests.
+If conversion needs the authenticated caller, create a converter with
+`turn.context` inside your custom responder.
+[Attachment and mention examples](accept-rich-user-input.md)
 Set `delivery="reviewed_text"` for final text after output guardrails
 pass. Choose `client_tool_continuation="responses"` when your app permits
 provider-side retention and configures the originating agent to store
@@ -559,7 +590,7 @@ from chatkit.agents import AgentContext
 input_items = await simple_to_agent_input(items)
 
 # Option B (your integration-specific converter):
-# input_items = await MyThreadItemConverter().to_agent_input(items)
+# input_items = await MyThreadItemConverter(turn.context).to_agent_input(items)
 
 agent_context = AgentContext(
     thread=turn.thread,

@@ -4,7 +4,10 @@ ChatKit renders clickable inline citations when assistant text includes `annotat
 
 ## Use model-emitted citations
 
-When you stream a Responses run through `stream_agent_response`, ChatKit automatically converts any `file_citation`, `container_file_citation`, and `url_citation` annotations returned by the OpenAI API into ChatKit `Annotation` objects and attaches them to streamed message content.
+When you stream a Responses run through `AgentResponder` or the
+`stream_agent_response` helper, ChatKit converts `file_citation`,
+`container_file_citation`, and `url_citation` annotations from the OpenAI API
+into ChatKit `Annotation` objects and attaches them to streamed message content.
 
 Provide the model with citable evidence via tools to receive citation annotations, most commonly:
 
@@ -60,8 +63,10 @@ converter = MyResponseStreamConverter(
 )
 ```
 
-Pass `converter=converter` when forwarding events from `stream_agent_response`
-in [your responder](respond-to-user-message.md#run-inference-and-stream-events).
+Pass the converter as `AgentResponder(agent, stream_converter=converter)` when
+[configuring your responder](respond-to-user-message.md#generate-a-response-using-your-model).
+In a [custom responder](respond-to-user-message.md#run-inference-and-stream-events),
+pass `converter=converter` to `stream_agent_response`.
 
 You can also return an `EntitySource` instead of a `FileSource` to control the inline label, handle clicks, and customize the popover preview. For more on entity annotations (including `interactive` click/preview hooks), see [Annotating with custom entities](#annotating-with-custom-entities) below.
 

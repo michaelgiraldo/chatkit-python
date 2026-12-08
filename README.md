@@ -7,11 +7,12 @@ component to a Python backend you control.
 
 Coming from OpenAI's repository? Install `openai-chatkit` from this fork
 and import its modules through `chatkit`. Turnspan requires Python 3.14 or
-newer. Application responders implement `respond(self, turn: Turn)`.
-The Agents SDK and FastAPI adapters are optional extras.
-Use a fresh thread store for your first setup. Follow the server guide that
-matches the code you install. For a stable release, use the source docs linked
-in [Install Turnspan in an app](#install-turnspan-in-an-app).
+newer. In this checkout, pass a callback with `responder=` or override
+`respond(self, turn: Turn)` on a server subclass. The `sqlite` extra provides
+a conversation store for local and single-host apps. Use `agents` for the
+packaged `AgentResponder`, `openai` for standalone input conversion, and
+`fastapi` for the HTTP adapter. For a stable release, follow the matching
+source docs in [Install Turnspan in an app](#install-turnspan-in-an-app).
 
 ## Try the demo
 
@@ -69,11 +70,11 @@ its current version for this upgrade.
 ## Install a development checkout
 
 Run this from the root of the checkout whose code you want to test. Use its
-guides and `docs/release.md` to check for API differences before adopting
-a candidate.
+guides and `docs/release.md` for migration instructions. This command installs
+the extras used by the model-backed quickstart.
 
 ```sh
-python -m pip install '.[agents,fastapi]'
+python -m pip install '.[agents,fastapi,sqlite]'
 ```
 <!-- --8<-- [end:start-here] -->
 
@@ -108,8 +109,9 @@ Run `make sdk-min-check` to test the versions at the lower bounds in
 `pyproject.toml`.
 
 When changing modules, imports, or optional dependencies, run `make wheel-check`.
-It builds a fresh package and checks the installed core, FastAPI, Agents, and
-template imports in isolated environments. CI runs the same command.
+It builds a fresh package and checks the installed core, FastAPI, SQLite,
+standalone OpenAI, Agents, and template imports in isolated environments.
+CI runs the same command.
 Run `make candidate-check` to build a wheel from the working tree and exercise
 it on Python 3.14 and 3.15. The smoke tests use synthetic provider traffic and
 include a signed Uvicorn app backed by SQLite. The check closes a live HTTP
@@ -140,8 +142,10 @@ When a stream stalls in a local reproduction, use Python 3.14's
 `python -m asyncio ps PID` to list the server process's tasks and
 `python -m asyncio pstree PID` to inspect their await chains. Look for
 `chatkit-http-send` when inspecting SSE writes, `chatkit-http-disconnect`
-for the disconnect listener, and `chatkit-agent-event` and
-`chatkit-context-event` for the two event sources.
+for the disconnect listener, `chatkit-responder` for the response producer,
+and `chatkit-responder-owner` for checks that the turn still owns the reply.
+In Agents SDK streams, `chatkit-agent-event` and `chatkit-context-event`
+read the two event sources.
 [Python's asyncio introspection guide](https://docs.python.org/3.14/library/asyncio-tools.html)
 
 | Symptom | Code to read first | Regression to run |

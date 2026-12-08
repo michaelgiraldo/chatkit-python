@@ -33,7 +33,8 @@ python -m uvicorn docs.examples.quickstart:app --host 127.0.0.1 --port 8000
 ## Try the browser flow
 
 1. Send `hello`. The reply is **Hello, world!**
-2. Send `widget`, then click **Save demo state**. The card shows **Widget state saved.**
+2. Send `widget` and wait for the response to finish. Click **Save demo state**
+   on the card to see **Widget state saved.**
 3. Send `slow`. Wait for the first text to appear, then click **Stop response**
    while the reply is still streaming.
 4. Reload the page and reopen the thread from **Conversation history**. The

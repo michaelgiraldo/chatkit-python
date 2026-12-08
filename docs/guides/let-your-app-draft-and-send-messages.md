@@ -9,29 +9,58 @@ At a high level:
 
 ## Get ChatKit commands from `useChatKit`
 
-When you call `useChatKit`, destructure commands alongside the `control`
-object you pass into `<ChatKit />`. This example uses the same self-hosted API
-configuration as the [production guide](prepare-your-app-for-production.md#domain-keys).
+Destructure the commands alongside the `control` object you pass into
+`<ChatKit />`. Enable your controls after ChatKit is ready and while it is
+idle. Both commands return promises. Handle rejected calls with your app's
+error handler. [ChatKit lifecycle events](keep-your-app-in-sync-with-chatkit.md)
+
+This example uses the same self-hosted API configuration as the
+[production guide](prepare-your-app-for-production.md#domain-keys) and the
+two button components below.
 
 ```tsx
+import {useState} from "react";
 import {ChatKit, useChatKit} from "@openai/chatkit-react";
 
-export function Inbox({backendUrl, domainKey}: {backendUrl: string; domainKey: string}) {
-  const {
-    control,
-    setComposerValue,
-    sendUserMessage,
-  } = useChatKit({
+export function Inbox({
+  backendUrl,
+  domainKey,
+  onCommandError,
+}: {
+  backendUrl: string;
+  domainKey: string;
+  onCommandError: (error: unknown) => void;
+}) {
+  const [isReady, setIsReady] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [isResponding, setIsResponding] = useState(false);
+  const {control, setComposerValue, sendUserMessage} = useChatKit({
     api: {url: backendUrl, domainKey},
+    onReady: () => setIsReady(true),
+    onThreadLoadStart: () => setIsLoading(true),
+    onThreadLoadEnd: () => setIsLoading(false),
+    onResponseStart: () => setIsResponding(true),
+    onResponseEnd: () => setIsResponding(false),
   });
+  const canRunCommand = isReady && !isLoading && !isResponding;
 
-  return <ChatKit control={control} />;
+  return (
+    <>
+      <QuickReplies
+        setComposerValue={setComposerValue}
+        canRunCommand={canRunCommand}
+        onCommandError={onCommandError}
+      />
+      <ContactSupportButton
+        sendUserMessage={sendUserMessage}
+        canRunCommand={canRunCommand}
+        onCommandError={onCommandError}
+      />
+      <ChatKit control={control} />
+    </>
+  );
 }
 ```
-
-Wait until ChatKit is ready and idle before calling the commands. Both commands
-return promises. Handle a rejected call and use the
-[lifecycle events](keep-your-app-in-sync-with-chatkit.md) to disable app controls while ChatKit is busy.
 
 ## Draft messages with `setComposerValue`
 
@@ -44,17 +73,29 @@ Use `setComposerValue` to pre-fill or update the composer text from your own UI:
 ```tsx
 function QuickReplies({
   setComposerValue,
+  canRunCommand,
   onCommandError,
 }: {
   setComposerValue: (params: {text: string}) => Promise<void>;
+  canRunCommand: boolean;
   onCommandError: (error: unknown) => void;
 }) {
   return (
     <div className="quick-replies">
-      <button onClick={() => void setComposerValue({text: "Can you summarize this thread?"}).catch(onCommandError)}>
+      <button
+        disabled={!canRunCommand}
+        onClick={() =>
+          void setComposerValue({text: "Can you summarize this thread?"}).catch(onCommandError)
+        }
+      >
         Summarize this thread
       </button>
-      <button onClick={() => void setComposerValue({text: "Explain this like I'm five."}).catch(onCommandError)}>
+      <button
+        disabled={!canRunCommand}
+        onClick={() =>
+          void setComposerValue({text: "Explain this like I'm five."}).catch(onCommandError)
+        }
+      >
         Explain like I'm five
       </button>
     </div>
@@ -69,33 +110,25 @@ This call updates the draft. The user can edit it before sending.
 Use `sendUserMessage` when your app needs to initiate a turn directly—for example, from a custom toolbar button or a widget action handled on the client.
 
 ```tsx
-export function Inbox({
-  backendUrl,
-  domainKey,
+function ContactSupportButton({
+  sendUserMessage,
+  canRunCommand,
   onCommandError,
 }: {
-  backendUrl: string;
-  domainKey: string;
+  sendUserMessage: (params: {text: string; newThread?: boolean}) => Promise<void>;
+  canRunCommand: boolean;
   onCommandError: (error: unknown) => void;
 }) {
-  const {
-    control,
-    sendUserMessage,
-  } = useChatKit({
-    api: {url: backendUrl, domainKey},
-  });
-
-  const handleHelpClick = () => {
-    // Send a canned message from a fresh thread
-    void sendUserMessage({text: "I need help with my billing.", newThread: true})
-      .catch(onCommandError);
-  };
-
   return (
-    <>
-      <button onClick={handleHelpClick}>Contact support</button>
-      <ChatKit control={control} />
-    </>
+    <button
+      disabled={!canRunCommand}
+      onClick={() =>
+        void sendUserMessage({text: "I need help with my billing.", newThread: true})
+          .catch(onCommandError)
+      }
+    >
+      Contact support
+    </button>
   );
 }
 ```

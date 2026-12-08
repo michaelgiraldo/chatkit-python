@@ -10,7 +10,11 @@
   iterator and exposes `final_state` after finalization.
 - [`chatkit.turns`](turns.md) defines typed inputs, including
   [`WidgetActionTurn`](turns.md#chatkit.turns.WidgetActionTurn), and turn
-  outcomes. The `Turn` carries your app's request context.
+  outcomes. The `Turn` carries your app's request context. Responders can yield
+  [`TextReply`](turns.md#chatkit.turns.TextReply),
+  [`ShowWidget`](turns.md#chatkit.turns.ShowWidget), and
+  [`ReplaceWidget`](turns.md#chatkit.turns.ReplaceWidget) for the server to
+  assign IDs and save the final items.
 - [`chatkit.fastapi`](fastapi.md) parses requests, prepares HTTP responses,
   and closes streams on disconnect. Install the `fastapi` extra to use it.
   After applying app request policy to a parsed operation, call
@@ -29,6 +33,9 @@
   adds browser tool callbacks. [`ApprovalThreadStore`](store.md#chatkit.store.ApprovalThreadStore)
   supports durable reviews and resuming the matching turn. [Store checks](store_checks.md)
   verify the contract against your app's store.
+- [`SQLiteThreadStore`](sqlite.md#chatkit.sqlite.SQLiteThreadStore) implements
+  conversation storage, attachment records, browser callbacks, and reviewed
+  approvals. Install the `sqlite` extra to use it.
 - [`AttachmentService`](attachments.md#chatkit.attachments.AttachmentService)
   coordinates upload preparation and file verification. An
   [`AttachmentRecordStore`](attachments.md#chatkit.attachments.AttachmentRecordStore)
@@ -36,8 +43,11 @@
   binding share a transaction.
 - [`chatkit.models`](models.md) defines threads, items, and attachments.
   [`chatkit.agent_input`](agent_input.md) converts stored history into model
-  input with the `openai` extra. [`chatkit.agents`](agents.md) adapts streamed
-  Agents SDK output with the `agents` extra.
+  input with the `openai` extra.
+- [`AgentResponder`](agents.md#chatkit.agents.AgentResponder) runs an Agents SDK
+  agent from scoped thread history. It handles ordinary turns, browser-tool
+  callbacks, and reviewed approval continuations. Install the `agents` extra
+  to use it.
 
 ## Widgets and actions
 

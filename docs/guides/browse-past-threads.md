@@ -29,6 +29,9 @@ the current conversation.
 
 Set `showDelete: true` only if your app allows deletion and your `ThreadStore`
 implements `delete_thread`. Renaming uses the store's `patch_thread` method.
+The packaged SQLite store removes the thread and its items. Your app manages
+attached files and attachment records separately.
+[Data retention](prepare-your-app-for-production.md#handle-pii-and-data-retention)
 
 When you reopen a thread, `threads.get_by_id` returns its metadata and the
 first page of up to 20 visible items, oldest first. The browser fetches the
@@ -42,7 +45,8 @@ Threads start untitled. Give them short, descriptive titles so the history list 
 
 ### Set a title directly
 
-Call `update_thread` with the active turn ID and yield the returned event.
+Pass the active `Turn` and the title patch to `update_thread`, then yield the
+returned event.
 
 ```python
 from chatkit.server import ChatKitServer

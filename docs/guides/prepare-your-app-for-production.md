@@ -368,6 +368,11 @@ Because ChatKit threads and items can contain user text, attachments, and tool o
 - **Avoid storing unnecessary PII** in thread metadata or tool return values.
 - **Encrypt data at rest** using your database’s built‑in features or application‑level encryption where needed.
 
+With the packaged SQLite store, deleting a thread removes the thread and its
+items. The bound attachment records and file bytes remain. Apply your app's
+retention policy to both by using the
+[attachment deletion flow](accept-rich-user-input.md#enforce-attachment-access-control).
+
 #### Test delayed and repeated cleanup
 
 Your application decides when a thread expires. If cleanup runs asynchronously,
