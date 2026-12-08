@@ -76,58 +76,21 @@ and the text `Hello, world!`. The hardcoded responder runs without an API key.
 
 ## Generate model responses
 
-Install the Agents extra alongside FastAPI to use the model integration.
+Run the [model-backed example](examples/model_quickstart.py) with the same
+browser UI. Set `OPENAI_API_KEY` in your environment before starting the server.
+The example defaults to `gpt-6.2-sol`. To use a different model available to your
+project, pass its ID to `create_app`.
 
 ```sh
-python -m pip install '.[fastapi,agents]'
+uv run --locked --isolated --no-dev --extra fastapi --extra agents uvicorn docs.examples.model_quickstart:app --host 127.0.0.1 --port 8000
 ```
 
-For a text-only model-backed demo, replace the example's `respond` method
-with the implementation below. Set `OPENAI_API_KEY` in your environment and
-choose a model your project can use.
+Open [the model demo](http://127.0.0.1:8000/) and send a message, then a
+follow-up. The app streams model responses and gives the model recent saved
+messages in chronological order.
 
-```python
-from collections.abc import AsyncIterator
-from contextlib import aclosing
-
-from agents import Agent, Runner
-
-from chatkit.agent_input import simple_to_agent_input
-from chatkit.agents import AgentContext, stream_agent_response
-from chatkit.server import ChatKitServer
-from chatkit.turns import ResponderEvent, Turn
-
-assistant = Agent(
-    name="assistant",
-    instructions="You are a helpful assistant.",
-    model="gpt-6-luna",
-)
-
-
-class MyChatKitServer(ChatKitServer[dict[str, object]]):
-    async def respond(
-        self, turn: Turn[dict[str, object]]
-    ) -> AsyncIterator[ResponderEvent]:
-        # Read the newest page and pass it to the model in chronological order.
-        items_page = await self.store.load_thread_items(
-            turn.thread.id,
-            after=None,
-            limit=20,
-            order="desc",
-            context=turn.context,
-        )
-        input_items = await simple_to_agent_input(list(reversed(items_page.data)))
-
-        agent_context = AgentContext(
-            thread=turn.thread,
-            store=self.store,
-            request_context=turn.context,
-            resume_from=None,
-        )
-        result = Runner.run_streamed(assistant, input_items, context=agent_context)
-        async with aclosing(stream_agent_response(agent_context, result)) as events:
-            async for event in events:
-                yield event
+``` {.python}
+--8<-- "docs/examples/model_quickstart.py"
 ```
 
 The `simple_to_agent_input` helper converts the stored items into model input.

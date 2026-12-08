@@ -27,16 +27,31 @@ import chatkit.widgets
 for dependency in ("agents", "openai", "fastapi", "uvicorn", "jinja2", "chatkit.types"):
     assert find_spec(dependency) is None, dependency
 PY
-check_install '' tests/check_wheel_types.py .venv/bin/pyright
+# Keep the locked type checker separate from the installed consumer wheel.
+uv --no-config run --locked --isolated --only-dev --default-index https://pypi.org/simple \
+    bash -c '
+        set -euo pipefail
+        pyright=$(command -v pyright)
+        uv --no-config run --no-project --isolated --default-index https://pypi.org/simple \
+            --with "$1" python -I tests/check_wheel_types.py "$pyright"
+    ' bash "${wheels[0]}"
 check_install '[fastapi]' - <<'PY'
 from importlib.util import find_spec
 
 import uvicorn
 from fastapi import FastAPI
 
-from chatkit.fastapi import process_request
+from chatkit.fastapi import (
+    ChatKitStreamingResponse,
+    invalid_request_response,
+    process_operation,
+    process_request,
+)
 
 assert callable(process_request)
+assert callable(process_operation)
+assert callable(invalid_request_response)
+assert callable(ChatKitStreamingResponse.stream_events)
 FastAPI()
 for dependency in ("agents", "openai"):
     assert find_spec(dependency) is None, dependency

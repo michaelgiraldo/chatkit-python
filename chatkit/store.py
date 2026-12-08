@@ -1,8 +1,8 @@
 import uuid
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from typing import Any, Literal, TypedDict
 
-from .errors import UnsupportedOperationError
 from .models import (
     Attachment,
     ClientToolCallItem,
@@ -140,7 +140,11 @@ class AttachmentStore[TContext = Any](ABC):
 
     @abstractmethod
     async def delete_attachment(self, attachment_id: str, context: TContext) -> None:
-        """Delete an attachment by id."""
+        """Authorize and delete file contents, allowing retries after deletion.
+
+        Treat missing bytes for an authorized attachment as success. Turnspan
+        removes the attachment record from the metadata store after this call.
+        """
         pass
 
     async def create_attachment(
@@ -323,61 +327,6 @@ class ThreadStore[TContext = Any](ABC):
         """
         pass
 
-    async def register_client_tool_call(
-        self,
-        thread_id: str,
-        item: ClientToolCallItem,
-        invocation: ClientToolInvocation,
-        context: TContext,
-    ) -> None:
-        """Atomically save a browser item and its matching private invocation.
-
-        Require the invocation's turn to be current and running. The thread can
-        have one pending callback. Reserved callback IDs remain reserved after
-        completion, cancellation, and display item deletion.
-        """
-        raise UnsupportedOperationError(
-            "Client tool callbacks require a compatible thread store"
-        )
-
-    async def load_client_tool_invocation(
-        self, thread_id: str, item_id: str, context: TContext
-    ) -> ClientToolInvocation:
-        """Read a scoped private invocation and its continuation turn, if claimed.
-
-        Raise `NotFoundError` for an unavailable or unregistered callback.
-        """
-        raise UnsupportedOperationError(
-            "Client tool callbacks require a compatible thread store"
-        )
-
-    async def load_client_tool_status(
-        self, thread_id: str, item_id: str, context: TContext
-    ) -> ClientToolCallbackStatus:
-        """Read a scoped callback's lifecycle, including after item deletion.
-
-        Raise `NotFoundError` for an unavailable or unregistered callback.
-        """
-        raise UnsupportedOperationError(
-            "Client tool callbacks require a compatible thread store"
-        )
-
-    async def cancel_client_tool_call(
-        self,
-        thread_id: str,
-        item_id: str,
-        context: TContext,
-        *,
-        turn_id: str | None = None,
-    ) -> None:
-        """Atomically cancel one pending callback. Closed or unknown IDs have no effect.
-
-        When `turn_id` is given, verify ownership within the write transaction.
-        """
-        raise UnsupportedOperationError(
-            "Client tool callbacks require a compatible thread store"
-        )
-
     @abstractmethod
     async def claim_pending_item(
         self,
@@ -455,6 +404,61 @@ class ThreadStore[TContext = Any](ABC):
         pass
 
 
+class ClientToolThreadStore[TContext = Any](ThreadStore[TContext]):
+    """Thread store that owns browser tool callbacks and their private state."""
+
+    @abstractmethod
+    async def register_client_tool_call(
+        self,
+        thread_id: str,
+        item: ClientToolCallItem,
+        invocation: ClientToolInvocation,
+        context: TContext,
+    ) -> None:
+        """Atomically save a browser item and its matching private invocation.
+
+        Require the invocation's turn to be current and running. The thread can
+        have one pending callback. Reserved callback IDs remain reserved after
+        completion, cancellation, and display item deletion.
+        """
+        pass
+
+    @abstractmethod
+    async def load_client_tool_invocation(
+        self, thread_id: str, item_id: str, context: TContext
+    ) -> ClientToolInvocation:
+        """Read a scoped private invocation and its continuation turn, if claimed.
+
+        Raise `NotFoundError` for an unavailable or unregistered callback.
+        """
+        pass
+
+    @abstractmethod
+    async def load_client_tool_status(
+        self, thread_id: str, item_id: str, context: TContext
+    ) -> ClientToolCallbackStatus:
+        """Read a scoped callback's lifecycle, including after item deletion.
+
+        Raise `NotFoundError` for an unavailable or unregistered callback.
+        """
+        pass
+
+    @abstractmethod
+    async def cancel_client_tool_call(
+        self,
+        thread_id: str,
+        item_id: str,
+        context: TContext,
+        *,
+        turn_id: str | None = None,
+    ) -> None:
+        """Atomically cancel one pending callback. Closed or unknown IDs have no effect.
+
+        When `turn_id` is given, verify ownership within the write transaction.
+        """
+        pass
+
+
 class AttachmentMetadataStore[TContext = Any](ABC):
     """Persist attachment records, with access scoped by the request context."""
 
@@ -474,3 +478,23 @@ class AttachmentMetadataStore[TContext = Any](ABC):
     async def delete_attachment(self, attachment_id: str, context: TContext) -> None:
         """Delete attachment metadata by id."""
         pass
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class AttachmentStores[TContext = Any]:
+    """The separate file and metadata stores that enable attachments."""
+
+    files: AttachmentStore[TContext]
+    metadata: AttachmentMetadataStore[TContext]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.files, AttachmentStore) or not isinstance(
+            self.metadata, AttachmentMetadataStore
+        ):
+            raise TypeError(
+                "AttachmentStores requires a file store and a metadata store."
+            )
+        if self.files is self.metadata:
+            raise ValueError(
+                "AttachmentStores requires separate file and metadata stores."
+            )

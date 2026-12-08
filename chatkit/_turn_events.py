@@ -1,0 +1,181 @@
+"""Persist, filter, and deliver events from a turn responder."""
+
+import asyncio
+from collections.abc import AsyncIterator, Callable
+from contextlib import suppress
+from typing import TYPE_CHECKING
+
+from ._browser_output import browser_event
+from ._client_tools import _ClientToolHandoffs
+from ._pending_items import track_pending_item
+from ._stream import _closing_stream
+from .errors import CustomStreamError, ErrorCode, StreamError
+from .events import (
+    ErrorEvent,
+    StreamOptionsEvent,
+    ThreadCreatedEvent,
+    ThreadItemAddedEvent,
+    ThreadItemDoneEvent,
+    ThreadItemRemovedEvent,
+    ThreadItemReplacedEvent,
+    ThreadItemUpdatedEvent,
+    ThreadStreamEvent,
+    ThreadUpdatedEvent,
+)
+from .logger import logger
+from .models import ClientToolCallItem, ThreadItem, ThreadMetadata
+from .store import TurnSupersededError
+from .turns import ApprovalRequired, ClientToolRequest, PersistWorkflow, ResponderEvent
+
+if TYPE_CHECKING:
+    from .server import ChatKitServer
+
+_TRANSIENT_OWNERSHIP_CHECK_INTERVAL = 0.25
+
+
+def stream_error_event(error: CustomStreamError | StreamError) -> ErrorEvent:
+    if isinstance(error, CustomStreamError):
+        return ErrorEvent(message=error.message, allow_retry=error.allow_retry)
+    return ErrorEvent(code=error.code, allow_retry=error.allow_retry)
+
+
+async def deliver_turn_events[TContext](
+    server: ChatKitServer[TContext],
+    thread: ThreadMetadata,
+    turn_id: str,
+    context: TContext,
+    stream: Callable[[], AsyncIterator[ResponderEvent]],
+    *,
+    form_update: ThreadItemReplacedEvent | None = None,
+) -> AsyncIterator[ThreadStreamEvent | ApprovalRequired]:
+    # Send initial stream options
+    await server.store.require_current_turn(thread.id, turn_id, context)
+    yield StreamOptionsEvent(stream_options=server.get_stream_options(thread, context))
+
+    # Keep track of items that were streamed but not yet saved
+    # so that we can persist them when the stream is cancelled.
+    pending_items: dict[str, ThreadItem] = {}
+    hidden_item_ids: set[str] = set()
+    handoffs = _ClientToolHandoffs(server.store, thread.id, turn_id, context)
+    stream_failed = False
+    loop = asyncio.get_running_loop()
+
+    try:
+        if form_update is not None:
+            await server.store.require_current_turn(thread.id, turn_id, context)
+            yield form_update
+        await server.store.require_current_turn(thread.id, turn_id, context)
+        next_check = loop.time() + _TRANSIENT_OWNERSHIP_CHECK_INTERVAL
+        async with _closing_stream(aiter(stream())) as events:
+            while (event := await anext(events, None)) is not None:
+                match event:
+                    case (
+                        ThreadItemAddedEvent(item=ClientToolCallItem())
+                        | ThreadItemDoneEvent(item=ClientToolCallItem())
+                        | ThreadItemReplacedEvent(item=ClientToolCallItem())
+                    ):
+                        raise ValueError("Publish client tools with ClientToolRequest")
+                    case ApprovalRequired(checkpoint=checkpoint):
+                        if not stream_failed:
+                            await server.store.require_current_turn(
+                                thread.id, turn_id, context
+                            )
+                            try:
+                                await server.save_approval_checkpoint(
+                                    thread, turn_id, checkpoint, context
+                                )
+                            except TurnSupersededError:
+                                raise
+                            except Exception as exc:
+                                # Storage errors may contain private run state.
+                                logger.error(
+                                    "Could not save approval checkpoint (%s)",
+                                    type(exc).__name__,
+                                )
+                                raise StreamError(ErrorCode.STREAM_ERROR) from None
+                            yield event
+                        continue
+                    case ClientToolRequest() as request:
+                        if stream_failed:
+                            continue
+                        await handoffs.register(request)
+                        event = ThreadItemDoneEvent(item=request.item)
+                    case ThreadItemDoneEvent():
+                        await server.store.add_thread_item(
+                            thread.id, event.item, context=context, turn_id=turn_id
+                        )
+                        pending_items.pop(event.item.id, None)
+                    case ThreadItemRemovedEvent():
+                        await server.store.delete_thread_item(
+                            thread.id,
+                            event.item_id,
+                            context=context,
+                            turn_id=turn_id,
+                        )
+                        pending_items.pop(event.item_id, None)
+                        handoffs.forget(event.item_id)
+                    case ThreadItemReplacedEvent():
+                        await server.store.save_item(
+                            thread.id, event.item, context=context, turn_id=turn_id
+                        )
+                        pending_items.pop(event.item.id, None)
+                    case PersistWorkflow(item=item, replace=True):
+                        await server.store.save_item(
+                            thread.id, item, context=context, turn_id=turn_id
+                        )
+                        continue
+                    case PersistWorkflow(item=item):
+                        await server.store.add_thread_item(
+                            thread.id, item, context=context, turn_id=turn_id
+                        )
+                        continue
+                    case ThreadItemAddedEvent() | ThreadItemUpdatedEvent():
+                        track_pending_item(pending_items, event)
+                    case ErrorEvent():
+                        stream_failed = True
+                        await handoffs.cancel()
+
+                if (
+                    isinstance(
+                        event,
+                        (
+                            ErrorEvent,
+                            ThreadCreatedEvent,
+                            ThreadUpdatedEvent,
+                            ThreadItemDoneEvent,
+                            ThreadItemRemovedEvent,
+                            ThreadItemReplacedEvent,
+                        ),
+                    )
+                    or loop.time() >= next_check
+                ):
+                    await server.store.require_current_turn(thread.id, turn_id, context)
+                    next_check = loop.time() + _TRANSIENT_OWNERSHIP_CHECK_INTERVAL
+                visible = browser_event(event, hidden_item_ids)
+                if visible is not None:
+                    yield visible
+
+    except asyncio.CancelledError, GeneratorExit:
+        with suppress(TurnSupersededError):
+            await server.store.require_current_turn(thread.id, turn_id, context)
+            try:
+                await handoffs.cancel()
+            finally:
+                await server.handle_stream_cancelled(
+                    thread, list(pending_items.values()), context, turn_id=turn_id
+                )
+        raise
+    except TurnSupersededError:
+        raise
+    except (CustomStreamError, StreamError) as error:
+        await handoffs.cancel()
+        await server.store.require_current_turn(thread.id, turn_id, context)
+        yield stream_error_event(error)
+    except Exception as e:
+        await handoffs.cancel()
+        await server.store.require_current_turn(thread.id, turn_id, context)
+        yield ErrorEvent(
+            code=ErrorCode.STREAM_ERROR,
+            allow_retry=True,
+        )
+        logger.exception(e)

@@ -1,6 +1,6 @@
 [project]
 name = "openai-chatkit"
-version = "1.6.6+turnspan.11"
+version = "1.6.6+turnspan.12"
 description = "A ChatKit backend SDK."
 readme = "README.md"
 requires-python = ">=3.14"

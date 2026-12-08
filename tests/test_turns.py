@@ -3,6 +3,7 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -36,7 +37,12 @@ from chatkit.requests import (
     ThreadUpdateParams,
 )
 from chatkit.server import StreamingResult
-from chatkit.store import ConflictError, NotFoundError, ThreadStore
+from chatkit.store import (
+    ClientToolThreadStore,
+    ConflictError,
+    NotFoundError,
+    ThreadStore,
+)
 from chatkit.turns import (
     ClientToolInvocation,
     ClientToolRequest,
@@ -298,6 +304,7 @@ async def test_callback_accepted_before_stream_can_be_abandoned_but_not_replayed
     assert isinstance(tool, ClientToolCallItem)
     assert tool.status == "completed"
     assert tool.output == "retained result"
+    assert isinstance(server.store, ClientToolThreadStore)
     invocation = await server.store.load_client_tool_invocation(
         initial.thread.id, tool.id, DEFAULT_CONTEXT
     )
@@ -372,18 +379,14 @@ async def test_browser_item_alone_cannot_register_a_client_tool(tmp_path: Path):
     ((turn, outcome, items),) = server.finished
     assert outcome is TurnOutcome.FAILED
     assert [item.type for item in items] == ["user_message"]
+    assert isinstance(server.store, ClientToolThreadStore)
     with pytest.raises(NotFoundError):
         await server.store.load_client_tool_invocation(
             turn.thread.id, "display-only", turn.context
         )
 
 
-async def test_client_tool_fails_closed_on_legacy_stores(tmp_path: Path):
-    class LegacyStore(SQLiteStore):
-        register_client_tool_call = ThreadStore.register_client_tool_call
-        load_client_tool_status = ThreadStore.load_client_tool_status
-        cancel_client_tool_call = ThreadStore.cancel_client_tool_call
-
+async def test_client_tool_requires_an_explicitly_capable_store(tmp_path: Path):
     async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
         assert isinstance(turn.input, UserMessageTurn)
         yield client_tool_request(turn, "example-tool")
@@ -391,7 +394,7 @@ async def test_client_tool_fails_closed_on_legacy_stores(tmp_path: Path):
     server = RecordingServer(tmp_path, respond)
     await server.consume(create_thread())
     (initial,) = server.received
-    server.store = LegacyStore(str(tmp_path / "turns.sqlite"))
+    server.store = Mock(spec=ThreadStore, wraps=server.store)
 
     with pytest.raises(UnsupportedOperationError):
         await server.consume(client_tool_callback(initial.thread.id, "example-tool"))
@@ -434,6 +437,7 @@ async def test_interrupted_client_tool_handoff_cancels_the_callback(
     ((turn, outcome, _),) = server.finished
     expected_outcome = TurnOutcome.CANCELLED if end == "close" else TurnOutcome.FAILED
     assert outcome is expected_outcome
+    assert isinstance(server.store, ClientToolThreadStore)
     assert (
         await server.store.load_client_tool_status(
             turn.thread.id, "example-tool", turn.context
@@ -476,6 +480,7 @@ async def test_disconnect_settles_in_flight_client_tool_registration(tmp_path: P
 
     ((turn, outcome, _),) = server.finished
     assert outcome is TurnOutcome.CANCELLED
+    assert isinstance(server.store, ClientToolThreadStore)
     assert (
         await server.store.load_client_tool_status(
             turn.thread.id, "example-tool", turn.context

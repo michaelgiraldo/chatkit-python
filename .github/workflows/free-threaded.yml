@@ -1,0 +1,32 @@
+name: Free-threaded Python canary
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_canary:
+        description: Run the free-threaded Python 3.14 checks
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test-python-314t:
+    name: Tests (Python 3.14t)
+    if: inputs.run_canary
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Check imports and run tests with the GIL disabled
+        run: >-
+          uv --no-config run --locked --isolated --all-extras --python 3.14t
+          --default-index https://pypi.org/simple
+          python -W error scripts/check-free-threaded.py

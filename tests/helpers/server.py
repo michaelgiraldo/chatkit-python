@@ -1,6 +1,7 @@
 import sqlite3
+from collections.abc import AsyncIterator, Callable
 from contextlib import contextmanager
-from typing import Any, AsyncIterator, Callable
+from typing import Any
 
 from pydantic import TypeAdapter
 
@@ -15,7 +16,7 @@ from chatkit.models import (
 )
 from chatkit.requests import NonStreamingReq, StreamingReq
 from chatkit.server import ChatKitServer, StreamingResult
-from chatkit.store import AttachmentStore
+from chatkit.store import AttachmentStore, AttachmentStores
 from chatkit.turns import ResponderEvent, Turn
 from tests._types import RequestContext
 from tests.helpers.mock_store import SQLiteStore
@@ -57,7 +58,12 @@ def make_server(
     class TestChatKitServer(ChatKitServer[RequestContext]):
         def __init__(self):
             store = SQLiteStore(db_path)
-            super().__init__(store, attachment_store, attachment_metadata_store=store)
+            attachments = (
+                AttachmentStores(files=attachment_store, metadata=store)
+                if attachment_store is not None
+                else None
+            )
+            super().__init__(store, attachments=attachments)
 
         def action(
             self,

@@ -37,18 +37,23 @@ Set [`ChatKitOptions.api.uploadStrategy`](https://openai.github.io/chatkit-js/ap
 - **Direct** uploads send the bytes to your backend, which saves the attachment record and returns it.
 - **Two-phase** uploads first register an attachment with ChatKit. The returned record contains an `upload_descriptor` that tells the client where to upload the bytes.
 
-For either strategy, pass your file gateway as `attachment_store` and
-your metadata repository as `attachment_metadata_store` when constructing the
-server. `AttachmentStore` prepares uploads and deletes files.
-`AttachmentMetadataStore` saves, loads, and deletes attachment records.
+For either strategy, pass separate file and metadata stores together as
+`attachments` when constructing the server. `AttachmentStore` prepares uploads
+and deletes files. `AttachmentMetadataStore` saves, loads, and deletes attachment
+records. Your thread store can also implement `AttachmentMetadataStore`.
 
 ```python
+from chatkit.store import AttachmentStores
+
 server = MyChatKitServer(
     store=thread_store,
-    attachment_store=file_gateway,
-    attachment_metadata_store=attachment_metadata_store,
+    attachments=AttachmentStores(
+        files=file_gateway, metadata=attachment_metadata_store
+    ),
 )
 ```
+
+Omit `attachments` to disable attachment operations.
 
 ### Enforce attachment access control
 
@@ -60,6 +65,9 @@ To delete an attachment, Turnspan loads its record in the caller's context
 before deleting the file or its record. If your app's delete permissions
 are stricter than its read permissions, enforce them in
 `AttachmentStore.delete_attachment` before removing file contents.
+Allow an authorized delete to succeed when the bytes are already absent.
+That lets a caller retry if deleting the attachment record fails after the
+file is gone.
 
 ### Direct upload
 

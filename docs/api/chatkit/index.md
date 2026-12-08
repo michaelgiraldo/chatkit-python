@@ -5,9 +5,17 @@ What you'll find here:
 - **Core server API**: [`chatkit.server`](server.md) – `ChatKitServer` and related helpers for receiving messages, streaming responses, and wiring up tools and widgets.
 - **Actions**: [`chatkit.actions`](actions.md) – `Action` and `ActionConfig` for widget callbacks.
 - **FastAPI adapter**: [`chatkit.fastapi`](fastapi.md) – HTTP request handling and disconnect cleanup for the optional `fastapi` extra.
+  Use [`invalid_request_response`](fastapi.md#chatkit.fastapi.invalid_request_response)
+  for a request parse error, call [`process_operation`](fastapi.md#chatkit.fastapi.process_operation)
+  after applying your app's request policy, and override
+  [`ChatKitStreamingResponse.stream_events`](fastapi.md#chatkit.fastapi.ChatKitStreamingResponse.stream_events)
+  to handle typed events before SSE encoding.
 - **Protocol**: [`chatkit.protocol`](protocol.md) – JSON request parsing and encoding for transport adapters.
 - **Turns**: [`chatkit.turns`](turns.md) – typed triggers, request context, and response outcomes.
-- **Store integration**: [`chatkit.store`](store.md) – separate interfaces for threads and items, attachment metadata, and attachment file operations.
+- **Store integration**: [`chatkit.store`](store.md) – interfaces for threads and items,
+  [`AttachmentStores`](store.md#chatkit.store.AttachmentStores) for file and metadata
+  storage, and [`ClientToolThreadStore`](store.md#chatkit.store.ClientToolThreadStore)
+  for browser tool callbacks.
 - **Store checks**: [`chatkit.store_checks`](store_checks.md) – contract checks for app-owned thread stores.
 - **Agents**: [`chatkit.agents`](agents.md) streams provider output. [`chatkit.agent_input`](agent_input.md) converts saved history into model input.
 - **Data models**: [`chatkit.models`](models.md) defines threads, items, and attachments.

@@ -1,0 +1,77 @@
+"""Track browser callbacks registered during one turn stream."""
+
+import asyncio
+
+from .errors import UnsupportedOperationError
+from .logger import logger
+from .store import ClientToolThreadStore, ThreadStore, TurnSupersededError
+from .turns import ClientToolInvocation, ClientToolRequest
+
+
+def require_client_tool_store[TContext](
+    store: ThreadStore[TContext],
+) -> ClientToolThreadStore[TContext]:
+    if not isinstance(store, ClientToolThreadStore):
+        raise UnsupportedOperationError(
+            "Client tool callbacks require a ClientToolThreadStore."
+        )
+    return store
+
+
+class _ClientToolHandoffs[TContext]:
+    def __init__(
+        self,
+        store: ThreadStore[TContext],
+        thread_id: str,
+        turn_id: str,
+        context: TContext,
+    ) -> None:
+        self._store = store
+        self._thread_id = thread_id
+        self._turn_id = turn_id
+        self._context = context
+        self._issued: set[str] = set()
+
+    async def register(self, request: ClientToolRequest) -> None:
+        store = require_client_tool_store(self._store)
+        invocation = ClientToolInvocation(
+            item_id=request.item.id,
+            thread_id=self._thread_id,
+            turn_id=self._turn_id,
+            call_id=request.call_id,
+            model_continuation=request.model_continuation,
+        )
+
+        async def persist() -> None:
+            await store.register_client_tool_call(
+                self._thread_id, request.item, invocation, self._context
+            )
+            self._issued.add(request.item.id)
+
+        # Settle registration before disconnect cleanup decides what to cancel.
+        registration = asyncio.create_task(
+            persist(), name="chatkit-client-tool-register"
+        )
+        try:
+            await asyncio.shield(registration)
+        except asyncio.CancelledError:
+            try:
+                await registration
+            except TurnSupersededError:
+                pass
+            except Exception:
+                logger.exception("Error registering client tool")
+            raise
+
+    def forget(self, item_id: str) -> None:
+        self._issued.discard(item_id)
+
+    async def cancel(self) -> None:
+        if not self._issued:
+            return
+        store = require_client_tool_store(self._store)
+        for item_id in self._issued.copy():
+            await store.cancel_client_tool_call(
+                self._thread_id, item_id, self._context, turn_id=self._turn_id
+            )
+            self._issued.discard(item_id)

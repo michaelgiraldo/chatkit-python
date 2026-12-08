@@ -23,11 +23,17 @@ Widget layouts use a strict, simplified JSX dialect that only allows specific co
 
 ### Containers
 
-Every widget must be wrapped in a root-level container element. For single, self-contained content such as a summary, confirmation, or form, use `<Card>`. For a set of options (for example, restaurants or files), use `<ListView>`. Reserve `<Basic>` for entity previews.
+Every widget needs a root container. For self-contained content such as a
+summary, confirmation, or form, use `<Card>`. For a set of options such as
+restaurants or files, use `<ListView>`.
 
 - `<Card>`: Simple card with a light border and plain background; supports confirm and cancel actions.
 - `<ListView>` can be the root of a widget or sit inside a `<Card>`. Its direct children are `<ListViewItem>` rows, with layout and interaction props such as `children`, `gap`, `align`, and `onClickAction`.
-- `<Basic>`: Minimal container only used for entity previews.
+- `<Basic>`: Minimal container for entity previews and for thread items in
+  ChatKit.js `@openai/chatkit`
+  [1.7.0 or later](https://github.com/openai/chatkit-js/releases/tag/@openai%2Fchatkit@1.7.0).
+  Load it from an exported template or construct a `WidgetRoot` with
+  `type="Basic"` in Python.
 
 ## .widget files
 

@@ -1,3 +1,6 @@
+import json
+
+import httpx2
 from fastapi.testclient import TestClient
 
 from chatkit.events import (
@@ -9,8 +12,9 @@ from chatkit.events import (
     ThreadStreamEvent,
 )
 from chatkit.models import AssistantMessageItem
-from docs.examples import quickstart
+from docs.examples import model_quickstart, quickstart
 from docs.examples.quickstart import app, server
+from tests.helpers.provider import mock_client, responses_stream
 from tests.helpers.server import decode_event
 
 
@@ -30,7 +34,7 @@ def _events(body: bytes) -> list[ThreadStreamEvent]:
 
 def test_quickstart_runs_two_turns_and_reloads_without_attachment_storage(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    assert server.attachment_metadata_store is None
+    assert server.attachments is None
 
     with TestClient(app) as client:
         first = client.post(
@@ -80,12 +84,16 @@ def test_quickstart_runs_two_turns_and_reloads_without_attachment_storage(monkey
         assert items[3]["content"][0]["text"] == "Hello, world!"
 
 
-def test_quickstart_serves_the_official_client_and_saves_widget_actions():
+def test_quickstart_serves_the_official_client_and_saves_widget_actions(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with TestClient(app) as client:
         page = client.get("/")
         assert page.status_code == 200
         assert page.headers["content-type"].startswith("text/html")
         assert "<openai-chatkit>" in page.text
+        assert "<code>widget</code>" in page.text
+        assert "<code>slow</code>" in page.text
+        assert "from the configured OpenAI model" not in page.text
         assert 'new URL("/chatkit", window.location.href)' in page.text
         assert (
             "https://cdn.platform.openai.com/deployments/chatkit/chatkit.js"
@@ -154,3 +162,77 @@ def test_quickstart_slow_reply_streams_text_before_finishing(monkeypatch):
     assert isinstance(reply, ThreadItemDoneEvent)
     assert isinstance(reply.item, AssistantMessageItem)
     assert reply.item.content[0].text == "".join(chunks)
+
+
+async def test_model_quickstart_streams_and_reuses_saved_history(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    model_requests = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.path == "/v1/responses"
+        model_requests.append(json.loads(request.content))
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            text=responses_stream(len(model_requests)),
+        )
+
+    async with mock_client(respond) as provider:
+        model_app = model_quickstart.create_app(client=provider)
+        async with (
+            model_app.router.lifespan_context(model_app),
+            httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=model_app), base_url="http://test"
+            ) as client,
+        ):
+            page = await client.get("/")
+            assert page.status_code == 200
+            assert page.headers["content-type"].startswith("text/html")
+            assert "<openai-chatkit>" in page.text
+            assert "from the configured OpenAI model" in page.text
+            assert "<code>widget</code>" not in page.text
+            assert "<code>slow</code>" not in page.text
+            assert not model_requests
+
+            first = await client.post(
+                "/chatkit",
+                json={
+                    "type": "threads.create",
+                    "params": {"input": _message("First request")},
+                },
+            )
+            assert first.status_code == 200
+            assert first.headers["content-type"].startswith("text/event-stream")
+            first_events = _events(first.content)
+            thread = next(
+                event.thread
+                for event in first_events
+                if isinstance(event, ThreadCreatedEvent)
+            )
+            assert any(
+                isinstance(event, ThreadItemUpdatedEvent)
+                and isinstance(event.update, AssistantMessageContentPartTextDelta)
+                and event.update.delta == "Example reply"
+                for event in first_events
+            )
+            second = await client.post(
+                "/chatkit",
+                json={
+                    "type": "threads.add_user_message",
+                    "params": {"thread_id": thread.id, "input": _message("Follow-up")},
+                },
+            )
+            assert second.status_code == 200
+            reply = _events(second.content)[-1]
+            assert isinstance(reply, ThreadItemDoneEvent)
+            assert isinstance(reply.item, AssistantMessageItem)
+            assert reply.item.content[0].text == "Example reply"
+
+    assert len(model_requests) == 2
+    assert model_requests[0]["model"] == "gpt-6.2-sol"
+    assert model_requests[0]["stream"] is True
+    history = model_requests[1]["input"]
+    assert [item["role"] for item in history] == ["user", "assistant", "user"]
+    assert "First request" in json.dumps(history[0])
+    assert "Example reply" in json.dumps(history[1])
+    assert "Follow-up" in json.dumps(history[2])

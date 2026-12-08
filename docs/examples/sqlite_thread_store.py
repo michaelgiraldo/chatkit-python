@@ -1,13 +1,20 @@
 """File-backed SQLite example for local ChatKit apps."""
 
+import asyncio
 import sqlite3
-from contextlib import closing
+from collections.abc import Callable
+from contextlib import closing, suppress
 from datetime import UTC, datetime
+from functools import partial, wraps
 from pathlib import Path
-from typing import Protocol, cast
+from threading import Lock
+from types import CoroutineType
+from typing import Any, Concatenate, Protocol, cast
 
+from anyio import CancelScope
 from pydantic import BaseModel
 
+from chatkit.logger import logger
 from chatkit.models import (
     ClientToolCallItem,
     Page,
@@ -19,17 +26,22 @@ from chatkit.models import (
 from chatkit.store import (
     HIDDEN_ITEM_TYPES,
     ClientToolCallbackStatus,
+    ClientToolThreadStore,
     ConflictError,
     NotFoundError,
     PendingTurnItem,
     ThreadPatch,
-    ThreadStore,
     TurnSupersededError,
     apply_thread_patch,
     validate_client_tool_registration,
     validate_pending_claim,
 )
-from chatkit.turns import ClientToolInvocation, TurnOutcome, TurnState
+from chatkit.turns import (
+    ClientToolInvocation,
+    TurnOutcome,
+    TurnState,
+    finish_turn_state,
+)
 
 
 class UserContext(Protocol):
@@ -53,15 +65,78 @@ def _sort_timestamp(created_at: datetime) -> str:
     return created_at.astimezone(UTC).isoformat(timespec="microseconds")
 
 
-class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
+async def _settle_worker[T](worker: asyncio.Task[T]) -> T:
+    while not worker.done():
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            continue
+    return worker.result()
+
+
+def _run_locked[T](lock: Lock, operation: Callable[[], T]) -> T:
+    with lock:
+        return operation()
+
+
+async def _run_sqlite[T](
+    lock: Lock,
+    operation: Callable[[], T],
+    *,
+    abandon: Callable[[], None] | None = None,
+) -> T:
+    # Keep each connection and its complete transaction on one worker thread.
+    worker = asyncio.create_task(
+        asyncio.to_thread(_run_locked, lock, operation), name="chatkit-sqlite-operation"
+    )
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        with CancelScope(shield=True):
+            try:
+                await _settle_worker(worker)
+                if abandon is not None:
+                    await _settle_worker(
+                        asyncio.create_task(
+                            asyncio.to_thread(_run_locked, lock, abandon),
+                            name="chatkit-sqlite-abandon-turn",
+                        )
+                    )
+            except Exception as error:
+                logger.warning(
+                    "SQLite work failed during cancellation (%s)", type(error).__name__
+                )
+        raise
+
+
+def _on_worker[TStore: SQLiteThreadStore[Any], **P, T](
+    operation: Callable[Concatenate[TStore, P], T],
+) -> Callable[Concatenate[TStore, P], CoroutineType[Any, Any, T]]:
+    @wraps(operation)
+    async def run(store: TStore, /, *args: P.args, **kwargs: P.kwargs) -> T:
+        return await _run_sqlite(
+            store._operations, partial(operation, store, *args, **kwargs)
+        )
+
+    return run
+
+
+class SQLiteThreadStore[TContext: UserContext](ClientToolThreadStore[TContext]):
     """A durable local store with a database transaction per write."""
 
     def __init__(self, db_path: str | Path):
         self.db_path = db_path
+        # Shared-cache connections can raise SQLITE_LOCKED instead of waiting.
+        self._operations = Lock()
         self._create_tables()
 
     def _create_connection(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, uri=True)
+        conn = sqlite3.connect(
+            self.db_path,
+            uri=True,
+            # The sqlite3 stub does not include the documented legacy sentinel.
+            autocommit=sqlite3.LEGACY_TRANSACTION_CONTROL,  # pyright: ignore[reportArgumentType]
+        )
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
 
@@ -129,7 +204,8 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
                 "CREATE INDEX IF NOT EXISTS items_by_thread ON items (thread_id, user_id, created_at, id)"
             )
 
-    async def load_thread(self, thread_id: str, context: TContext) -> ThreadMetadata:
+    @_on_worker
+    def load_thread(self, thread_id: str, context: TContext) -> ThreadMetadata:
         with closing(self._create_connection()) as conn, conn:
             thread_cursor = conn.execute(
                 "SELECT data FROM threads WHERE id = ? AND user_id = ?",
@@ -140,7 +216,8 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
 
             return ThreadData.model_validate_json(thread_cursor[0]).thread
 
-    async def save_thread(self, thread: ThreadMetadata, context: TContext) -> None:
+    @_on_worker
+    def save_thread(self, thread: ThreadMetadata, context: TContext) -> None:
         with closing(self._create_connection()) as conn, conn:
             thread_data = ThreadData(thread=thread)
             saved = conn.execute(
@@ -166,6 +243,28 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
         *,
         message: UserMessageItem | None = None,
         create_thread: ThreadMetadata | None = None,
+    ) -> None:
+        await _run_sqlite(
+            self._operations,
+            partial(
+                self._begin_turn,
+                thread_id,
+                turn_id,
+                context,
+                message=message,
+                create_thread=create_thread,
+            ),
+            abandon=partial(self._abandon_accepted_turn, thread_id, turn_id, context),
+        )
+
+    def _begin_turn(
+        self,
+        thread_id: str,
+        turn_id: str,
+        context: TContext,
+        *,
+        message: UserMessageItem | None,
+        create_thread: ThreadMetadata | None,
     ) -> None:
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -264,7 +363,8 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
             (state, *scope),
         )
 
-    async def start_turn(self, thread_id: str, turn_id: str, context: TContext) -> None:
+    @_on_worker
+    def start_turn(self, thread_id: str, turn_id: str, context: TContext) -> None:
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             scope = (thread_id, context.user_id, turn_id)
@@ -272,13 +372,15 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
                 raise ConflictError("Only an accepted turn can start")
             self._write_turn_state(conn, scope, TurnState.RUNNING)
 
-    async def require_current_turn(
+    @_on_worker
+    def require_current_turn(
         self, thread_id: str, turn_id: str, context: TContext
     ) -> None:
         with closing(self._create_connection()) as conn:
             self._require_current_turn(conn, thread_id, context.user_id, turn_id)
 
-    async def load_turn_state(
+    @_on_worker
+    def load_turn_state(
         self, thread_id: str, turn_id: str, context: TContext
     ) -> TurnState:
         with closing(self._create_connection()) as conn:
@@ -290,6 +392,29 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
     async def finish_turn(
         self, thread_id: str, turn_id: str, outcome: TurnOutcome, context: TContext
     ) -> TurnState:
+        return await _run_sqlite(
+            self._operations,
+            partial(self._finish_turn, thread_id, turn_id, outcome, context),
+        )
+
+    def _abandon_accepted_turn(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> None:
+        # A cancelled request never received a stream that could own this turn.
+        with suppress(NotFoundError):
+            self._finish_turn(
+                thread_id, turn_id, TurnOutcome.CANCELLED, context, only_accepted=True
+            )
+
+    def _finish_turn(
+        self,
+        thread_id: str,
+        turn_id: str,
+        outcome: TurnOutcome,
+        context: TContext,
+        *,
+        only_accepted: bool = False,
+    ) -> TurnState:
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             scope = (thread_id, context.user_id, turn_id)
@@ -297,22 +422,20 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
             if turn is None:
                 raise NotFoundError("Turn not found")
             state, is_current = turn
-            if not is_current:
+            if only_accepted and state is not TurnState.ACCEPTED:
                 return state
-            if state == TurnState.RUNNING:
-                state = TurnState(outcome.value)
-            elif state == TurnState.ACCEPTED and outcome == TurnOutcome.CANCELLED:
-                state = TurnState.ABANDONED
-            else:
+            next_state = finish_turn_state(state, outcome, is_current=is_current)
+            if next_state is state:
                 return state
-            if state != TurnState.WAITING:
+            if next_state is not TurnState.WAITING:
                 self._cancel_pending_callbacks(
                     conn, thread_id, context.user_id, turn_id=turn_id
                 )
-            self._write_turn_state(conn, scope, state)
-            return state
+            self._write_turn_state(conn, scope, next_state)
+            return next_state
 
-    async def patch_thread(
+    @_on_worker
+    def patch_thread(
         self,
         thread_id: str,
         patch: ThreadPatch,
@@ -341,7 +464,8 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
             )
         return updated
 
-    async def load_thread_items(
+    @_on_worker
+    def load_thread_items(
         self,
         thread_id: str,
         after: str | None,
@@ -376,6 +500,7 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
                 params.extend(HIDDEN_ITEM_TYPES)
             created_after: str | None = None
             if after is not None:
+                conn.execute("BEGIN")
                 cursor_row = conn.execute(
                     f"SELECT created_at FROM items WHERE {condition} AND id = ?",
                     (*params, after),
@@ -404,7 +529,8 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
                 next_after = items[-1].id
             return Page[ThreadItem](data=items, has_more=has_more, after=next_after)
 
-    async def load_threads(
+    @_on_worker
+    def load_threads(
         self,
         limit: int,
         after: str | None,
@@ -418,6 +544,7 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
         with closing(self._create_connection()) as conn, conn:
             created_after: str | None = None
             if after is not None:
+                conn.execute("BEGIN")
                 created_of_after_thread = conn.execute(
                     "SELECT created_at FROM threads WHERE id = ? AND user_id = ?",
                     (after, context.user_id),
@@ -452,7 +579,8 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
                 data=result, has_more=has_more, after=next_after
             )
 
-    async def add_thread_item(
+    @_on_worker
+    def add_thread_item(
         self,
         thread_id: str,
         item: ThreadItem,
@@ -500,7 +628,8 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
         if isinstance(item, UserMessageItem):
             self._cancel_pending_callbacks(conn, *scope)
 
-    async def register_client_tool_call(
+    @_on_worker
+    def register_client_tool_call(
         self,
         thread_id: str,
         item: ClientToolCallItem,
@@ -525,7 +654,8 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
                     "The thread already has a pending client tool callback"
                 ) from exc
 
-    async def load_client_tool_invocation(
+    @_on_worker
+    def load_client_tool_invocation(
         self, thread_id: str, item_id: str, context: TContext
     ) -> ClientToolInvocation:
         with closing(self._create_connection()) as conn:
@@ -538,7 +668,8 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
                 raise NotFoundError("Client tool callback not found")
             return ClientToolInvocation.model_validate_json(row[0])
 
-    async def save_item(
+    @_on_worker
+    def save_item(
         self,
         thread_id: str,
         item: ThreadItem,
@@ -605,7 +736,8 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
         ).fetchone()
         return cast(ClientToolCallbackStatus, row[0]) if row is not None else None
 
-    async def load_client_tool_status(
+    @_on_worker
+    def load_client_tool_status(
         self, thread_id: str, item_id: str, context: TContext
     ) -> ClientToolCallbackStatus:
         with closing(self._create_connection()) as conn:
@@ -614,7 +746,8 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
                 raise NotFoundError("Client tool callback not found")
             return status
 
-    async def cancel_client_tool_call(
+    @_on_worker
+    def cancel_client_tool_call(
         self,
         thread_id: str,
         item_id: str,
@@ -653,6 +786,32 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
         context: TContext,
         *,
         next_turn_id: str | None = None,
+    ) -> ClientToolInvocation | None:
+        return await _run_sqlite(
+            self._operations,
+            partial(
+                self._claim_pending_item,
+                thread_id,
+                expected,
+                replacement,
+                context,
+                next_turn_id=next_turn_id,
+            ),
+            abandon=(
+                partial(self._abandon_accepted_turn, thread_id, next_turn_id, context)
+                if next_turn_id is not None
+                else None
+            ),
+        )
+
+    def _claim_pending_item(
+        self,
+        thread_id: str,
+        expected: PendingTurnItem,
+        replacement: PendingTurnItem,
+        context: TContext,
+        *,
+        next_turn_id: str | None,
     ) -> ClientToolInvocation | None:
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -722,6 +881,30 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
         *,
         next_turn_id: str | None = None,
     ) -> UserMessageItem:
+        return await _run_sqlite(
+            self._operations,
+            partial(
+                self._truncate_after,
+                thread_id,
+                item_id,
+                context,
+                next_turn_id=next_turn_id,
+            ),
+            abandon=(
+                partial(self._abandon_accepted_turn, thread_id, next_turn_id, context)
+                if next_turn_id is not None
+                else None
+            ),
+        )
+
+    def _truncate_after(
+        self,
+        thread_id: str,
+        item_id: str,
+        context: TContext,
+        *,
+        next_turn_id: str | None,
+    ) -> UserMessageItem:
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             scope = (thread_id, context.user_id)
@@ -755,9 +938,8 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
         if row is None:
             raise NotFoundError(f"Thread {thread_id} not found")
 
-    async def load_item(
-        self, thread_id: str, item_id: str, context: TContext
-    ) -> ThreadItem:
+    @_on_worker
+    def load_item(self, thread_id: str, item_id: str, context: TContext) -> ThreadItem:
         with closing(self._create_connection()) as conn, conn:
             cursor = conn.execute(
                 "SELECT data FROM items WHERE id = ? AND thread_id = ? AND user_id = ?",
@@ -767,14 +949,16 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
                 raise NotFoundError(f"Item {item_id} not found in thread {thread_id}")
             return ItemData.model_validate_json(cursor[0]).item
 
-    async def delete_thread(self, thread_id: str, context: TContext) -> None:
+    @_on_worker
+    def delete_thread(self, thread_id: str, context: TContext) -> None:
         with closing(self._create_connection()) as conn, conn:
             conn.execute(
                 "DELETE FROM threads WHERE id = ? AND user_id = ?",
                 (thread_id, context.user_id),
             )
 
-    async def delete_thread_item(
+    @_on_worker
+    def delete_thread_item(
         self,
         thread_id: str,
         item_id: str,

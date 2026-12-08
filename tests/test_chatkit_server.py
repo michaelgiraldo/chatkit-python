@@ -1,7 +1,8 @@
 import asyncio
+from collections.abc import AsyncIterator
 from contextlib import aclosing
 from datetime import UTC, datetime
-from typing import Any, AsyncIterator, cast
+from typing import Any, cast
 
 import pytest
 

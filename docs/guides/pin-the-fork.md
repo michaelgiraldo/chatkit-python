@@ -33,13 +33,45 @@ The lockfile records the archive URL and its SHA-256 hash. Commit both
 `pyproject.toml` and `uv.lock` in the app repository. Use `uv sync --locked` in
 your build so it installs the reviewed dependency graph.
 
-## Verify the installed build
+## Upgrade from Turnspan 11
 
-Replace `COMMIT_SHA` with the same SHA and run this from the app directory with
-the interpreter that runs the app.
+Review the [Turnspan 12 migration notes](../release.md#upgrading-from-turnspan-11)
+for the APIs your app uses. Try the candidate against your existing lock,
+then run [signed thread-list and stream-disconnect checks](prepare-your-app-for-production.md#check-thread-history-with-a-signed-visitor-session)
+through your app's actual route and store factory.
+
+## Try a local Turnspan candidate
+
+Run this in your app directory. It installs the app's locked dependencies
+into a temporary environment and replaces only Turnspan with a local checkout.
 
 ```sh
-uv run --locked --no-sync python - <<'PY'
+turnspan_checkout=/absolute/path/to/turnspan
+candidate_env="$(mktemp -d)/venv"
+UV_PROJECT_ENVIRONMENT="$candidate_env" uv sync --locked
+uv pip install --python "$candidate_env/bin/python" --no-deps --reinstall --editable "$turnspan_checkout"
+"$candidate_env/bin/python" -c 'import chatkit; print(chatkit.__file__)'
+"$candidate_env/bin/python" -m pytest
+```
+
+Confirm the printed path points to your Turnspan checkout. Use the same
+interpreter for your app's checks to keep the candidate override in use.
+Run `uv pip check --python "$candidate_env/bin/python"` to inspect the candidate's
+dependency requirements. An exact app pin to Turnspan 11 may report a mismatch
+because you deliberately installed a different Turnspan version. Investigate
+missing packages or incompatible runtime dependencies reported by the check.
+The temporary environment tests the candidate with your existing dependency
+graph. Before adopting a release, update the version and source pin, regenerate
+the lockfile, and verify it with a fresh `uv sync --locked`.
+
+## Verify the installed build
+
+Replace `COMMIT_SHA` with the SHA you pinned. Use the Python interpreter that
+runs your app. If the app uses a virtual environment, activate it first or
+replace `python` with the full path to that environment's interpreter.
+
+```sh
+python - <<'PY'
 import json
 from importlib.metadata import distribution
 

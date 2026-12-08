@@ -1,7 +1,7 @@
 """HTTP responses for FastAPI apps using ChatKit."""
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
@@ -11,21 +11,24 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.requests import ClientDisconnect
 from starlette.types import Message, Receive, Scope, Send
 
+from ._stream import _close_stream, _closing_stream
 from .errors import (
     InvalidOperationError,
     InvalidRequestError,
     UnsupportedOperationError,
 )
+from .events import ThreadStreamEvent
 from .protocol import encode_message, encode_sse, parse_request
+from .requests import ChatKitReq
 from .server import ChatKitServer, StreamingResult
 from .store import ConflictError, NotFoundError
 
 
 @asynccontextmanager
 async def _closing_task(
-    coroutine: Coroutine[Any, Any, None],
-) -> AsyncIterator[asyncio.Task[None]]:
-    task = asyncio.create_task(coroutine)
+    coroutine: Coroutine[Any, Any, None], *, name: str
+) -> AsyncGenerator[asyncio.Task[None]]:
+    task = asyncio.create_task(coroutine, name=name)
     try:
         yield task
     finally:
@@ -40,14 +43,25 @@ class ChatKitStreamingResponse(StreamingResponse):
 
     def __init__(self, result: StreamingResult) -> None:
         self._result = result
-        super().__init__(self._stream_frames(), media_type="text/event-stream")
+        self._frames = self._stream_frames()
+        super().__init__(self._frames, media_type="text/event-stream")
 
-    async def _stream_frames(self) -> AsyncIterator[bytes]:
-        async for event in self._result:
-            yield encode_sse(event)
+    async def stream_events(
+        self, result: StreamingResult
+    ) -> AsyncIterator[ThreadStreamEvent]:
+        """Yield events for SSE encoding. Override to observe or buffer events."""
+        async for event in result:
+            yield event
+
+    async def _stream_frames(self) -> AsyncGenerator[bytes]:
+        async with _closing_stream(aiter(self.stream_events(self._result))) as events:
+            async for event in events:
+                yield encode_sse(event)
 
     async def stream_response(self, send: Send) -> None:
-        async with _closing_task(super().stream_response(send)) as stream:
+        async with _closing_task(
+            super().stream_response(send), name="chatkit-http-send"
+        ) as stream:
             await asyncio.shield(stream)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -63,8 +77,12 @@ class ChatKitStreamingResponse(StreamingResponse):
                     raise ClientDisconnect() from error
 
             async with (
-                _closing_task(self.listen_for_disconnect(receive)) as disconnect,
-                _closing_task(self.stream_response(send_http)) as stream,
+                _closing_task(
+                    self.listen_for_disconnect(receive), name="chatkit-http-disconnect"
+                ) as disconnect,
+                _closing_task(
+                    self.stream_response(send_http), name="chatkit-http-stream"
+                ) as stream,
             ):
                 finished, _ = await asyncio.wait(
                     (stream, disconnect), return_when=asyncio.FIRST_COMPLETED
@@ -75,7 +93,46 @@ class ChatKitStreamingResponse(StreamingResponse):
                 await self.background()
         finally:
             with CancelScope(shield=True):
-                await self._result.aclose()
+                try:
+                    await _close_stream(self._frames)
+                finally:
+                    await self._result.aclose()
+
+
+def invalid_request_response(error: InvalidRequestError) -> JSONResponse:
+    """Render parse errors without disclosing submitted values."""
+    errors = error.validation_error.errors(
+        include_input=False, include_context=False, include_url=False
+    )
+    if any(issue["type"] == "json_invalid" for issue in errors):
+        return JSONResponse({"detail": "Malformed JSON request body."}, status_code=400)
+    detail = []
+    for issue in errors:
+        location = list(issue["loc"])
+        issue_type = issue["type"]
+        message = issue["msg"]
+        if issue_type == "union_tag_invalid":
+            message = "Unknown value for the type field."
+            if not location:
+                message = "Unknown ChatKit operation."
+        elif issue_type == "union_tag_not_found" and not location:
+            message = "ChatKit operation is required."
+        if issue_type in ("union_tag_invalid", "union_tag_not_found") and not location:
+            location = ["type"]
+        if location[:4] == [
+            "threads.add_structured_input",
+            "params",
+            "input",
+            "answers",
+        ]:
+            # The mapping keys are application-supplied question IDs.
+            location = location[:4]
+        detail.append({
+            "location": location,
+            "message": message,
+            "type": issue_type,
+        })
+    return JSONResponse({"detail": detail}, status_code=422)
 
 
 async def process_request[TContext](
@@ -98,45 +155,31 @@ async def process_request[TContext](
     """
     try:
         operation = parse_request(await request.body())
+    except InvalidRequestError as error:
+        return invalid_request_response(error)
+    return await process_operation(
+        server, operation, context, streaming_response=streaming_response
+    )
+
+
+async def process_operation[TContext](
+    server: ChatKitServer[TContext],
+    operation: ChatKitReq,
+    context: TContext,
+    *,
+    streaming_response: Callable[
+        [StreamingResult], Response
+    ] = ChatKitStreamingResponse,
+) -> Response:
+    """Run a validated operation after the app has applied its request policy.
+
+    Return the same JSON or streaming HTTP response as `process_request`.
+    A custom streaming response owns the result and must close it.
+    """
+    try:
         result = await server.process(operation, context)
     except InvalidRequestError as error:
-        errors = error.validation_error.errors(
-            include_input=False, include_context=False, include_url=False
-        )
-        if any(issue["type"] == "json_invalid" for issue in errors):
-            return JSONResponse(
-                {"detail": "Malformed JSON request body."}, status_code=400
-            )
-        detail = []
-        for issue in errors:
-            location = list(issue["loc"])
-            issue_type = issue["type"]
-            message = issue["msg"]
-            if issue_type == "union_tag_invalid":
-                message = "Unknown value for the type field."
-                if not location:
-                    message = "Unknown ChatKit operation."
-            elif issue_type == "union_tag_not_found" and not location:
-                message = "ChatKit operation is required."
-            if (
-                issue_type in ("union_tag_invalid", "union_tag_not_found")
-                and not location
-            ):
-                location = ["type"]
-            if location[:4] == [
-                "threads.add_structured_input",
-                "params",
-                "input",
-                "answers",
-            ]:
-                # The mapping keys are application-supplied question IDs.
-                location = location[:4]
-            detail.append({
-                "location": location,
-                "message": message,
-                "type": issue_type,
-            })
-        return JSONResponse({"detail": detail}, status_code=422)
+        return invalid_request_response(error)
     except NotFoundError:
         return JSONResponse({"detail": "ChatKit resource not found."}, status_code=404)
     except ConflictError:

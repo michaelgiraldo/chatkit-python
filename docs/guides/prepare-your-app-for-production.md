@@ -224,7 +224,61 @@ Implement `resolve_locale` using the preferences and fallback described above.
 Enforce per-user or per-tenant access in your thread store, attachment stores,
 and tools. Check the authenticated request context before returning or changing data.
 
+### Apply app request policy before processing
+
+If your app bounds request bodies or applies admission rules, read the body
+using your app's policy, then call `parse_request` and inspect the typed
+operation. Use `invalid_request_response` to render a parse error and
+`process_operation` to run an accepted operation with the authenticated
+context. The signed smoke example below exercises this path.
+
+This version replaces the endpoint above. Supply `read_chatkit_body` to enforce
+your app's body limit and `authorize_operation` to apply its policy to the
+parsed operation.
+
+```python
+from fastapi import Depends, Request, Response
+
+from chatkit.errors import InvalidRequestError
+from chatkit.fastapi import invalid_request_response, process_operation
+from chatkit.protocol import parse_request
+
+
+@app.post("/chatkit")
+async def chatkit_endpoint(
+    request: Request,
+    user_id: str = Depends(get_current_user),
+) -> Response:
+    context = RequestContext(user_id=user_id, locale=resolve_locale(request))
+    body = await read_chatkit_body(request)
+    try:
+        operation = parse_request(body)
+    except InvalidRequestError as error:
+        return invalid_request_response(error)
+
+    await authorize_operation(operation, context)
+    return await process_operation(server, operation, context)
+```
+
+For custom stream delivery, pass a `ChatKitStreamingResponse` subclass as the
+response factory via `streaming_response=YourResponse` on either processing
+helper. Override `stream_events(self, result)` to observe typed events or delay
+a terminal event until app cleanup finishes. The response encodes SSE and
+closes the original result and the custom iterator on disconnect.
+
 ### Check thread history with a signed visitor session
+
+Run the [local signed smoke example](../examples/installed_app_smoke.py) from
+the Turnspan checkout before testing your deployed endpoint.
+
+```sh
+uv run --locked --isolated --no-dev --extra fastapi python -m docs.examples.installed_app_smoke
+```
+
+It runs a real FastAPI route and SQLite store with temporary signed test
+identities. It lists history, interrupts a synthetic reply, reloads the
+partial result, and checks that a second visitor cannot read the thread.
+Use the same checks with your application's store factory and session flow.
 
 After deploying, list threads through the same HTTPS endpoint the browser uses.
 A health check or successful sign-in can pass while the app's chat server or

@@ -160,3 +160,16 @@ class TurnState(StrEnum):
     FAILED = "failed"
     ABANDONED = "abandoned"
     SUPERSEDED = "superseded"
+
+
+def finish_turn_state(
+    state: TurnState, outcome: TurnOutcome, *, is_current: bool
+) -> TurnState:
+    """Apply a finish outcome to a turn state read inside a store transaction."""
+    if not is_current:
+        return state
+    if state is TurnState.RUNNING:
+        return TurnState(outcome.value)
+    if state is TurnState.ACCEPTED and outcome is TurnOutcome.CANCELLED:
+        return TurnState.ABANDONED
+    return state

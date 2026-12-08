@@ -4,11 +4,15 @@
 
 ## Documentation
 
+These guides and API reference describe the checkout that built this site. For
+a stable install, use the matching source docs linked above.
+
 - [Try the demo and connect a model](quickstart.md)
 - [Core concepts](concepts/threads.md)
 - [Respond to a user message](guides/respond-to-user-message.md)
 - [Prepare your app for production](guides/prepare-your-app-for-production.md)
 - [API reference](api/chatkit/index.md)
+- [Upgrade from Turnspan 11 to 12](release.md#upgrading-from-turnspan-11)
 - [ChatKit JS docs](https://openai.github.io/chatkit-js/)
 - [Changelog](release.md)
 - [Upstream status](upstream-status.md)

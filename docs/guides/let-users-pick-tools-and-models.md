@@ -52,8 +52,8 @@ const chatkit = useChatKit({
         default: true,
       },
       {
-        id: "gpt-6-sol",
-        label: "GPT-6 Sol",
+        id: "gpt-6.2-sol",
+        label: "GPT-6.2 Sol",
       },
     ],
   },
@@ -85,7 +85,7 @@ class MyChatKitServer(ChatKitServer[RequestContext]):
             options = turn.input.message.inference_options
 
         model = options.model or "gpt-6-luna"
-        if model not in {"gpt-6-luna", "gpt-6-sol"}:
+        if model not in {"gpt-6-luna", "gpt-6.2-sol"}:
             raise CustomStreamError("Select an available model.")
 
         tool_choice = options.tool_choice.id if options.tool_choice else None

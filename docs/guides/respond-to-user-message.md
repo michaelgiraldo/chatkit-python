@@ -233,8 +233,11 @@ Immediate results and HTTP errors use the adapter's regular responses.
 For logging, read `result.thread_id` and `result.turn_id`. Both are
 available before the first event of an accepted turn.
 
-Use `ChatKitStreamingResponse(result)` for the SDK's framing and disconnect
-handling. If you supply your own streaming response, it owns the result.
+Subclass `ChatKitStreamingResponse` and override `stream_events` for custom
+event handling with the SDK's SSE encoding and disconnect cleanup.
+[Custom stream delivery](prepare-your-app-for-production.md#apply-app-request-policy-before-processing)
+
+A separate streaming response implementation owns the result.
 Use `encode_sse` for each event and await `result.aclose()` when the response
 ends, fails, or disconnects. Stop and await any active reader before closing
 the result. Protect cleanup from cancellation so pending store writes can
@@ -297,6 +300,11 @@ ownership at most once per 250 ms of emitted updates, with fresh checks
 at durable event boundaries. A transient frame already in flight can
 still reach the browser when a newer turn takes ownership.
 
+Use [`finish_turn_state`](../api/chatkit/turns.md#chatkit.turns.finish_turn_state)
+to calculate a terminal transition after reading the saved state and current
+ownership inside the store transaction. The helper leaves superseded turns
+alone and marks an accepted turn cancelled before streaming as abandoned.
+
 If a visitor submits an older form from a second tab while a newer reply is
 starting or running, the FastAPI adapter returns HTTP 409. The newer reply
 continues and the form stays pending. To implement this behavior, save the
@@ -312,11 +320,16 @@ stores with a bounded transaction size, commit the visibility change in one
 operation and reclaim inactive records separately under your retention
 policy. Test retrying a history larger than a single write batch.
 
-To support uploads, supply an
-`AttachmentMetadataStore` for records and an `AttachmentStore` for file
-operations. [Attachment setup](accept-rich-user-input.md#configure-an-upload-strategy)
+To support uploads, pass `AttachmentStores` with an `AttachmentMetadataStore`
+for records and an `AttachmentStore` for file operations.
+[Attachment setup](accept-rich-user-input.md#configure-an-upload-strategy)
 
 ### Implement the client tool lifecycle
+
+Extend `ClientToolThreadStore` from `chatkit.store` to enable browser tool
+callbacks. It requires the registration, lookup, status, and cancellation
+methods below in addition to the `ThreadStore` contract. Apps that serve text
+or structured input can use `ThreadStore` directly.
 
 Keep the browser's `ClientToolCallItem` in the transcript and the
 `ClientToolInvocation` in private storage, keyed by the same authenticated
@@ -363,7 +376,7 @@ as client input before using it in any application decision.
 ### Use the file-backed SQLite example
 
 The [SQLite example](../examples/sqlite_thread_store.py) implements
-`ThreadStore` with the client tool lifecycle. Save it with your app or import
+`ClientToolThreadStore`. Save it with your app or import
 it from this checkout.
 It scopes thread and item queries by `context.user_id`, so supply this value
 from your authenticated application session. The database survives restarts.
@@ -383,11 +396,12 @@ class RequestContext:
 store = SQLiteThreadStore[RequestContext]("chat.sqlite3")
 ```
 
-Pass `store` to your `ChatKitServer` subclass. The example uses short SQLite
-transactions and Python's synchronous `sqlite3` driver. Each operation runs
-on the calling thread, so this is a local development reference. For a busy
-async server, use an async driver or run the SQLite transactions in a worker.
-The example persists threads and items. Configure a separate attachment store
+Pass `store` to your `ChatKitServer` subclass. The example uses AnyIO,
+included in the `fastapi` extra. Each async store method runs its SQLite
+operation on a worker thread that opens and closes its own connection.
+Waiting on a database lock leaves the event loop available, and an in-flight
+database operation can finish during request cancellation. The example persists
+threads and items. Configure [attachment storage](accept-rich-user-input.md#configure-an-upload-strategy)
 if your app supports uploads.
 
 ### Keep old and new timestamps sortable
@@ -456,11 +470,10 @@ async def test_app_store(tmp_path):
     )
 ```
 
-For async adapters, supply independent store instances sharing the test database
-so the two calls can contend across connections. A synchronous driver runs
-those tasks in sequence on an event loop. To test actual write contention
-with synchronous SQLite, run each transaction on its own worker, as in the
-repository's SQLite concurrency test.
+Supply independent store instances sharing the test database so the two
+calls can contend across connections. The SQLite example runs those
+transactions in separate workers. An adapter that calls a synchronous
+driver directly on the event loop runs the calls in sequence.
 
 Customize ID generation by overriding `generate_thread_id` and `generate_item_id` if you need external or deterministic IDs. Store metadata such as a model `last_response_id` on `ThreadMetadata` to drive your inference pipeline.
 

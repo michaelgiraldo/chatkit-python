@@ -9,14 +9,19 @@ The `openai-chatkit` package on PyPI is published by the
 ## Verify and publish a release
 
 1. Review [new upstream changes](upstream-status.md#review-new-upstream-changes).
-   Set the version in `pyproject.toml`, refresh `uv.lock`, and add a matching
-   changelog section. Commit the candidate and run `make check`, `make build`,
-   and `make release-check` with Python 3.14. The release check installs the
-   committed `HEAD` in isolation and exercises the quickstart, FastAPI,
-   mocked model calls, and saved tool approvals with synthetic inputs.
-2. Merge to `main` and wait for CI to pass. Run the **Verify Turnspan release**
-   workflow once with the full commit SHA. It verifies that commit's CI result
-   and repeats the consumer check using the public GitHub source archive.
+   Set the version in `pyproject.toml`, regenerate `uv.lock`, and add a matching
+   changelog section with migration instructions. Run `make check`,
+   `make wheel-check`, and `make candidate-check` on the local changes.
+   Commit the candidate and run `make release-check`. The release check
+   installs the committed `HEAD`
+   on Python 3.14 and 3.15 in isolated environments. It exercises the
+   quickstart, FastAPI, mocked model calls, and saved tool approvals with
+   synthetic inputs.
+2. Open a pull request to `main` and wait for PR CI to pass before merging.
+   Wait for CI on the resulting commit on `main`, then run the
+   **Verify Turnspan release** workflow with that full commit SHA. It checks
+   the main-branch CI result and repeats the consumer check using the public
+   GitHub source archive.
    If the release tag already points to a different commit, bump the version
    before verifying.
 
@@ -27,16 +32,92 @@ The `openai-chatkit` package on PyPI is published by the
 3. Copy the release notes from the workflow summary. Create the GitHub release
    manually with the indicated tag and exact commit. If the tag already exists,
    verify its target. After publishing, confirm the tag resolves to the tested
-   commit and update the shared install section in the README. The docs
-   landing page renders that same section.
+   commit and open a separate PR to update the shared install section in the
+   README. Run
+   `make stable-install-check EXPECTED_SHA=COMMIT_SHA` to verify that the
+   published tag, install URL, and pinned docs all point to that commit. The
+   docs landing page renders the same section.
 
 The workflow only verifies and produces notes. The notes include the commit,
 install command, tested dependency versions, and links to docs at that commit.
 
 When changing the Agents SDK range, test the supported minimum and the newest
-supported release before publishing. CI tests the version in `uv.lock`; use
-`make sdk-check AGENTS_VERSION=VERSION` to test a different supported version.
+supported release before publishing. CI tests the versions in `uv.lock` and
+the declared SDK minimums. Use `make sdk-check AGENTS_VERSION=VERSION` to test
+a different supported version.
 The source-archive check verifies what a fresh consumer install resolves.
+
+## Turnspan 12 (`1.6.6+turnspan.12`)
+
+### Upgrading from Turnspan 11
+
+- **Attachment setup.** Replace the `attachment_store` and
+  `attachment_metadata_store` constructor keywords with
+  `attachments=AttachmentStores(files=file_store, metadata=metadata_store)`.
+  Import `AttachmentStores` from `chatkit.store`. Apps that access the old
+  server attributes should use `server.attachments.files` and
+  `server.attachments.metadata` after checking that attachments are configured,
+  or keep typed references to the stores in the app. Pass the same authenticated
+  request context to both stores. [Attachment guide](guides/accept-rich-user-input.md#enable-attachments-in-the-client)
+- **Browser tool callbacks.** Change callback-capable stores to subclass
+  `ClientToolThreadStore` from `chatkit.store` and implement
+  `register_client_tool_call`, `load_client_tool_invocation`,
+  `load_client_tool_status`, and `cancel_client_tool_call`. Keep callback claims
+  and continuation turn creation atomic in `claim_pending_item`. Run
+  `check_client_tool_store` after migrating. Text and structured input use
+  `ThreadStore` and its core store checks.
+  [Callback lifecycle](guides/respond-to-user-message.md#implement-the-client-tool-lifecycle)
+- **Typed widget actions.** `Action.create` validates outbound payloads against
+  the declared type and uses the validated values in the browser configuration.
+  Fix calls that raise Pydantic `ValidationError` and check handlers that depend
+  on the previous payload shape. The factory accepts named aliases for a single
+  string literal. [Action guide](concepts/actions.md)
+- **Custom FastAPI endpoints.** Use `ChatKitStreamingResponse.stream_events`
+  to inspect or buffer typed events if your subclass previously overrode
+  `_stream_frames`. Turnspan encodes those events as SSE. A custom response
+  factory still owns stream cleanup. For endpoints that parse a request and
+  apply their own policy, pass the resulting operation to `process_operation`.
+  [Custom request handling](guides/prepare-your-app-for-production.md#apply-app-request-policy-before-processing)
+
+The minimum Python version is 3.14. Apps can reuse their existing thread and
+attachment data and typed tool approval checkpoints. The `agents` extra
+continues to accept OpenAI Python `>=3.57.0,<4` and Agents SDK
+`>=0.26.2,<0.27`.
+
+### Runtime and examples
+
+- **Server and Agents internals.** Isolate turn outcomes, event delivery,
+  and Agents checkpoint handling. The in-memory and SQLite examples share
+  the turn state transition rule.
+- **SQLite reference store.** Run database operations in worker threads so
+  a busy SQLite connection leaves the async server available. Explicitly
+  select the transaction mode used by the example's foreign-key checks
+  and turn writes. Read each cursor and its page in one snapshot. If a
+  request is cancelled after accepting a turn and before streaming starts,
+  record that turn as abandoned. The example uses AnyIO, included in the
+  `fastapi` extra. [SQLite example](guides/respond-to-user-message.md#use-the-file-backed-sqlite-example)
+- **Stream diagnostics.** See named HTTP and browser callback tasks in
+  Python 3.14's asyncio task graphs when debugging a local stream.
+- **Model examples.** The Agents quickstart configures GPT-6.2 Sol. The model
+  picker example shows how an app can offer GPT-6.2 Sol and default to
+  GPT-6 Luna. The app sets the available models and its default.
+  [Model picker guide](guides/let-users-pick-tools-and-models.md#configure-the-model-picker-in-the-composer)
+
+### Dependencies and verification
+
+- **Dependency lock.** Update OpenAI Python to `3.66.0`, FastAPI to `0.165.2`,
+  Uvicorn to `0.56.0`, HTTPX2 and HTTPCore2 to `2.18.1`, cryptography to
+  `51.0.1`, idna to `3.21`, OpenTelemetry API to `1.46.1`, and Zensical to
+  `0.1.5`.
+- **CI and releases.** Update the `setup-uv` action to `10.4.2`. Run the
+  minimum SDK checks and verify fresh release installs on Python 3.14 and 3.15.
+  The manual free-threaded Python 3.14 workflow checks the full suite with
+  the GIL disabled.
+- **Local verification.** Build and test a wheel from the working tree with
+  `make candidate-check`. Run a signed app smoke test using SQLite and
+  exercise the model-backed quickstart with mocked provider traffic.
+  `make wheel-check` also works in a fresh checkout and checks the installed
+  package's types. [Candidate install guide](guides/pin-the-fork.md)
 
 ## Turnspan 11 (`1.6.6+turnspan.11`)
 
@@ -44,7 +125,7 @@ The source-archive check verifies what a fresh consumer install resolves.
   authenticated request context before deleting its contents or metadata.
   If your app uses custom attachment stores, scope metadata lookup and deletion
   to that context.
-  [Attachment access control](guides/accept-rich-user-input.md#enforce-attachment-access-control) ·
+  [Attachment access control](https://github.com/michaelgiraldo/chatkit-python/blob/fe0844381e373a10f39bc781c2d6b663ae5531f6/docs/guides/accept-rich-user-input.md#enforce-attachment-access-control) ·
   [ChatKit 1.6.6](https://github.com/openai/chatkit-python/releases/tag/v1.6.6)
 - **Agents SDK.** The `agents` extra requires `openai-agents>=0.26.2,<0.27`.
   Refresh your app's lockfile to pick up the per-call approval decision fix.

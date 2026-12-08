@@ -9,9 +9,9 @@ Coming from OpenAI's repository? Install `openai-chatkit` from this fork
 and import its modules through `chatkit`. Turnspan requires Python 3.14 or
 newer. Application responders implement `respond(self, turn: Turn)`.
 The Agents SDK and FastAPI adapters are optional extras.
-Use a fresh thread store for your first setup. The
-[server guide](https://michaelgiraldo.github.io/chatkit-python/guides/respond-to-user-message/)
-shows how to wire the responder and storage.
+Use a fresh thread store for your first setup. Follow the server guide that
+matches the code you install. For a stable release, use the source docs linked
+in [Install Turnspan in an app](#install-turnspan-in-an-app).
 
 ## Try the demo
 
@@ -39,7 +39,7 @@ python -m pip install 'openai-chatkit[agents,fastapi] @ https://github.com/micha
 
 Omit `[agents,fastapi]` for the core server alone. Add `templates` to the
 extras if your app loads `.widget` files. See the
-[docs at the release commit](https://github.com/michaelgiraldo/chatkit-python/tree/fe0844381e373a10f39bc781c2d6b663ae5531f6/docs)
+[source docs at the release commit](https://github.com/michaelgiraldo/chatkit-python/tree/fe0844381e373a10f39bc781c2d6b663ae5531f6/docs)
 for the matching Python and storage contracts.
 
 **Upgrading from Turnspan 10?** Apps using the `agents` extra should refresh
@@ -65,10 +65,13 @@ python -m pip install '.[agents,fastapi]'
 
 ## Documentation
 
-Use the [rendered documentation from main](https://michaelgiraldo.github.io/chatkit-python/)
-for guides and the [generated API reference](https://michaelgiraldo.github.io/chatkit-python/api/chatkit/).
+The [rendered guides](https://michaelgiraldo.github.io/chatkit-python/) and
+[API reference](https://michaelgiraldo.github.io/chatkit-python/api/chatkit/)
+follow `main` and may describe unreleased changes.
 Use the [release notes](https://github.com/michaelgiraldo/chatkit-python/releases)
 and their pinned source links for version-specific instructions.
+For app changes in Turnspan 12, see
+[upgrading from Turnspan 11](docs/release.md#upgrading-from-turnspan-11).
 
 ## Develop Turnspan
 
@@ -88,10 +91,21 @@ To test OpenAI Python 3.57.0 without changing the lockfile, run
 Agents SDK, or supply both versions to try a pair. An omitted SDK uses its
 locked version. The command reports the installed versions and runs the full
 test suite in an isolated environment with synthetic provider traffic.
+Run `make sdk-min-check` to test the versions at the lower bounds in
+`pyproject.toml`.
 
 When changing modules, imports, or optional dependencies, run `make wheel-check`.
 It builds a fresh package and checks the installed core, FastAPI, Agents, and
 template imports in isolated environments. CI runs the same command.
+Run `make candidate-check` to build a wheel from the working tree and exercise
+it on Python 3.14 and 3.15. The smoke tests use synthetic provider traffic and
+include a signed app request backed by SQLite. See the
+[local candidate guide](docs/guides/pin-the-fork.md) to test your own app.
+
+To check the locked dependencies and test suite with the GIL disabled, run the
+[Free-threaded Python canary](.github/workflows/free-threaded.yml) in Actions
+with `run_canary` enabled. It uses CPython 3.14t and checks whether dependencies
+enable the GIL during imports or tests.
 
 Run `make serve-docs` to preview the Zensical site and `make docs-check` to
 build it into `site/`. Zensical generates the API reference from `chatkit/`.
@@ -99,12 +113,22 @@ Add new public modules to the API navigation in [zensical.toml](zensical.toml).
 
 ### Where to start a fix
 
+When a stream stalls in a local reproduction, use Python 3.14's
+`python -m asyncio ps PID` to list the server process's tasks and
+`python -m asyncio pstree PID` to inspect their await chains. Look for
+`chatkit-http-send` when inspecting SSE writes, `chatkit-http-disconnect`
+for the disconnect listener, and `chatkit-agent-event` and
+`chatkit-context-event` for the two event sources.
+[Python's asyncio introspection guide](https://docs.python.org/3.14/library/asyncio-tools.html)
+
 | Symptom | Code to read first | Regression to run |
 | --- | --- | --- |
 | A reply is doubled or missing after a disconnect | [Partial-item assembly](chatkit/_pending_items.py) builds the text. [Server cancellation](chatkit/server.py) decides what to save. | [Partial replies](tests/test_stream_lifecycle.py) and [disconnect, reload, and next turn](tests/test_http_disconnect.py) |
 | A private item appears in chat or a thread reopens with missing messages | [Browser output](chatkit/_browser_output.py) checks visibility. [Request handling](chatkit/server.py) reads the first page and handles continuation requests. | [Browser history requests](tests/test_fastapi.py), especially `test_browser_reopens_thread_and_continues_from_first_page_cursor` |
 | A provider citation, image preview, or reply ID is wrong | [Agent output conversion](chatkit/_agent_output.py) turns provider events into ChatKit items. | [Output conversion](tests/test_agent_output.py) and [both SDK model paths](tests/test_openai_sdk_stream.py) |
 | A custom store skips or repeats items across pages | [ThreadStore](chatkit/store.py) defines cursor behavior. [Store checks](chatkit/store_checks.py) exercise the app’s implementation. | [Store regressions](tests/test_store.py), especially `test_core_store_check_detects_repeated_visible_page` |
+| A turn finishes with the wrong state or releases an event too early | [Turn execution](chatkit/_turn_execution.py) records the outcome. [Event delivery](chatkit/_turn_events.py) applies the persistence and visibility rules. | [Turn outcomes](tests/test_turns.py) and [reviewed delivery](tests/test_reviewed_delivery.py) |
+| An approval fails after restoring its saved state | [Agents checkpoints](chatkit/_agent_checkpoints.py) encode and restore SDK state. | [Approval pause and resume](tests/test_agent_approvals.py) |
 
 ## License
 This project is licensed under the [Apache License 2.0](LICENSE).

@@ -68,15 +68,15 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      - name: Check consumer install and build release notes
+      - name: Verify consumer installs and build release notes
         env:
           RELEASE_SHA: ${{ steps.ci.outputs.sha }}
           CI_URL: ${{ steps.ci.outputs.ci_url }}
         run: |
           notes="$RUNNER_TEMP/turnspan-release-notes.md"
-          uv run --no-project --python 3.14 python scripts/check-release.py \
+          uv --no-config run --no-project --isolated --python 3.14 python scripts/check-release.py \
             --sha "$RELEASE_SHA" --github-archive --ci-url "$CI_URL" > "$notes"
           {
             printf '## Release notes\n\n%s\n' '````markdown'

@@ -20,8 +20,12 @@ When the layout and bindings look correct, click **Export** to download the gene
 Add the `templates` extra to your Turnspan installation to render exported
 `.widget` files. Load the file with `WidgetTemplate.from_file` and pass your
 runtime data to `.build()`.
-Relative paths resolve from the working directory. Use an explicit path based
-on `__file__` for templates stored beside your Python module.
+
+Export your own template from ChatKit Studio before running this example. The
+code expects `widgets/channel_message.widget` beside the Python module and
+template fields named `user_name` and `message`. Adjust the path and field
+names to match your export. Relative paths without `__file__` resolve from
+the working directory.
 
 ```python
 from pathlib import Path
@@ -34,7 +38,6 @@ message_template = WidgetTemplate.from_file(
 
 
 def build_message_widget(user_name: str, message: str):
-    # Replace this helper with whatever your integration uses to build widgets.
     return message_template.build({
         "user_name": user_name,
         "message": message,
