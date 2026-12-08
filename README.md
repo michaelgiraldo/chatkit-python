@@ -88,10 +88,16 @@ To test OpenAI Python 3.57.0 without changing the lockfile, run
 Agents SDK, or supply both versions to try a pair. An omitted SDK uses its
 locked version. The command reports the installed versions and runs the full
 test suite in an isolated environment with synthetic provider traffic.
+Run `make sdk-min-check` to test the versions at the lower bounds in
+`pyproject.toml`.
 
 When changing modules, imports, or optional dependencies, run `make wheel-check`.
 It builds a fresh package and checks the installed core, FastAPI, Agents, and
 template imports in isolated environments. CI runs the same command.
+Run `make candidate-check` to build a wheel from the working tree and exercise
+it on Python 3.14 and 3.15. The smoke tests use synthetic provider traffic and
+include a signed app request backed by SQLite. See the
+[local candidate guide](docs/guides/pin-the-fork.md) to test your own app.
 
 Run `make serve-docs` to preview the Zensical site and `make docs-check` to
 build it into `site/`. Zensical generates the API reference from `chatkit/`.
@@ -105,6 +111,8 @@ Add new public modules to the API navigation in [zensical.toml](zensical.toml).
 | A private item appears in chat or a thread reopens with missing messages | [Browser output](chatkit/_browser_output.py) checks visibility. [Request handling](chatkit/server.py) reads the first page and handles continuation requests. | [Browser history requests](tests/test_fastapi.py), especially `test_browser_reopens_thread_and_continues_from_first_page_cursor` |
 | A provider citation, image preview, or reply ID is wrong | [Agent output conversion](chatkit/_agent_output.py) turns provider events into ChatKit items. | [Output conversion](tests/test_agent_output.py) and [both SDK model paths](tests/test_openai_sdk_stream.py) |
 | A custom store skips or repeats items across pages | [ThreadStore](chatkit/store.py) defines cursor behavior. [Store checks](chatkit/store_checks.py) exercise the app’s implementation. | [Store regressions](tests/test_store.py), especially `test_core_store_check_detects_repeated_visible_page` |
+| A turn finishes with the wrong state or releases an event too early | [Turn execution](chatkit/_turn_execution.py) records the outcome. [Event delivery](chatkit/_turn_events.py) applies the persistence and visibility rules. | [Turn outcomes](tests/test_turns.py) and [reviewed delivery](tests/test_reviewed_delivery.py) |
+| An approval fails after restoring its saved state | [Agents checkpoints](chatkit/_agent_checkpoints.py) encode and restore SDK state. | [Approval pause and resume](tests/test_agent_approvals.py) |
 
 ## License
 This project is licensed under the [Apache License 2.0](LICENSE).

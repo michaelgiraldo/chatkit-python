@@ -10,10 +10,12 @@ The `openai-chatkit` package on PyPI is published by the
 
 1. Review [new upstream changes](upstream-status.md#review-new-upstream-changes).
    Set the version in `pyproject.toml`, refresh `uv.lock`, and add a matching
-   changelog section. Commit the candidate and run `make check`, `make build`,
-   and `make release-check` with Python 3.14. The release check installs the
-   committed `HEAD` in isolation and exercises the quickstart, FastAPI,
-   mocked model calls, and saved tool approvals with synthetic inputs.
+   changelog section. Run `make check` and `make candidate-check` on the local
+   changes. Commit the candidate and run `make release-check`. The release
+   check installs the committed `HEAD`
+   on Python 3.14 and 3.15 in isolated environments. It exercises the
+   quickstart, FastAPI, mocked model calls, and saved tool approvals with
+   synthetic inputs.
 2. Merge to `main` and wait for CI to pass. Run the **Verify Turnspan release**
    workflow once with the full commit SHA. It verifies that commit's CI result
    and repeats the consumer check using the public GitHub source archive.
@@ -27,15 +29,18 @@ The `openai-chatkit` package on PyPI is published by the
 3. Copy the release notes from the workflow summary. Create the GitHub release
    manually with the indicated tag and exact commit. If the tag already exists,
    verify its target. After publishing, confirm the tag resolves to the tested
-   commit and update the shared install section in the README. The docs
-   landing page renders that same section.
+   commit and update the shared install section in the README. Run
+   `make stable-install-check EXPECTED_SHA=COMMIT_SHA` to verify that the
+   published tag, install URL, and pinned docs all point to that commit. The
+   docs landing page renders the same section.
 
 The workflow only verifies and produces notes. The notes include the commit,
 install command, tested dependency versions, and links to docs at that commit.
 
 When changing the Agents SDK range, test the supported minimum and the newest
-supported release before publishing. CI tests the version in `uv.lock`; use
-`make sdk-check AGENTS_VERSION=VERSION` to test a different supported version.
+supported release before publishing. CI tests the versions in `uv.lock` and
+the declared SDK minimums. Use `make sdk-check AGENTS_VERSION=VERSION` to test
+a different supported version.
 The source-archive check verifies what a fresh consumer install resolves.
 
 ## Unreleased
@@ -54,7 +59,11 @@ The source-archive check verifies what a fresh consumer install resolves.
   Uvicorn to `0.56.0`, HTTPX2 and HTTPCore2 to `2.18.1`, cryptography to
   `51.0.1`, idna to `3.21`, OpenTelemetry API to `1.46.1`, and Zensical to
   `0.1.5`.
-- **CI and releases.** Update the `setup-uv` action to `10.4.2`.
+- **CI and releases.** Update the `setup-uv` action to `10.4.2`. Run the
+  minimum SDK checks and verify fresh release installs on Python 3.14 and 3.15.
+- **Local verification.** Build and test a wheel from the working tree with
+  `make candidate-check`. Run a signed app smoke test using SQLite and
+  exercise the model-backed quickstart with mocked provider traffic.
 - **Server and Agents internals.** Isolate turn outcomes, event delivery,
   and Agents checkpoint handling. The in-memory and SQLite examples share
   the turn state transition rule.
@@ -63,6 +72,10 @@ The source-archive check verifies what a fresh consumer install resolves.
   `_stream_frames`, move that event handling to
   `ChatKitStreamingResponse.stream_events` and yield typed events. Turnspan
   encodes them as SSE. [Custom request handling](guides/prepare-your-app-for-production.md#apply-app-request-policy-before-processing)
+- **Model examples.** The Agents quickstart configures GPT-6.2 Sol. The model
+  picker example shows how an app can offer GPT-6.2 Sol and default to
+  GPT-6 Luna, the lower-priced option. The app sets the available models and
+  its default. [Model picker guide](guides/let-users-pick-tools-and-models.md#configure-the-model-picker-in-the-composer)
 
 ## Turnspan 11 (`1.6.6+turnspan.11`)
 

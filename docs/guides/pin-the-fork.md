@@ -33,6 +33,27 @@ The lockfile records the archive URL and its SHA-256 hash. Commit both
 `pyproject.toml` and `uv.lock` in the app repository. Use `uv sync --locked` in
 your build so it installs the reviewed dependency graph.
 
+## Try a local Turnspan candidate
+
+Run this in your app directory. It installs the app's locked dependencies
+into a temporary environment and replaces only Turnspan with a local checkout.
+
+```sh
+turnspan_checkout=/absolute/path/to/turnspan
+candidate_env="$(mktemp -d)/venv"
+UV_PROJECT_ENVIRONMENT="$candidate_env" uv sync --locked
+uv pip install --python "$candidate_env/bin/python" --no-deps --reinstall --editable "$turnspan_checkout"
+uv pip check --python "$candidate_env/bin/python"
+"$candidate_env/bin/python" -c 'import chatkit; print(chatkit.__file__)'
+"$candidate_env/bin/python" -m pytest
+```
+
+Confirm the printed path points to your Turnspan checkout. Use the same
+interpreter for your app's checks to keep the candidate override in use.
+This checks the candidate against your existing dependency graph. Before
+adopting a released build, update its source pin and verify the regenerated
+lockfile with a fresh install.
+
 ## Verify the installed build
 
 Replace `COMMIT_SHA` with the same SHA and run this from the app directory with

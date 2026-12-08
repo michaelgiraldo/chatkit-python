@@ -1,5 +1,14 @@
 # Turnspan upstream status
 
+## December 7, 2026 follow-up
+
+Upstream `main` still points to `abcac0a`, the ChatKit `v1.6.6` commit
+included in Turnspan 11. We adapted the upstream model example to use GPT-6.2
+Sol in the quickstart and the model picker. The picker example configures
+GPT-6 Luna as the app's default.
+[ChatKit 1.6.6](https://github.com/openai/chatkit-python/releases/tag/v1.6.6) ·
+[Upstream PR #142](https://github.com/openai/chatkit-python/pull/142)
+
 ## December 1, 2026 follow-up
 
 The November 19 review used upstream commit `dacc133` and covered the open

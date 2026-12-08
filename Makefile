@@ -1,4 +1,4 @@
-.PHONY: sync install format format-check lint pyright test sdk-check build wheel-check demo docs-check serve-docs check release-check
+.PHONY: sync install format format-check lint pyright test sdk-check sdk-min-check build wheel-check demo docs-check serve-docs check candidate-check release-check stable-install-check
 
 # Pass the version explicitly because uv --no-config skips .python-version.
 TURNSPAN_PYTHON ?= $(shell cat .python-version)
@@ -31,7 +31,10 @@ test:
 	$(UV_RUN) pytest $(TESTS)
 
 sdk-check:
-	$(UV) run --no-project python scripts/check-sdk.py "$$OPENAI_VERSION" "$$AGENTS_VERSION"
+	$(UV) run --no-project --isolated python scripts/check-sdk.py "$$OPENAI_VERSION" "$$AGENTS_VERSION"
+
+sdk-min-check:
+	$(UV) run $(UV_LOCK_ARGS) --isolated --only-dev python scripts/check-sdk.py --minimum
 
 build:
 	$(UV) build --default-index https://pypi.org/simple
@@ -50,5 +53,11 @@ serve-docs:
 
 check: format-check lint pyright test docs-check
 
+candidate-check:
+	$(UV) run --no-project --isolated python scripts/check-release.py --working-tree
+
 release-check:
-	$(UV) run --no-project python scripts/check-release.py --sha "$(shell git rev-parse HEAD)"
+	$(UV) run --no-project --isolated python scripts/check-release.py --sha "$(shell git rev-parse HEAD)"
+
+stable-install-check:
+	$(UV) run --no-project --isolated python scripts/check-release.py --stable-install --expected-sha "$$EXPECTED_SHA"

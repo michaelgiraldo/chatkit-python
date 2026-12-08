@@ -43,6 +43,9 @@ jobs:
       - name: Test
         run: make test
 
+      - name: Test minimum SDK versions
+        run: make sdk-min-check
+
       - name: Build docs
         run: make docs-check
 
@@ -72,6 +75,9 @@ jobs:
 
       - name: Test
         run: make test TURNSPAN_PYTHON=3.15
+
+      - name: Test minimum SDK versions
+        run: make sdk-min-check TURNSPAN_PYTHON=3.15
 
   deploy-docs:
     name: Deploy docs

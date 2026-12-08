@@ -57,8 +57,46 @@ def prepare_environment(openai: str, agents: str) -> None:
     os.execvp("uv", command)
 
 
+def declared_minimums() -> tuple[str, str]:
+    from packaging.requirements import Requirement
+    from packaging.version import Version
+
+    with Path("pyproject.toml").open("rb") as manifest:
+        agents_extra = tomllib.load(manifest)["project"]["optional-dependencies"][
+            "agents"
+        ]
+    requirements = [Requirement(dependency) for dependency in agents_extra]
+    minimums: list[str] = []
+    for name in ("openai", "openai-agents"):
+        candidates = [
+            requirement.specifier
+            for requirement in requirements
+            if requirement.name == name
+            and (requirement.marker is None or requirement.marker.evaluate())
+        ]
+        if len(candidates) != 1:
+            sys.exit(f"Expected one applicable {name} requirement in the agents extra.")
+        specifier = candidates[0]
+        minimum = max(
+            (
+                Version(bound.version)
+                for bound in specifier
+                if bound.operator in {">=", "==", "~="} and "*" not in bound.version
+            ),
+            default=None,
+        )
+        if minimum is None or minimum not in specifier:
+            sys.exit(
+                f"Declare a supported inclusive minimum for {name} in the agents extra."
+            )
+        minimums.append(str(minimum))
+    return minimums[0], minimums[1]
+
+
 if __name__ == "__main__":
     match sys.argv[1:]:
+        case ["--minimum"]:
+            prepare_environment(*declared_minimums())
         case ["--run-tests", openai, agents]:
             run_tests(openai, agents)
         case [openai, agents]:
