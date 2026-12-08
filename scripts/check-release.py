@@ -22,6 +22,8 @@ INSTALLED_APP_SMOKE = Path("docs/examples/installed_app_smoke.py")
 SMOKE_TESTS = (
     "tests/test_quickstart.py",
     "tests/test_fastapi.py",
+    "tests/test_attachment_capabilities.py",
+    "tests/test_server_media.py",
     "tests/test_openai_sdk_stream.py",
     "tests/test_agent_approvals.py",
 )
@@ -391,7 +393,8 @@ python -m pip install 'openai-chatkit[agents,fastapi] @ {public_archive}'
 - {verification}
 - Locked versions in the SDK repository were OpenAI Python `{locked["openai"]}` and Agents SDK `{locked["openai-agents"]}`.
 
-Each isolated source install exercised the quickstart, FastAPI, mocked model HTTP, and saved tool approvals.
+Each isolated source install exercised the quickstart, FastAPI, attachment capabilities,
+mocked model HTTP, and saved tool approvals.
 
 {consumer_versions}
 """

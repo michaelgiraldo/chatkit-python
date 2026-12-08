@@ -20,6 +20,7 @@ The `openai-chatkit` package on PyPI is published by the
    quickstart, FastAPI, mocked model calls, and saved tool approvals.
    The loopback Uvicorn smoke test also covers partial replies, follow-up
    turns, and completion and cancellation for streaming widget actions.
+   The installed-package tests also exercise two-phase attachment support.
 2. Open a pull request to `main` and wait for PR CI to pass before merging.
    Wait for CI on the resulting commit on `main`, then run the
    **Verify Turnspan release** workflow with that full commit SHA. It checks
@@ -51,19 +52,26 @@ the declared SDK minimums. Use `make sdk-check AGENTS_VERSION=VERSION` to test
 a different supported version.
 The source-archive check verifies what a fresh consumer install resolves.
 
-## Unreleased
+## Turnspan 13 (`1.6.6+turnspan.13`)
 
-- **Breaking attachment access.** Configure the server with
-  `attachments=AttachmentStores(files=..., metadata=...)`. Keep references to
-  the adapters in the app if an endpoint or responder needs them. Turnspan
-  now keeps the bundle internal to the server.
+### Upgrading from Turnspan 12
+
+- **Breaking attachment access.** Replace reads of `server.attachments` with
+  references to the file and metadata adapters held by your app. Pass them
+  into the server with `attachments=AttachmentStores(files=..., metadata=...)`.
   [Attachment setup](guides/accept-rich-user-input.md#configure-an-upload-strategy)
+- **Breaking two-phase upload capability.** Have file adapters that support
+  `attachments.create` subclass `TwoPhaseAttachmentStore` and implement
+  `create_attachment`. Direct upload adapters use `AttachmentStore`. A
+  two-phase request sent to a direct-only adapter returns HTTP 422.
+  [Attachment guide](guides/accept-rich-user-input.md#two-phase-upload)
 - **Breaking streaming widget actions.** Move `action()` handling into
-  `respond(turn)`, set `supports_streaming_actions = True` on the server
-  subclass, and dispatch on `WidgetActionTurn` in `turn.input`. Started
-  widget turns now call `on_turn_finished` after persistence or cleanup.
-  Review finish hooks that branch on the input type. Keep immediate actions
-  in `sync_action`. [Widget actions](concepts/actions.md)
+  `respond(turn)` and set `supports_streaming_actions = True` on the server
+  subclass. For a `WidgetActionTurn`, read the action and optional widget
+  from `turn.input.action` and `turn.input.sender`. Started widget turns call
+  `on_turn_finished` after persistence or cleanup. Review finish hooks that
+  branch on the input type and keep immediate actions in `sync_action`.
+  [Widget actions](concepts/actions.md#server-handled-actions)
 - **Breaking FastAPI response customization.** Remove `streaming_response=`
   from calls to `process_request` and `process_operation`. Both helpers own
   SSE delivery and disconnect cleanup. Custom routes can call
@@ -74,24 +82,26 @@ The source-archive check verifies what a fresh consumer install resolves.
   custom transport. Read `result.final_state` after the iterator ends or
   closes. Cancel and await an active read before closing from another task.
   [Closing a stream](concepts/thread-stream-events.md#closing-a-stream)
-- **Breaking two-phase upload capability.** Have file adapters that support
-  `attachments.create` subclass `TwoPhaseAttachmentStore`. Direct upload
-  adapters use `AttachmentStore`. A two-phase request sent to a direct-only
-  adapter returns HTTP 422.
-  [Attachment guide](guides/accept-rich-user-input.md#configure-an-upload-strategy)
 - **Optional thread store operations.** Stores can use the default unsupported
   handlers when structured input, retry, or thread deletion is unavailable.
-  Run conformance checks for the supported operations against a disposable
-  database. [Thread store guide](guides/respond-to-user-message.md#check-your-apps-store)
+  Use the corresponding flags on `check_thread_store` to run conformance
+  checks for the supported operations against a disposable database.
+  [Thread store guide](guides/respond-to-user-message.md#check-your-apps-store)
 - **Typed widget action serialization.** `Action.create` stores the serialized
   JSON value in `ActionConfig.payload` using the declared action schema and
   serializers. Keep the typed model separately if your app needs to use it
   in Python. Check action handlers that depend on fields outside the declared
   payload type.
   [Widget actions](concepts/actions.md)
-- **Release checks.** Exercise real HTTP disconnects on Python 3.14 and 3.15
-  for both user messages and streaming widget actions. Verify SQLite
-  persistence and follow-up turns through the signed FastAPI route.
+
+### Release checks
+
+- Exercise real HTTP disconnects on Python 3.14 and 3.15 for user messages
+  and streaming widget actions. Verify SQLite persistence and follow-up turns
+  through the signed FastAPI route.
+- Test attachments against the installed package on both Python versions.
+  Verify that a two-phase create stores metadata in the configured metadata
+  adapter and that a direct-only adapter returns HTTP 422 for that request.
 
 ## Turnspan 12 (`1.6.6+turnspan.12`)
 
