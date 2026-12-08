@@ -57,8 +57,10 @@ The `openai-chatkit` package on PyPI is published by the
    make stable-install-check EXPECTED_SHA=COMMIT_SHA
    ```
 
-   Both commands confirm the public tag and wheel digest. The existing stable
-   pin uses its verified source archive until a wheel release is published.
+   Both commands confirm the public tag and wheel digest. In the same PR,
+   update the stable upgrade links in the README and docs landing page, and
+   the migration instructions in the pinning guide. Keep release-specific
+   guides linked to the published commit.
 
 The manifest ties the source commit and wheel digest to the passing CI run
 and records the resolved SDK versions for each Python consumer. The notes
@@ -70,121 +72,112 @@ the declared SDK minimums. Use `make sdk-check AGENTS_VERSION=VERSION` for
 focused adapter feedback, or add `FULL=1` to run the entire suite for that
 SDK version pair.
 
-## Unreleased
-
-### Dependencies
-
-- Refresh the documentation build to Zensical `0.1.6` and Zensical UI
-  `0.0.45`.
-- Pin the CI and release verifier to uv `0.13.13` and verify the download
-  checksum. Allow local checks to select an installed Python through uv's
-  interpreter preference.
-- Use GitHub REST API version `2026-03-10` for release ancestry and CI
-  verification.
-
-### Upgrading from Turnspan 13
-
-- **Server setup and calls.** Register named widget handlers with
-  `stream_actions` or `sync_actions`. Replace the previous action switch in
-  `respond` and the `sync_action` override. Pass callables with `feedback=`
-  and `transcriber=` for those optional features. Use `TextReply`,
-  `ShowWidget`, and `ReplaceWidget` to let the runtime generate item IDs,
-  manage partial replies, and save the final result.
-- **Storage.** Install the `sqlite` extra and import `SQLiteThreadStore` from
-  `chatkit.sqlite`. It migrates databases created by the previous reference
-  implementation at startup. Both quickstarts use this packaged store.
-  Custom stores use `claim_client_tool` for one scoped transaction.
-  The store determines whether a completed turn stays waiting from durable
-  pending input.
-- **Browser boundary.** The ChatKit browser uses the same JSON requests,
-  replies, and SSE events. Python callers can execute typed commands with
-  `server.execute(operation, context)`. HTTP integrations can keep passing
-  browser requests to `process_request` or `process_operation`. The wire
-  encoder accepts public reply and event models.
-- **Approvals.** `approve` records decisions and an executable successor
-  together. An identical resubmission returns the original successor ID and
-  its current state. Call `continue_approval` while it is accepted. Starting
-  it consumes the private continuation once. `resume_approval` combines
-  acceptance and opening the stream. An unopened stream can be reopened
-  after restart.
-- **Supersession.** The server interrupts a local responder when a committed
-  successor takes ownership. Stores still fence writes from other workers.
-- **Attachments.** Configure `AttachmentService` and implement
-  `AttachmentRecordStore` in the conversation store. Prepare a
-  `PreparedUpload` with an explicit target for browser uploads, or call
-  `register_uploaded_attachment` after a direct upload. Verify bytes before
-  message admission, then write the message and attachment bindings together.
-  Plan a data migration for records held in a separate metadata store.
-- **OpenAI integration.** Install the `agents` extra for
-  `AgentResponder(agent).bind(store)`. It loads scoped history and handles
-  ordinary turns, browser callbacks, and saved approvals. Use the `openai`
-  extra for the standalone OpenAI input converter. Resolve or expire
-  pending callbacks in the older continuation format before upgrading.
-- **Widgets.** Pass typed components to the widget builders. Use the
-  canonical widget models for JSON trees containing extension fields. The
-  exported `.widget` template format stays supported.
-
-### Verification and releases
-
-- The demo, model quickstart, and installed-wheel smoke app use the same
-  example HTTP wiring. `make browser-check` exercises the official ChatKit
-  browser against the installed wheel on Python 3.14 and 3.15. It covers a
-  reply, widget action, stop, and history reload.
-- Install Uvicorn in the host app when it serves HTTP. Turnspan's `fastapi`
-  extra provides the transport adapter and its dependencies.
-- Verify, publish, and pin the same wheel using the release bundle and its
-  manifest.
-
 ## Turnspan 13 (`1.6.6+turnspan.13`)
+
+Turnspan 13 packages a SQLite conversation store and an Agents SDK responder.
+It makes upload admission, browser-tool callbacks, and reviewed approval
+continuations durable. Existing ChatKit browser apps use the same JSON
+requests, replies, and SSE events.
 
 ### Upgrading from Turnspan 12
 
-- **Breaking attachment access.** Replace reads of `server.attachments` with
-  references to the file and metadata adapters held by your app. Pass them
-  into the server with `attachments=AttachmentStores(files=..., metadata=...)`.
-  [Attachment setup](guides/accept-rich-user-input.md#configure-an-upload-strategy)
-- **Breaking two-phase upload capability.** Have file adapters that support
-  `attachments.create` subclass `TwoPhaseAttachmentStore` and implement
-  `create_attachment`. Direct upload adapters use `AttachmentStore`. A
-  two-phase request sent to a direct-only adapter returns HTTP 422.
-  [Attachment guide](guides/accept-rich-user-input.md#two-phase-upload)
-- **Breaking streaming widget actions.** Move `action()` handling into
-  `respond(turn)` and set `supports_streaming_actions = True` on the server
-  subclass. For a `WidgetActionTurn`, read the action and optional widget
-  from `turn.input.action` and `turn.input.sender`. Started widget turns call
-  `on_turn_finished` after persistence or cleanup. Review finish hooks that
-  branch on the input type and keep immediate actions in `sync_action`.
-  [Widget actions](concepts/actions.md#server-handled-actions)
-- **Breaking FastAPI response customization.** Remove `streaming_response=`
-  from calls to `process_request` and `process_operation`. Both helpers own
-  SSE delivery and disconnect cleanup. Custom routes can call
-  `server.process` and return a `ChatKitStreamingResponse` subclass. Move
-  overrides of `_stream_frames` to `stream_events` and yield typed events.
-  [Custom HTTP delivery](guides/prepare-your-app-for-production.md#own-custom-http-delivery)
-- **Stream ownership and persisted state.** Use `async with result` in a
-  custom transport. Read `result.final_state` after the iterator ends or
-  closes. Cancel and await an active read before closing from another task.
-  [Closing a stream](concepts/thread-stream-events.md#closing-a-stream)
-- **Optional thread store operations.** Stores can use the default unsupported
-  handlers when structured input, retry, or thread deletion is unavailable.
-  Use the corresponding flags on `check_thread_store` to run conformance
-  checks for the supported operations against a disposable database.
-  [Thread store guide](guides/respond-to-user-message.md#check-your-apps-store)
-- **Typed widget action serialization.** `Action.create` stores the serialized
-  JSON value in `ActionConfig.payload` using the declared action schema and
-  serializers. Keep the typed model separately if your app needs to use it
-  in Python. Check action handlers that depend on fields outside the declared
-  payload type.
-  [Widget actions](concepts/actions.md)
+1. **Set up the server and actions.** Pass `responder=` to `ChatKitServer`
+   or keep a subclass that overrides `respond`. If your app uses the Agents
+   SDK, install the `agents` extra and pass `AgentResponder(agent).bind(store)`
+   as the responder. Register widget actions by name in `stream_actions`
+   or `sync_actions` in place of the `action()` and `sync_action()` overrides.
+   A streaming handler receives a `Turn` whose input is a `WidgetActionTurn`.
+   Review `on_turn_finished` hooks for widget turns. Register callbacks with
+   `feedback=` and `transcriber=` for those optional features. Pass the
+   active `Turn` directly to `server.update_thread(turn, patch)`.
+   [Server setup](guides/respond-to-user-message.md#build-and-run-your-chatkit-server) ·
+   [Widget actions](concepts/actions.md#server-handled-actions)
+2. **Upgrade conversation storage.** Install the `sqlite` extra to use
+   `SQLiteThreadStore` from `chatkit.sqlite`. For an existing database, back it
+   up and check the migration against a copy. Initialization upgrades the
+   earlier Turnspan SQLite reference schema. For custom stores, update
+   `ThreadStore` and run `check_thread_store` against a disposable database.
+   Opt into the checks for optional forms, retries, or thread deletion if
+   your app supports them. Accept the `verified_attachments=()` keyword in
+   `begin_turn`, including for a text-only store. New threads enter through
+   `begin_turn(..., create_thread=...)`. Remove the `save_thread` store hook.
+   Replace browser-tool completion through
+   `claim_pending_item` with `claim_client_tool`. Resolve or expire pending
+   callbacks in the older continuation format before upgrading. The store
+   uses saved pending input to decide whether a finishing turn stays waiting
+   and must reject writes from a turn that has lost ownership.
+   [Packaged SQLite](guides/respond-to-user-message.md#use-the-packaged-sqlite-store) ·
+   [Store checks](guides/respond-to-user-message.md#check-your-apps-store) ·
+   [Browser-tool storage](guides/respond-to-user-message.md#implement-the-client-tool-lifecycle)
+3. **Migrate attachments if enabled.** Replace `AttachmentStores` and its
+   separate metadata adapter with `AttachmentService(files=...)` and
+   `AttachmentRecordStore` on the conversation store. Keep the app's own
+   reference to the file adapter for upload and preview routes. Implement
+   `AttachmentFileStore` and migrate any records kept in a separate metadata
+   store into owner-scoped conversation records. For direct uploads, call
+   `register_uploaded_attachment` after writing the bytes. For two-phase
+   uploads, supply a `prepare_upload` callback returning a `PreparedUpload`
+   with the upload target. The FastAPI adapter returns HTTP 422 if a direct
+   configuration receives a two-phase create request. The runtime verifies
+   uploaded bytes and admits the message and its attachment bindings in one
+   store transaction.
+   [Attachment setup](guides/accept-rich-user-input.md#configure-an-upload-strategy)
+4. **Update continuations and outputs.** For reviewed approvals, call
+   `approve` to save the decisions and create a successor. Repeated identical
+   reviews return the same successor ID and its current state. Open the
+   stream with `continue_approval` while the successor is accepted. An
+   accepted successor whose stream has never started can be reopened after
+   restart. The default `AgentResponder` handles model continuation for saved
+   approvals and browser callbacks. `resume_approval` saves a review and opens
+   its stream in one call. Resolve or expire legacy `save_approval_checkpoint`
+   records before switching to `ApprovalThreadStore`. In a custom Agents
+   responder, pass `**prepare_client_tool_run(turn.input)` to the SDK runner in
+   place of `client_tool_continuation_input`. Use the `openai` extra for the
+   standalone OpenAI input converter. Apps can yield `TextReply`, `ShowWidget`,
+   and `ReplaceWidget` to let the server manage item IDs and persistence.
+   Pass typed components to widget builders and use the canonical widget
+   models for JSON trees with extension fields. Exported `.widget` templates
+   remain supported. `Action.create` stores the JSON value produced by the
+   declared payload schema and its serializers.
+   [Reviewed approvals](guides/respond-to-user-message.md#pause-for-tool-approval) ·
+   [Widget builders](guides/build-interactive-responses-with-widgets.md)
+5. **Update HTTP integration.** The FastAPI helpers `process_request` and
+   `process_operation` own SSE delivery and disconnect cleanup. Remove
+   `streaming_response=` from their calls. Custom routes can call
+   `server.process` and wrap a `StreamingResult` in a
+   `ChatKitStreamingResponse` subclass. Override `stream_events` in place of
+   `_stream_frames`. Encode immediate replies with `encode_message`. In your
+   own transport, consume the stream inside `async with result`, cancel
+   and await an active reader before closing from a separate task, and read
+   `result.final_state` after the stream ends or closes. Custom transports
+   can use `BrowserReply` in place of `ImmediateResult` and import
+   `EmptyResult`, `encode_message`, and `encode_sse` from `chatkit.protocol`.
+   Python callers can call `server.execute(operation, context)` to submit
+   typed operations. Install Uvicorn in the app that serves HTTP.
+   [Custom HTTP delivery](guides/prepare-your-app-for-production.md#own-custom-http-delivery) ·
+   [Closing a stream](concepts/thread-stream-events.md#closing-a-stream)
+
+### Dependencies and examples
+
+- Refresh the docs stack to Zensical `0.1.6` and Zensical UI `0.0.45`.
+- Pin CI and release verification to uv `0.13.13` and verify its download
+  checksum. Local checks can select an installed Python through uv's
+  interpreter preference. Use GitHub REST API version `2026-03-10` for
+  release ancestry and CI verification.
+- Update quickstart guidance for ChatKit JS `1.9.0` and ChatKit React `1.6.1`.
+  Show GPT-Image 2.6 Flare in the app's Responses image-generation example.
+  [Browser quickstart](quickstart.md) ·
+  [Image generation](guides/stream-generated-images.md)
 
 ### Release checks
 
-- Exercise real HTTP disconnects on Python 3.14 and 3.15 for user messages
-  and streaming widget actions. Verify SQLite persistence and follow-up turns
-  through the signed FastAPI route.
-- Test attachments against the installed package on both Python versions.
-  Verify that a two-phase create stores metadata in the configured metadata
-  adapter and that a direct-only adapter returns HTTP 422 for that request.
+- Verify the installed wheel on Python 3.14 and 3.15. The checks cover real
+  HTTP disconnects, scoped persistence, direct and two-phase uploads,
+  browser-tool continuations, and saved approvals.
+- Exercise a reply, widget action, stop, and saved history reload with the
+  official ChatKit browser using `make browser-check` and Playwright `1.65.3`.
+- Verify, publish, and pin the same wheel using the release bundle and its
+  manifest.
 
 ## Turnspan 12 (`1.6.6+turnspan.12`)
 

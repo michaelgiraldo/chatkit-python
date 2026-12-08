@@ -29,8 +29,9 @@ openai-chatkit = { url = "https://github.com/michaelgiraldo/chatkit-python/archi
 ```
 
 Choose extras for the pinned version. On the maintained branch, add `agents`
-for `chatkit.agents`, `fastapi` for the FastAPI adapter, `sqlite` for the
-packaged SQLite store, and `templates` for loading exported `.widget` files.
+for the Agents SDK responder, `openai` for standalone OpenAI input conversion,
+`fastapi` for the HTTP adapter, `sqlite` for the packaged SQLite store, and
+`templates` for loading exported `.widget` files.
 
 Refresh the lock and install it with Python 3.14.
 
@@ -54,8 +55,11 @@ through your app's actual route and store factory.
 
 ## Try a local Turnspan candidate
 
-Run this in your app directory. It installs the app's locked dependencies
-into a temporary environment and replaces only Turnspan with a local checkout.
+If your app uses Turnspan 12, review the
+[Turnspan 13 migration](../release.md#upgrading-from-turnspan-12) before trying
+this checkout. Run the following commands in your app directory. They install
+your locked dependencies into a temporary environment and replace Turnspan
+with the local checkout.
 
 ```sh
 turnspan_checkout=/absolute/path/to/turnspan
@@ -69,8 +73,8 @@ uv pip install --python "$candidate_env/bin/python" --no-deps --reinstall --edit
 Confirm the printed path points to your Turnspan checkout. Use the same
 interpreter for your app's checks to keep the candidate override in use.
 Run `uv pip check --python "$candidate_env/bin/python"` to inspect the candidate's
-dependency requirements. An exact app pin to Turnspan 11 may report a mismatch
-because you deliberately installed a different Turnspan version. Investigate
+dependency requirements. An exact app pin to a released version may report
+a mismatch because the temporary environment uses the candidate. Investigate
 missing packages or incompatible runtime dependencies reported by the check.
 The temporary environment tests the candidate with your existing dependency
 graph. Before adopting a release, update the version and source pin, regenerate
