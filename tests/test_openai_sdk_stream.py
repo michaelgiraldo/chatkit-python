@@ -25,7 +25,7 @@ from chatkit.agent_input import (
     prepare_client_tool_run,
     simple_to_agent_input,
 )
-from chatkit.agents import AgentContext, stream_agent_response
+from chatkit.agents import AgentContext, AgentResponder, stream_agent_response
 from chatkit.events import (
     AssistantMessageContentPartAnnotationAdded,
     AssistantMessageContentPartTextDelta,
@@ -359,13 +359,22 @@ async def test_chat_completions_stream_preserves_headers_and_persists_distinct_r
 
 
 @pytest.mark.parametrize(
-    "mode",
-    ["local_responses", "local_chat_completions", "previous_response", "conversation"],
+    ("mode", "use_agent_responder"),
+    [
+        ("local_responses", False),
+        ("local_chat_completions", False),
+        ("previous_response", False),
+        ("conversation", False),
+        ("local_responses", True),
+        ("local_chat_completions", True),
+        ("previous_response", True),
+    ],
 )
 async def test_client_tool_handoff_uses_invocation_id_and_survives_reload(
     mode: Literal[
         "local_responses", "local_chat_completions", "previous_response", "conversation"
     ],
+    use_agent_responder: bool,
 ):
     api: Literal["responses", "chat_completions"] = (
         "chat_completions" if mode == "local_chat_completions" else "responses"
@@ -484,7 +493,7 @@ async def test_client_tool_handoff_uses_invocation_id_and_survives_reload(
             ctx,
             name=browser_name,
             arguments=browser_arguments,
-            continuation=continuation,
+            continuation=None if use_agent_responder else continuation,
         )
 
     @function_tool
@@ -507,10 +516,22 @@ async def test_client_tool_handoff_uses_invocation_id_and_survives_reload(
             tools=[client_read, server_lookup],
             tool_use_behavior=StopAtTools(stop_at_tool_names=[client_read.name]),
         )
+        run_config = RunConfig(tracing_disabled=True)
+        adapter = AgentResponder(
+            agent,
+            history_limit=1,
+            run_config=run_config,
+            client_tool_continuation=continuation,
+        )
 
         async def respond(
             turn: Turn[RequestContext],
         ) -> AsyncIterator[ResponderEvent]:
+            if use_agent_responder:
+                async with aclosing(adapter.bind(server.store)(turn)) as events:
+                    async for event in events:
+                        yield event
+                return
             context = AgentContext(
                 thread=turn.thread,
                 store=server.store,
@@ -531,7 +552,7 @@ async def test_client_tool_handoff_uses_invocation_id_and_survives_reload(
             result = Runner.run_streamed(
                 agent,
                 context=context,
-                run_config=RunConfig(tracing_disabled=True),
+                run_config=run_config,
                 **run_input,
             )
             async with aclosing(stream_agent_response(context, result)) as events:

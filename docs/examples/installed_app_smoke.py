@@ -26,6 +26,7 @@ from chatkit.models import (
     UserMessageTextContent,
 )
 from chatkit.server import ChatKitServer
+from chatkit.sqlite import SQLiteThreadStore
 from chatkit.store import ThreadStore
 from chatkit.turns import (
     Turn,
@@ -36,7 +37,6 @@ from chatkit.turns import (
 )
 from docs.examples.demo_app import create_example_app
 from docs.examples.loopback_server import serve_loopback
-from docs.examples.sqlite_thread_store import SQLiteThreadStore
 
 
 @dataclass(frozen=True)
@@ -46,7 +46,9 @@ class TestVisitor:
 
 class SmokeServer(ChatKitServer[TestVisitor]):
     def __init__(self, store: ThreadStore[TestVisitor]) -> None:
-        super().__init__(store, streaming_actions=True)
+        super().__init__(
+            store, stream_actions={"pause": self.respond, "continue": self.respond}
+        )
         self.paused = asyncio.Event()
         self.paused_reply_closed = asyncio.Event()
         self.release_pause = asyncio.Event()

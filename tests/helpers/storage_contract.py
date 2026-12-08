@@ -232,21 +232,30 @@ class ThreadStoreContract(ABC):
             await self.store.add_thread_item(
                 thread.id, pending, DEFAULT_CONTEXT, turn_id="original"
             )
-        with pytest.raises(NotFoundError):
+
+        async def claim(
+            replacement: PendingTurnItem, context: RequestContext, next_turn_id: str
+        ) -> ClientToolInvocation | None:
+            if isinstance(replacement, ClientToolCallItem):
+                _, _, invocation = await self.store.claim_client_tool(
+                    thread.id,
+                    pending.id,
+                    replacement.output,
+                    context,
+                    next_turn_id=next_turn_id,
+                )
+                return invocation
+            assert isinstance(pending, StructuredInputItem)
             await self.store.claim_pending_item(
-                thread.id,
-                pending,
-                first,
-                ALTERNATIVE_CONTEXT,
-                next_turn_id="unauthorized",
+                thread.id, pending, replacement, context, next_turn_id=next_turn_id
             )
+            return None
+
+        with pytest.raises(NotFoundError):
+            await claim(first, ALTERNATIVE_CONTEXT, "unauthorized")
         results = await asyncio.gather(
-            self.store.claim_pending_item(
-                thread.id, pending, first, DEFAULT_CONTEXT, next_turn_id="first"
-            ),
-            self.store.claim_pending_item(
-                thread.id, pending, second, DEFAULT_CONTEXT, next_turn_id="second"
-            ),
+            claim(first, DEFAULT_CONTEXT, "first"),
+            claim(second, DEFAULT_CONTEXT, "second"),
             return_exceptions=True,
         )
         assert sum(isinstance(result, ConflictError) for result in results) == 1
@@ -258,9 +267,9 @@ class ThreadStoreContract(ABC):
         winner = (first, second)[index]
         winning_turn = ("first", "second")[index]
         if tool:
-            claim = results[index]
-            assert isinstance(claim, ClientToolInvocation)
-            assert claim.continuation_turn_id == winning_turn
+            invocation = results[index]
+            assert isinstance(invocation, ClientToolInvocation)
+            assert invocation.continuation_turn_id == winning_turn
         else:
             assert results[index] is None
         assert (
@@ -296,9 +305,8 @@ class ThreadStoreContract(ABC):
             DEFAULT_CONTEXT,
             turn_id="original",
         )
-        completed = pending.model_copy(update={"status": "completed", "output": "ok"})
-        await self.store.claim_pending_item(
-            thread.id, pending, completed, DEFAULT_CONTEXT, next_turn_id="next"
+        _, completed, _ = await self.store.claim_client_tool(
+            thread.id, pending.id, "ok", DEFAULT_CONTEXT, next_turn_id="next"
         )
         await self.store.cancel_client_tool_call(thread.id, pending.id, DEFAULT_CONTEXT)
         assert (
@@ -364,12 +372,8 @@ class ThreadStoreContract(ABC):
             thread.id, next_tool, tool_invocation(next_tool, "second"), context
         )
         with pytest.raises(ConflictError):
-            await store.claim_pending_item(
-                thread.id,
-                original,
-                original.model_copy(update={"status": "completed", "output": "late"}),
-                context,
-                next_turn_id="late",
+            await store.claim_client_tool(
+                thread.id, original.id, "late", context, next_turn_id="late"
             )
         await store.cancel_client_tool_call(thread.id, original.id, context)
         assert (

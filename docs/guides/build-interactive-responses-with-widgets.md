@@ -210,61 +210,45 @@ Example widget definition with a client action handler:
 
 ### Handle actions on the server
 
-Pass `streaming_actions=True` when creating the server and add a
-`WidgetActionTurn` branch to `respond`. The input includes the incoming action
-and the triggering widget when one is available. Use `turn.id` for direct
-store writes. The turn uses the same completion and cancellation hooks as
-a user message.
+Register the action name in `stream_actions` when creating the server. The
+handler receives a `WidgetActionTurn` with the incoming action and the
+triggering widget when one is available. Use `turn.id` for direct store writes.
+The turn uses the same completion and cancellation hooks as a user message.
 
 ```python
-from contextlib import aclosing
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
 from chatkit.errors import CustomStreamError
 from chatkit.models import HiddenContextItem
 from chatkit.server import ChatKitServer
-from chatkit.turns import Turn, WidgetActionTurn
-from chatkit.widget_stream import stream_widget
+from chatkit.turns import ResponderEvent, ShowWidget, Turn, WidgetActionTurn
 
 
-class MyChatKitServer(ChatKitServer[RequestContext]):
-    async def respond(self, turn: Turn[RequestContext]):
-        if (
-            isinstance(turn.input, WidgetActionTurn)
-            and turn.input.action.type == "send_message"
-        ):
-            thread, context = turn.thread, turn.context
-            payload = turn.input.action.payload
-            if not isinstance(payload, dict) or not isinstance(
-                text := payload.get("text"), str
-            ):
-                raise CustomStreamError("Expected a text message.")
-            await send_to_chat(text)
+async def send_message(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    if not isinstance(turn.input, WidgetActionTurn):
+        return
+    thread, context = turn.thread, turn.context
+    payload = turn.input.action.payload
+    if not isinstance(payload, dict) or not isinstance(
+        text := payload.get("text"), str
+    ):
+        raise CustomStreamError("Expected a text message.")
+    await send_to_chat(text)
 
-            # Record the user action so the model can see it on the next turn.
-            hidden = HiddenContextItem(
-                id=self.store.generate_item_id("message", thread, context),
-                thread_id=thread.id,
-                created_at=datetime.now(UTC),
-                content=f"User sent message: {text}",
-            )
-            await self.store.add_thread_item(
-                thread.id, hidden, context, turn_id=turn.id
-            )
+    hidden = HiddenContextItem(
+        id=store.generate_item_id("message", thread, context),
+        thread_id=thread.id,
+        created_at=datetime.now(UTC),
+        content=f"User sent message: {text}",
+    )
+    await store.add_thread_item(thread.id, hidden, context, turn_id=turn.id)
+    yield ShowWidget(build_message_widget(user_name="Support", message=text))
 
-            # Stream an updated widget back to the client.
-            updated_widget = build_message_widget(user_name="Support", message=text)
-            async with aclosing(
-                stream_widget(
-                    thread,
-                    updated_widget,
-                    generate_id=lambda item_type: self.store.generate_item_id(
-                        item_type, thread, context
-                    ),
-                )
-            ) as events:
-                async for event in events:
-                    yield event
+
+server = ChatKitServer(
+    store, responder=respond, stream_actions={"send_message": send_message}
+)
 ```
 
 Treat action payloads as untrusted input from the client.
@@ -359,48 +343,39 @@ Wrap widgets that collect user input in a `Form` to have their values automatica
 </Form>
 ```
 
-In the server's `WidgetActionTurn` branch, read and validate the form values
-from the action payload. Use an app helper to update the todo for the
-authenticated user, then build its updated widget and yield a replacement event.
+In the handler registered as `update_todo`, validate the form values from
+the action payload. Update the todo for the authenticated user, then yield
+`ReplaceWidget` with the sender and the updated widget.
 
 ```python
 from collections.abc import AsyncIterator
 
 from chatkit.errors import CustomStreamError
-from chatkit.events import ThreadItemReplacedEvent, ThreadStreamEvent
-from chatkit.server import ChatKitServer
-from chatkit.turns import Turn, WidgetActionTurn
+from chatkit.turns import ReplaceWidget, ResponderEvent, Turn, WidgetActionTurn
 
 
-class MyChatKitServer(ChatKitServer[RequestContext]):
-    async def respond(
-        self, turn: Turn[RequestContext]
-    ) -> AsyncIterator[ThreadStreamEvent]:
-        if (
-            not isinstance(turn.input, WidgetActionTurn)
-            or turn.input.action.type != "update_todo"
-        ):
-            return
+async def update_todo_action(
+    turn: Turn[RequestContext],
+) -> AsyncIterator[ResponderEvent]:
+    if not isinstance(turn.input, WidgetActionTurn):
+        return
+    payload, sender = turn.input.action.payload, turn.input.sender
+    if sender is None or not isinstance(payload, dict):
+        raise CustomStreamError("Expected a todo form.")
 
-        payload, sender = turn.input.action.payload, turn.input.sender
-        if sender is None or not isinstance(payload, dict):
-            raise CustomStreamError("Expected a todo form.")
+    todo_id = payload.get("id")
+    title = payload.get("title")
+    description = payload.get("description", "")
+    if (
+        not isinstance(todo_id, str)
+        or not isinstance(title, str)
+        or not title.strip()
+        or not isinstance(description, str)
+    ):
+        raise CustomStreamError("Expected a todo ID, title, and description.")
 
-        todo_id = payload.get("id")
-        title = payload.get("title")
-        description = payload.get("description", "")
-        if (
-            not isinstance(todo_id, str)
-            or not isinstance(title, str)
-            or not title.strip()
-            or not isinstance(description, str)
-        ):
-            raise CustomStreamError("Expected a todo ID, title, and description.")
-
-        todo = await update_todo(todo_id, title, description, turn.context)
-        yield ThreadItemReplacedEvent(
-            item=sender.model_copy(update={"widget": build_todo_widget(todo)})
-        )
+    todo = await update_todo(todo_id, title, description, turn.context)
+    yield ReplaceWidget(sender, build_todo_widget(todo))
 ```
 
 `build_todo_widget` should return a built `WidgetRoot`.

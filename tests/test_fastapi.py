@@ -173,7 +173,9 @@ async def test_sync_widget_reply_visibility(reply: str):
     }
     result = SyncCustomActionResponse(updated_item=replies[reply])
     with (
-        make_server(sync_action_callback=lambda *_: result) as server,
+        make_server(
+            sync_action_callback=lambda *_: result, sync_action_name="confirm"
+        ) as server,
         make_client(server) as client,
     ):
         await seed_thread(server.store, thread, DEFAULT_CONTEXT)

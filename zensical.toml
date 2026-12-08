@@ -48,6 +48,7 @@ nav = [
       { "protocol" = "api/chatkit/protocol.md" },
       { "requests" = "api/chatkit/requests.md" },
       { "server" = "api/chatkit/server.md" },
+      { "SQLite" = "api/chatkit/sqlite.md" },
       { "store" = "api/chatkit/store.md" },
       { "store checks" = "api/chatkit/store_checks.md" },
       { "templates" = "api/chatkit/templates.md" },

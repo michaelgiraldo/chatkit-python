@@ -18,11 +18,10 @@ from chatkit.models import (
     ThreadMetadata,
     UserMessageItem,
 )
+from chatkit.sqlite import SQLiteThreadStore
 from chatkit.store import ConflictError, NotFoundError, ThreadStore
 from chatkit.store_checks import check_client_tool_store, check_thread_store
 from chatkit.turns import ClientToolContinuation, TurnOutcome, TurnState
-from docs.examples.in_memory_thread_store import InMemoryThreadStore
-from docs.examples.sqlite_thread_store import SQLiteThreadStore
 from tests._types import RequestContext
 from tests.helpers.mock_store import SQLiteStore, seed_thread
 from tests.helpers.storage_contract import (
@@ -242,7 +241,7 @@ async def test_cancelled_sqlite_claim_preserves_committed_callback(
     committed = asyncio.Event()
     release_worker = Event()
     loop = asyncio.get_running_loop()
-    claim = store._claim_pending_item
+    claim = store._claim_client_tool
 
     def pause_after_commit(*args, **kwargs):
         result = claim(*args, **kwargs)
@@ -250,10 +249,10 @@ async def test_cancelled_sqlite_claim_preserves_committed_callback(
         assert release_worker.wait(5)
         return result
 
-    monkeypatch.setattr(store, "_claim_pending_item", pause_after_commit)
+    monkeypatch.setattr(store, "_claim_client_tool", pause_after_commit)
     task = asyncio.create_task(
-        store.claim_pending_item(
-            thread.id, pending, completed, DEFAULT_CONTEXT, next_turn_id="claimed"
+        store.claim_client_tool(
+            thread.id, pending.id, "hello", DEFAULT_CONTEXT, next_turn_id="claimed"
         )
     )
     try:
@@ -322,9 +321,7 @@ async def test_store_checks_isolate_requests_from_the_same_visitor(
                 thread_id, item, invocation, context
             )
 
-        async def claim_pending_item(
-            self, thread_id, expected, replacement, context, *, next_turn_id=None
-        ):
+        async def bind_claim(self, context, next_turn_id):
             assert context.turn_id is None, (
                 "Submission inherited another request's turn"
             )
@@ -332,8 +329,21 @@ async def test_store_checks_isolate_requests_from_the_same_visitor(
             context.turn_id = next_turn_id
             await asyncio.sleep(0)  # Let the competing request bind its own turn.
             assert context.turn_id == next_turn_id
-            return await super().claim_pending_item(
+
+        async def claim_pending_item(
+            self, thread_id, expected, replacement, context, *, next_turn_id=None
+        ):
+            await self.bind_claim(context, next_turn_id)
+            await super().claim_pending_item(
                 thread_id, expected, replacement, context, next_turn_id=next_turn_id
+            )
+
+        async def claim_client_tool(
+            self, thread_id, item_id, output, context, *, next_turn_id
+        ):
+            await self.bind_claim(context, next_turn_id)
+            return await super().claim_client_tool(
+                thread_id, item_id, output, context, next_turn_id=next_turn_id
             )
 
     path = tmp_path / "requests.sqlite3"
@@ -455,11 +465,8 @@ async def test_core_store_check_detects_repeated_visible_page(
     assert not (await store.load_threads(10, None, "asc", DEFAULT_CONTEXT)).data
 
 
-@pytest.fixture(params=["memory", "sqlite"])
-def form_store(request, tmp_path: Path):
-    if request.param == "memory":
-        memory = InMemoryThreadStore()
-        return lambda: memory, {}
+@pytest.fixture
+def form_store(tmp_path: Path):
     path = tmp_path / "forms.sqlite3"
     return lambda: SQLiteThreadStore[RequestContext](path), DEFAULT_CONTEXT
 
@@ -488,8 +495,17 @@ async def test_finish_turn_persists_disposition_and_ignores_late_results(form_st
 
     await store.begin_turn(thread_id, "waiting", context)
     await store.start_turn(thread_id, "waiting", context)
+    for item_id in ("first-form", "second-form"):
+        form = StructuredInputItem(
+            id=item_id, thread_id=thread_id, created_at=thread.created_at, inputs=[]
+        )
+        await store.add_thread_item(thread_id, form, context, turn_id="waiting")
+        if item_id == "first-form":
+            await store.claim_pending_item(
+                thread_id, form, form.model_copy(update={"status": "answered"}), context
+            )
     assert (
-        await reader.finish_turn(thread_id, "waiting", TurnOutcome.WAITING, context)
+        await reader.finish_turn(thread_id, "waiting", TurnOutcome.COMPLETED, context)
         is TurnState.WAITING
     )
     assert (
@@ -668,19 +684,12 @@ async def test_sqlite_lifecycle_reopens_with_private_invocation_separate_from_it
     assert public.data == [active]
     assert not public.has_more
 
-    completed = active.model_copy(update={"status": "completed", "output": "current"})
-    with pytest.raises(ValueError, match="continuation turn ID"):
-        await reopened.claim_pending_item(thread.id, active, completed, context)
-    with pytest.raises(ValueError, match="only complete the item with output"):
-        await reopened.claim_pending_item(
-            thread.id,
-            active,
-            completed.model_copy(update={"arguments": {"value": "changed"}}),
-            context,
-            next_turn_id="next",
-        )
-    claimed = await reopened.claim_pending_item(
-        thread.id, active, completed, context, next_turn_id="next"
+    loaded_thread, completed, claimed = await reopened.claim_client_tool(
+        thread.id, active.id, "current", context, next_turn_id="next"
+    )
+    assert loaded_thread == thread
+    assert completed == active.model_copy(
+        update={"status": "completed", "output": "current"}
     )
     expected = invocation.model_copy(update={"continuation_turn_id": "next"})
     assert claimed == expected
@@ -761,9 +770,9 @@ async def test_sqlite_only_one_client_tool_registers_across_connections(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_in_memory_save_user_message_cancels_unfinished_callback():
-    store = InMemoryThreadStore()
-    context: dict[str, object] = {}
+async def test_save_user_message_cancels_unfinished_callback(tmp_path: Path):
+    store = SQLiteThreadStore[RequestContext](tmp_path / "callbacks.sqlite3")
+    context = DEFAULT_CONTEXT
     thread = make_thread()
     await store.begin_turn(thread.id, "parent", context, create_thread=thread)
     await store.start_turn(thread.id, "parent", context)

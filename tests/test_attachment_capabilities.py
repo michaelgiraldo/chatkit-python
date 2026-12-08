@@ -58,7 +58,6 @@ from chatkit.store import (
     NotFoundError,
 )
 from chatkit.turns import Turn
-from docs.examples.in_memory_thread_store import InMemoryThreadStore
 from tests._types import RequestContext
 from tests.helpers.mock_store import SQLiteStore, seed_thread
 from tests.helpers.server import DEFAULT_CONTEXT
@@ -349,9 +348,11 @@ async def test_concurrent_sqlite_deletions_share_one_persisted_claim(tmp_path: P
         await first.load_attachment_record(attachment.id, DEFAULT_CONTEXT)
 
 
-async def test_memory_deletion_claim_blocks_admission_until_matching_finish():
-    store = InMemoryThreadStore()
-    context: dict[str, object] = {}
+async def test_sqlite_deletion_claim_blocks_admission_until_matching_finish(
+    tmp_path: Path,
+):
+    store = SQLiteStore(tmp_path / "attachment-claims.sqlite3")
+    context = DEFAULT_CONTEXT
     attachment = FileAttachment(
         id="file-example", name="example.txt", mime_type="text/plain"
     )

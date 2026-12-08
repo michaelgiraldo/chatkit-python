@@ -31,10 +31,14 @@ def _events(body: bytes) -> list[ThreadStreamEvent]:
     ]
 
 
-def test_quickstart_runs_two_turns_and_reloads_without_attachment_storage(monkeypatch):
+def test_quickstart_runs_two_turns_and_reloads_without_attachment_storage(
+    monkeypatch, tmp_path
+):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
-    with TestClient(quickstart.create_app()) as client:
+    with TestClient(
+        quickstart.create_app(database=tmp_path / "chatkit-demo.db")
+    ) as client:
         attachment = client.post(
             "/chatkit",
             json={
@@ -92,9 +96,13 @@ def test_quickstart_runs_two_turns_and_reloads_without_attachment_storage(monkey
         assert items[3]["content"][0]["text"] == "Hello, world!"
 
 
-def test_quickstart_serves_the_official_client_and_saves_widget_actions(monkeypatch):
+def test_quickstart_serves_the_official_client_and_saves_widget_actions(
+    monkeypatch, tmp_path
+):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    with TestClient(quickstart.create_app()) as client:
+    with TestClient(
+        quickstart.create_app(database=tmp_path / "chatkit-demo.db")
+    ) as client:
         page = client.get("/")
         assert page.status_code == 200
         assert page.headers["content-type"].startswith("text/html")
@@ -148,9 +156,11 @@ def test_quickstart_serves_the_official_client_and_saves_widget_actions(monkeypa
         ]
 
 
-def test_quickstart_slow_reply_streams_text_before_finishing(monkeypatch):
+def test_quickstart_slow_reply_streams_text_before_finishing(monkeypatch, tmp_path):
     monkeypatch.setattr(quickstart, "_SLOW_STEP_SECONDS", 0)
-    with TestClient(quickstart.create_app()) as client:
+    with TestClient(
+        quickstart.create_app(database=tmp_path / "chatkit-demo.db")
+    ) as client:
         response = client.post(
             "/chatkit",
             json={"type": "threads.create", "params": {"input": _message("slow")}},
@@ -172,8 +182,9 @@ def test_quickstart_slow_reply_streams_text_before_finishing(monkeypatch):
     assert reply.item.content[0].text == "".join(chunks)
 
 
-async def test_model_quickstart_streams_and_reuses_saved_history(monkeypatch):
+async def test_model_quickstart_streams_and_reuses_saved_history(monkeypatch, tmp_path):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    database = tmp_path / "model.db"
     model_requests = []
 
     def respond(request: httpx2.Request) -> httpx2.Response:
@@ -186,7 +197,7 @@ async def test_model_quickstart_streams_and_reuses_saved_history(monkeypatch):
         )
 
     async with mock_client(respond) as provider:
-        model_app = model_quickstart.create_app(client=provider)
+        model_app = model_quickstart.create_app(client=provider, database=database)
         async with (
             model_app.router.lifespan_context(model_app),
             httpx2.AsyncClient(
@@ -223,6 +234,14 @@ async def test_model_quickstart_streams_and_reuses_saved_history(monkeypatch):
                 and event.update.delta == "Example reply"
                 for event in first_events
             )
+        restarted_app = model_quickstart.create_app(client=provider, database=database)
+        async with (
+            restarted_app.router.lifespan_context(restarted_app),
+            httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=restarted_app),
+                base_url="http://test",
+            ) as client,
+        ):
             second = await client.post(
                 "/chatkit",
                 json={

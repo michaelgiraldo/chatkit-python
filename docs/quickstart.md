@@ -21,7 +21,7 @@ You can also install the checkout into a Python 3.14 or 3.15 virtual
 environment and start the demo with pip.
 
 ```sh
-python -m pip install '.[fastapi]' uvicorn
+python -m pip install '.[fastapi,sqlite]' uvicorn
 python -m uvicorn docs.examples.quickstart:app --host 127.0.0.1 --port 8000
 ```
 
@@ -38,9 +38,9 @@ python -m uvicorn docs.examples.quickstart:app --host 127.0.0.1 --port 8000
 ## How the demo works
 
 The [runnable backend](examples/quickstart.py) receives every ChatKit
-request at `/chatkit`. Its `ChatKitServer.respond(turn)` yields events for
-a `Turn` with the thread, trigger, and request context. The widget button
-starts a `WidgetActionTurn`, handled by the same responder. The
+request at `/chatkit`. Its responder yields `TextReply` or `ShowWidget` using the context and
+trigger on a `Turn`. The widget button has its own registered action
+handler, which yields `ReplaceWidget`. The
 [shared app factory](examples/demo_app.py) handles the HTTP route and passes
 the parsed request and app context to `chatkit.fastapi.process_operation`. The adapter
 closes streams on disconnect and returns JSON errors for invalid requests,
@@ -49,10 +49,11 @@ missing resources, and conflicting thread state.
 
 ## Store chat data
 
-The backend uses an [in-memory ThreadStore](examples/in_memory_thread_store.py)
-for threads and their items. Data lasts for the current process. For production,
-use a durable store that scopes each operation to the authenticated request
-context. Configure [attachment storage](guides/accept-rich-user-input.md#configure-an-upload-strategy)
+The demos use the [packaged SQLite store](api/chatkit/sqlite.md) for threads
+and items. The canned demo saves to `chatkit-demo.db` and the model demo
+to `chatkit-model.db` in the checkout by default. They each use one demo owner. Supply the authenticated
+user ID in the request context when integrating your own application.
+Configure [attachment storage](guides/accept-rich-user-input.md#configure-an-upload-strategy)
 when your app supports files.
 
 ## Verify your backend
@@ -95,13 +96,15 @@ uv run --locked --isolated --no-dev --group demo --extra fastapi --extra agents 
 
 Open [the model demo](http://127.0.0.1:8000/) and send a message, then a
 follow-up. The app streams model responses and gives the model recent saved
-messages in chronological order.
+messages in chronological order. It stores local conversations in
+`chatkit-model.db`. Pass a separate `database` path to `create_app` for a
+different database.
 
 ``` {.python}
 --8<-- "docs/examples/model_quickstart.py"
 ```
 
-The `simple_to_agent_input` helper converts the stored items into model input.
-The stream helper converts agent events into ChatKit events and closes the run
-when the client stops the response. See [Respond to a user message](guides/respond-to-user-message.md)
-for persistent model state and tool continuations.
+`AgentResponder` reads model history from the bound store and converts agent
+events into ChatKit responses. It also closes the run when the client stops
+the response. See [Respond to a user message](guides/respond-to-user-message.md)
+for model input customization and continuations.

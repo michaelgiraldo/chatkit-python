@@ -2,8 +2,9 @@ import asyncio
 from collections import defaultdict
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Mapping
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from datetime import UTC, datetime
+from functools import partial
 from typing import (
     Annotated,
     Any,
@@ -50,7 +51,13 @@ from ._openai_continuation import (
 )
 from ._stream import _close_stream
 from ._web_search import _WebSearchProgress
-from .errors import BaseStreamError, ErrorCode, StreamError
+from .agent_input import (
+    ClientToolRunInput,
+    ThreadItemConverter,
+    prepare_client_tool_run,
+    simple_to_agent_input,
+)
+from .errors import BaseStreamError, ErrorCode, InvalidOperationError, StreamError
 from .events import (
     ThreadItemAddedEvent,
     ThreadItemDoneEvent,
@@ -82,10 +89,14 @@ from .store import HIDDEN_ITEM_TYPES, StoreItemType, ThreadStore
 from .turns import (
     ApprovalCheckpoint,
     ApprovalRequired,
+    ApprovalTurn,
     ClientToolContinuation,
     ClientToolRequest,
+    ClientToolTurn,
     PersistWorkflow,
     ResponderEvent,
+    Turn,
+    WidgetActionTurn,
 )
 from .widget_stream import stream_widget
 from .widgets import Markdown, Text, WidgetRootInput
@@ -206,6 +217,8 @@ class AgentContext[TContext](BaseModel):
     _resumed_workflow_id: str | None = None
     _client_tool_request: _ClientToolRequest | None = None
     _client_tool_conflict: bool = False
+    _client_tool_continuation: Literal["local", "responses"] = "local"
+    _client_tools_allowed: bool = True
     _events: asyncio.Queue[ThreadStreamEvent] = PrivateAttr(
         default_factory=asyncio.Queue
     )
@@ -243,19 +256,25 @@ class AgentContext[TContext](BaseModel):
         *,
         name: str,
         arguments: dict[str, Any],
-        continuation: Literal["local", "responses"],
+        continuation: Literal["local", "responses"] | None = None,
     ) -> None:
         """Request a browser callback for this invocation of an Agents SDK tool.
 
         Configure the agent to stop at the calling tool. The browser receives one
         pending call when the run finishes and supplies its result on the next turn.
-        Choose local replay or a continuation linked to a stored Responses response.
+        Use the responder's continuation policy or pass an explicit strategy.
         """
         if tool.context is not self or not tool.tool_call_id:
             raise ValueError("Pass the ToolContext for the current tool invocation.")
+        if not self._client_tools_allowed:
+            raise ValueError(
+                "Reviewed text delivery cannot issue a browser tool request."
+            )
         if self._client_tool_request is not None:
             self._client_tool_conflict = True
             raise ValueError(_CLIENT_TOOL_CONFLICT)
+        if continuation is None:
+            continuation = self._client_tool_continuation
         if continuation not in ("local", "responses"):
             raise ValueError("Choose 'local' or 'responses' for model continuation.")
 
@@ -754,6 +773,105 @@ async def resume_agent_response[TContext](
     ) as events:
         async for event in events:
             yield event
+
+
+@dataclass(frozen=True, slots=True)
+class AgentResponder[TContext]:
+    """Run an Agents SDK agent as a ChatKit responder.
+
+    Bind it to the server's conversation store. Turnspan loads scoped history
+    for a new run, resumes the native run for a browser callback or approved
+    review, and closes the provider stream when the response ends.
+
+    The application configures its agent, tool permissions, and review
+    authorization. Use a custom responder for widget actions or custom
+    provider-managed conversation routing.
+    """
+
+    agent: Agent[AgentContext[TContext]]
+    _: KW_ONLY
+    history_limit: int = 20
+    input_converter: ThreadItemConverter | None = None
+    stream_converter: ResponseStreamConverter = _DEFAULT_RESPONSE_STREAM_CONVERTER
+    run_config: RunConfig | None = None
+    delivery: Literal["streaming", "reviewed_text"] = "streaming"
+    client_tool_continuation: Literal["local", "responses"] = "local"
+
+    def __post_init__(self) -> None:
+        if self.history_limit < 1:
+            raise ValueError("The agent history limit must be positive.")
+
+    def bind(
+        self, store: ThreadStore[TContext]
+    ) -> Callable[[Turn[TContext]], AsyncGenerator[ResponderEvent]]:
+        """Return the server callback that reads history from this store."""
+        return partial(self._respond, store)
+
+    async def _respond(
+        self, store: ThreadStore[TContext], turn: Turn[TContext]
+    ) -> AsyncGenerator[ResponderEvent]:
+        if isinstance(turn.input, WidgetActionTurn):
+            raise InvalidOperationError(
+                "Configure an application widget action handler."
+            )
+        delivery = (
+            turn.input.checkpoint.delivery
+            if isinstance(turn.input, ApprovalTurn)
+            else self.delivery
+        )
+        context = AgentContext[TContext](
+            thread=turn.thread,
+            store=store,
+            request_context=turn.context,
+            resume_from=None,
+        )
+        context._client_tools_allowed = delivery == "streaming"
+        context._client_tool_continuation = self.client_tool_continuation
+        if isinstance(turn.input, ApprovalTurn):
+            response = resume_agent_response(
+                context,
+                self.agent,
+                turn.input.checkpoint,
+                turn.input.decisions,
+                run_config=self.run_config,
+                converter=self.stream_converter,
+            )
+        else:
+            run_input: ClientToolRunInput
+            if isinstance(turn.input, ClientToolTurn):
+                if delivery != "streaming":
+                    raise InvalidOperationError(
+                        "Reviewed text delivery cannot continue a browser tool request."
+                    )
+                if turn.input.invocation.continuation_turn_id != turn.id:
+                    raise ValueError(
+                        "The browser tool continuation belongs to another turn."
+                    )
+                run_input = prepare_client_tool_run(turn.input)
+            else:
+                page = await store.load_thread_items(
+                    turn.thread.id,
+                    after=None,
+                    limit=self.history_limit,
+                    order="desc",
+                    context=turn.context,
+                )
+                history = list(reversed(page.data))
+                inputs = (
+                    await self.input_converter.to_agent_input(history)
+                    if self.input_converter is not None
+                    else await simple_to_agent_input(history)
+                )
+                run_input = {"input": inputs}
+            result = Runner.run_streamed(
+                self.agent, context=context, run_config=self.run_config, **run_input
+            )
+            response = stream_agent_response(
+                context, result, converter=self.stream_converter, delivery=delivery
+            )
+        async with aclosing(response) as events:
+            async for event in events:
+                yield event
 
 
 async def _stream_agent_response(

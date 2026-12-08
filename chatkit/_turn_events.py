@@ -29,8 +29,8 @@ from .turns import (
     ApprovalRequired,
     ClientToolRequest,
     PersistWorkflow,
-    ResponderEvent,
     TurnState,
+    _ExecutionEvent,
 )
 
 if TYPE_CHECKING:
@@ -50,7 +50,7 @@ async def deliver_turn_events[TContext](
     thread: ThreadMetadata,
     turn_id: str,
     context: TContext,
-    stream: Callable[[], AsyncIterator[ResponderEvent]],
+    stream: Callable[[], AsyncIterator[_ExecutionEvent]],
     *,
     form_update: ThreadItemReplacedEvent | None = None,
 ) -> AsyncIterator[ThreadStreamEvent]:

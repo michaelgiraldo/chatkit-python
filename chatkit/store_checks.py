@@ -106,17 +106,32 @@ async def _race_claims[TContext](
 ) -> tuple[str, ClientToolInvocation | None]:
     claim_ids = str(uuid4()), str(uuid4())
     first_context, second_context = new_context(), new_context()
+
+    async def claim(
+        backend: ThreadStore[TContext],
+        replacement: PendingTurnItem,
+        context: TContext,
+        next_turn_id: str,
+    ) -> ClientToolInvocation | None:
+        if isinstance(replacement, ClientToolCallItem):
+            tools = require_client_tool_store(backend)
+            _, _, invocation = await tools.claim_client_tool(
+                pending.thread_id,
+                pending.id,
+                replacement.output,
+                context,
+                next_turn_id=next_turn_id,
+            )
+            return invocation
+        assert isinstance(pending, StructuredInputItem)
+        await backend.claim_pending_item(
+            pending.thread_id, pending, replacement, context, next_turn_id=next_turn_id
+        )
+        return None
+
     outcomes = await asyncio.gather(
-        store.claim_pending_item(
-            pending.thread_id, pending, first, first_context, next_turn_id=claim_ids[0]
-        ),
-        peer.claim_pending_item(
-            pending.thread_id,
-            pending,
-            second,
-            second_context,
-            next_turn_id=claim_ids[1],
-        ),
+        claim(store, first, first_context, claim_ids[0]),
+        claim(peer, second, second_context, claim_ids[1]),
         return_exceptions=True,
     )
     winners = [

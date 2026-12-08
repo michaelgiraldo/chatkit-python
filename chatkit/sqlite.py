@@ -1,4 +1,4 @@
-"""File-backed SQLite example for local ChatKit apps."""
+"""Durable, caller-scoped SQLite storage for single-host ChatKit apps."""
 
 import asyncio
 import sqlite3
@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from functools import partial, wraps
 from pathlib import Path
 from threading import Lock
-from types import CoroutineType
+from types import CoroutineType, MappingProxyType
 from typing import Any, Concatenate, Protocol, cast
 from uuid import uuid4
 
@@ -23,6 +23,7 @@ from chatkit.attachments import (
     ReadyAttachment,
     bind_attachment,
 )
+from chatkit.errors import InvalidOperationError
 from chatkit.logger import logger
 from chatkit.models import (
     ClientToolCallItem,
@@ -34,6 +35,7 @@ from chatkit.models import (
 )
 from chatkit.store import (
     HIDDEN_ITEM_TYPES,
+    ApprovalReceipt,
     ApprovalThreadStore,
     ClientToolCallbackStatus,
     ClientToolThreadStore,
@@ -49,6 +51,7 @@ from chatkit.store import (
 )
 from chatkit.turns import (
     ApprovalCheckpoint,
+    ApprovalTurn,
     ClientToolInvocation,
     TurnOutcome,
     TurnState,
@@ -63,11 +66,11 @@ class UserContext(Protocol):
     def user_id(self) -> str: ...
 
 
-class ThreadData(BaseModel):
+class _ThreadData(BaseModel):
     thread: ThreadMetadata
 
 
-class ItemData(BaseModel):
+class _ItemData(BaseModel):
     item: ThreadItem
     form_turn_id: str | None = None
 
@@ -134,6 +137,8 @@ def _on_worker[TStore: SQLiteThreadStore[Any], **P, T](
 
 
 _ATTACHMENT_RECORD = TypeAdapter[AttachmentRecord](AttachmentRecord)
+_APPROVAL_DECISIONS = TypeAdapter(dict[str, bool])
+_SCHEMA_VERSION = 1
 
 
 class SQLiteThreadStore[TContext: UserContext](
@@ -147,7 +152,7 @@ class SQLiteThreadStore[TContext: UserContext](
         self.db_path = db_path
         # Shared-cache connections can raise SQLITE_LOCKED instead of waiting.
         self._operations = Lock()
-        self._create_tables()
+        self._migrate_schema()
 
     def _create_connection(self) -> sqlite3.Connection:
         conn = sqlite3.connect(
@@ -159,99 +164,133 @@ class SQLiteThreadStore[TContext: UserContext](
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
 
-    def _create_tables(self) -> None:
+    def _migrate_schema(self) -> None:
         with closing(self._create_connection()) as conn, conn:
-            conn.execute(
-                """CREATE TABLE IF NOT EXISTS attachment_records (
-                id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                data TEXT NOT NULL
-                )"""
-            )
-            conn.execute(
-                """CREATE TABLE IF NOT EXISTS threads (
-                id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                data TEXT NOT NULL,
-                UNIQUE (id, user_id)
-                )"""
-            )
-            conn.execute(
-                """CREATE TABLE IF NOT EXISTS items (
-                id TEXT PRIMARY KEY,
-                thread_id TEXT NOT NULL,
-                user_id TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                data TEXT NOT NULL,
-                FOREIGN KEY (thread_id, user_id) REFERENCES threads (id, user_id)
-                    ON DELETE CASCADE
-                )"""
-            )
-            conn.execute(
-                """CREATE TABLE IF NOT EXISTS thread_turns (
-                id TEXT NOT NULL,
-                thread_id TEXT NOT NULL,
-                user_id TEXT NOT NULL,
-                state TEXT NOT NULL,
-                is_current INTEGER NOT NULL CHECK (is_current IN (0, 1)),
-                PRIMARY KEY (thread_id, user_id, id),
-                FOREIGN KEY (thread_id, user_id) REFERENCES threads (id, user_id)
-                    ON DELETE CASCADE
-                )"""
-            )
-            conn.execute(
-                """CREATE UNIQUE INDEX IF NOT EXISTS one_current_turn
-                ON thread_turns (thread_id, user_id) WHERE is_current = 1"""
-            )
-            conn.execute(
-                """CREATE TABLE IF NOT EXISTS client_tool_callbacks (
-                id TEXT NOT NULL,
-                thread_id TEXT NOT NULL,
-                user_id TEXT NOT NULL,
-                status TEXT NOT NULL CHECK (status IN ('pending', 'completed', 'cancelled')),
-                turn_id TEXT NOT NULL,
-                invocation TEXT NOT NULL,
-                PRIMARY KEY (thread_id, user_id, id),
-                FOREIGN KEY (thread_id, user_id) REFERENCES threads (id, user_id)
-                    ON DELETE CASCADE,
-                FOREIGN KEY (thread_id, user_id, turn_id) REFERENCES thread_turns (thread_id, user_id, id)
-                    ON DELETE CASCADE
-                )"""
-            )
-            conn.execute(
-                """CREATE UNIQUE INDEX IF NOT EXISTS one_pending_client_tool_callback
-                ON client_tool_callbacks (thread_id, user_id) WHERE status = 'pending'"""
-            )
-            conn.execute(
-                """CREATE TABLE IF NOT EXISTS approval_checkpoints (
-                thread_id TEXT NOT NULL,
-                user_id TEXT NOT NULL,
-                turn_id TEXT NOT NULL,
-                checkpoint TEXT NOT NULL,
-                PRIMARY KEY (thread_id, user_id, turn_id),
-                FOREIGN KEY (thread_id, user_id, turn_id)
-                    REFERENCES thread_turns (thread_id, user_id, id) ON DELETE CASCADE
-                )"""
-            )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS threads_by_user ON threads (user_id, created_at, id)"
-            )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS items_by_thread ON items (thread_id, user_id, created_at, id)"
-            )
+            conn.execute("BEGIN IMMEDIATE")
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
+                # Version zero includes empty files and the pre-package example schema.
+                self._create_schema(conn)
+                conn.execute("PRAGMA user_version = 1")
+            elif version != _SCHEMA_VERSION:
+                raise ValueError(
+                    f"Unsupported Turnspan SQLite schema version {version}."
+                )
+
+    @staticmethod
+    def _create_schema(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS attachment_records (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            data TEXT NOT NULL
+            )"""
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS threads (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            data TEXT NOT NULL,
+            UNIQUE (id, user_id)
+            )"""
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS items (
+            id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            data TEXT NOT NULL,
+            FOREIGN KEY (thread_id, user_id) REFERENCES threads (id, user_id)
+                ON DELETE CASCADE
+            )"""
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS thread_turns (
+            id TEXT NOT NULL,
+            thread_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            state TEXT NOT NULL,
+            is_current INTEGER NOT NULL CHECK (is_current IN (0, 1)),
+            PRIMARY KEY (thread_id, user_id, id),
+            FOREIGN KEY (thread_id, user_id) REFERENCES threads (id, user_id)
+                ON DELETE CASCADE
+            )"""
+        )
+        conn.execute(
+            """CREATE UNIQUE INDEX IF NOT EXISTS one_current_turn
+            ON thread_turns (thread_id, user_id) WHERE is_current = 1"""
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS client_tool_callbacks (
+            id TEXT NOT NULL,
+            thread_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('pending', 'completed', 'cancelled')),
+            turn_id TEXT NOT NULL,
+            invocation TEXT NOT NULL,
+            PRIMARY KEY (thread_id, user_id, id),
+            FOREIGN KEY (thread_id, user_id) REFERENCES threads (id, user_id)
+                ON DELETE CASCADE,
+            FOREIGN KEY (thread_id, user_id, turn_id) REFERENCES thread_turns (thread_id, user_id, id)
+                ON DELETE CASCADE
+            )"""
+        )
+        conn.execute(
+            """CREATE UNIQUE INDEX IF NOT EXISTS one_pending_client_tool_callback
+            ON client_tool_callbacks (thread_id, user_id) WHERE status = 'pending'"""
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS approval_checkpoints (
+            thread_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            turn_id TEXT NOT NULL,
+            checkpoint TEXT NOT NULL,
+            PRIMARY KEY (thread_id, user_id, turn_id),
+            FOREIGN KEY (thread_id, user_id, turn_id)
+                REFERENCES thread_turns (thread_id, user_id, id) ON DELETE CASCADE
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS threads_by_user ON threads (user_id, created_at, id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS items_by_thread ON items (thread_id, user_id, created_at, id)"
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS approval_receipts (
+            thread_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            parent_turn_id TEXT NOT NULL,
+            successor_turn_id TEXT NOT NULL,
+            decisions TEXT NOT NULL,
+            checkpoint TEXT,
+            PRIMARY KEY (thread_id, user_id, parent_turn_id),
+            UNIQUE (thread_id, user_id, successor_turn_id),
+            FOREIGN KEY (thread_id, user_id, parent_turn_id)
+                REFERENCES thread_turns (thread_id, user_id, id) ON DELETE CASCADE,
+            FOREIGN KEY (thread_id, user_id, successor_turn_id)
+                REFERENCES thread_turns (thread_id, user_id, id) ON DELETE CASCADE
+            )"""
+        )
+
+    @staticmethod
+    def _load_thread(
+        conn: sqlite3.Connection, thread_id: str, user_id: str
+    ) -> ThreadMetadata:
+        row = conn.execute(
+            "SELECT data FROM threads WHERE id = ? AND user_id = ?",
+            (thread_id, user_id),
+        ).fetchone()
+        if row is None:
+            raise NotFoundError(f"Thread {thread_id} not found")
+        return _ThreadData.model_validate_json(row[0]).thread
 
     @_on_worker
     def load_thread(self, thread_id: str, context: TContext) -> ThreadMetadata:
-        with closing(self._create_connection()) as conn, conn:
-            thread_cursor = conn.execute(
-                "SELECT data FROM threads WHERE id = ? AND user_id = ?",
-                (thread_id, context.user_id),
-            ).fetchone()
-            if thread_cursor is None:
-                raise NotFoundError(f"Thread {thread_id} not found")
-
-            return ThreadData.model_validate_json(thread_cursor[0]).thread
+        with closing(self._create_connection()) as conn:
+            return self._load_thread(conn, thread_id, context.user_id)
 
     @_on_worker
     def create_attachment_record(
@@ -363,7 +402,7 @@ class SQLiteThreadStore[TContext: UserContext](
                     (
                         *scope,
                         _sort_timestamp(create_thread.created_at),
-                        ThreadData(thread=create_thread).model_dump_json(),
+                        _ThreadData(thread=create_thread).model_dump_json(),
                     ),
                 )
                 if not inserted.rowcount:
@@ -394,6 +433,11 @@ class SQLiteThreadStore[TContext: UserContext](
         continuing: bool = False,
     ) -> None:
         scope = (thread_id, user_id)
+        conn.execute(
+            """UPDATE approval_receipts SET checkpoint = NULL
+            WHERE thread_id = ? AND user_id = ? AND checkpoint IS NOT NULL""",
+            scope,
+        )
         conn.execute(
             """UPDATE thread_turns SET is_current = 0, state = CASE
                 WHEN state IN (?, ?, ?) THEN ? ELSE state END
@@ -462,14 +506,28 @@ class SQLiteThreadStore[TContext: UserContext](
             (state, *scope),
         )
 
-    @_on_worker
-    def start_turn(self, thread_id: str, turn_id: str, context: TContext) -> None:
+    async def start_turn(self, thread_id: str, turn_id: str, context: TContext) -> None:
+        await _run_sqlite(
+            self._operations,
+            partial(self._start_turn, thread_id, turn_id, context),
+            abandon=partial(self._cancel_started_turn, thread_id, turn_id, context),
+        )
+
+    def _start_turn(self, thread_id: str, turn_id: str, context: TContext) -> None:
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             scope = (thread_id, context.user_id, turn_id)
             if self._require_current_turn(conn, *scope) != TurnState.ACCEPTED:
                 raise ConflictError("Only an accepted turn can start")
             self._write_turn_state(conn, scope, TurnState.RUNNING)
+            self._clear_approval_input(conn, scope)
+
+    def _cancel_started_turn(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> None:
+        # Only a successful start whose caller was cancelled reaches this path.
+        with suppress(NotFoundError):
+            self._finish_turn(thread_id, turn_id, TurnOutcome.CANCELLED, context)
 
     @_on_worker
     def require_current_turn(
@@ -523,6 +581,13 @@ class SQLiteThreadStore[TContext: UserContext](
             state, is_current = turn
             if only_accepted and state is not TurnState.ACCEPTED:
                 return state
+            if (
+                is_current
+                and state is TurnState.RUNNING
+                and outcome is TurnOutcome.COMPLETED
+                and self._has_pending_input(conn, scope)
+            ):
+                outcome = TurnOutcome.WAITING
             next_state = finish_turn_state(state, outcome, is_current=is_current)
             if next_state is state:
                 return state
@@ -530,8 +595,38 @@ class SQLiteThreadStore[TContext: UserContext](
                 self._cancel_pending_callbacks(
                     conn, thread_id, context.user_id, turn_id=turn_id
                 )
+                self._clear_approval_input(conn, scope)
             self._write_turn_state(conn, scope, next_state)
             return next_state
+
+    @staticmethod
+    def _clear_approval_input(
+        conn: sqlite3.Connection, scope: tuple[str, str, str]
+    ) -> None:
+        conn.execute(
+            """UPDATE approval_receipts SET checkpoint = NULL
+            WHERE thread_id = ? AND user_id = ? AND successor_turn_id = ?
+                AND checkpoint IS NOT NULL""",
+            scope,
+        )
+
+    @staticmethod
+    def _has_pending_input(
+        conn: sqlite3.Connection, scope: tuple[str, str, str]
+    ) -> bool:
+        return (
+            conn.execute(
+                """SELECT 1 FROM client_tool_callbacks
+            WHERE thread_id = ? AND user_id = ? AND turn_id = ? AND status = 'pending'
+            UNION ALL
+            SELECT 1 FROM items WHERE thread_id = ? AND user_id = ?
+                AND json_extract(data, '$.form_turn_id') = ?
+                AND json_extract(data, '$.item.status') = 'pending'
+            LIMIT 1""",
+                (*scope, *scope),
+            ).fetchone()
+            is not None
+        )
 
     @_on_worker
     def pause_for_approval(
@@ -545,17 +640,7 @@ class SQLiteThreadStore[TContext: UserContext](
             conn.execute("BEGIN IMMEDIATE")
             scope = (thread_id, context.user_id, turn_id)
             self._require_running_turn(conn, *scope)
-            pending = conn.execute(
-                """SELECT 1 FROM client_tool_callbacks
-                WHERE thread_id = ? AND user_id = ? AND turn_id = ? AND status = 'pending'
-                UNION ALL
-                SELECT 1 FROM items WHERE thread_id = ? AND user_id = ?
-                    AND json_extract(data, '$.form_turn_id') = ?
-                    AND json_extract(data, '$.item.status') = 'pending'
-                LIMIT 1""",
-                (*scope, *scope),
-            ).fetchone()
-            if pending is not None:
+            if self._has_pending_input(conn, scope):
                 raise ConflictError("The turn already has another pending input")
             conn.execute(
                 """INSERT INTO approval_checkpoints (thread_id, user_id, turn_id, checkpoint)
@@ -599,7 +684,7 @@ class SQLiteThreadStore[TContext: UserContext](
         context: TContext,
         *,
         next_turn_id: str,
-    ) -> ApprovalCheckpoint:
+    ) -> ApprovalReceipt:
         return await _run_sqlite(
             self._operations,
             partial(
@@ -609,9 +694,6 @@ class SQLiteThreadStore[TContext: UserContext](
                 dict(decisions),
                 context,
                 next_turn_id=next_turn_id,
-            ),
-            abandon=partial(
-                self._abandon_accepted_turn, thread_id, next_turn_id, context
             ),
         )
 
@@ -623,14 +705,69 @@ class SQLiteThreadStore[TContext: UserContext](
         context: TContext,
         *,
         next_turn_id: str,
-    ) -> ApprovalCheckpoint:
+    ) -> ApprovalReceipt:
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             scope = (thread_id, context.user_id)
+            self._require_thread(conn, *scope)
+            existing = conn.execute(
+                """SELECT receipt.successor_turn_id, receipt.decisions, turn.state
+                FROM approval_receipts AS receipt
+                JOIN thread_turns AS turn ON turn.thread_id = receipt.thread_id
+                    AND turn.user_id = receipt.user_id AND turn.id = receipt.successor_turn_id
+                WHERE receipt.thread_id = ? AND receipt.user_id = ?
+                    AND receipt.parent_turn_id = ?""",
+                (*scope, turn_id),
+            ).fetchone()
+            if existing is not None:
+                if any(type(decision) is not bool for decision in decisions.values()):
+                    raise InvalidOperationError("Approval decisions must be booleans.")
+                if _APPROVAL_DECISIONS.validate_json(existing[1]) != decisions:
+                    raise ConflictError("The approval already has different decisions.")
+                return ApprovalReceipt(turn_id, existing[0], TurnState(existing[2]))
+
             checkpoint = self._require_pending_approval(conn, *scope, turn_id)
             validate_approval_decisions(checkpoint, decisions)
             self._replace_current_turn(conn, *scope, next_turn_id, continuing=True)
-            return checkpoint
+            conn.execute(
+                """INSERT INTO approval_receipts (
+                    thread_id, user_id, parent_turn_id, successor_turn_id, decisions, checkpoint
+                ) VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    *scope,
+                    turn_id,
+                    next_turn_id,
+                    _APPROVAL_DECISIONS.dump_json(dict(decisions)).decode("utf-8"),
+                    checkpoint.model_dump_json(),
+                ),
+            )
+            return ApprovalReceipt(turn_id, next_turn_id, TurnState.ACCEPTED)
+
+    @_on_worker
+    def load_accepted_approval(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> ApprovalTurn:
+        with closing(self._create_connection()) as conn, conn:
+            conn.execute("BEGIN")
+            scope = (thread_id, context.user_id, turn_id)
+            self._require_thread(conn, thread_id, context.user_id)
+            row = conn.execute(
+                """SELECT parent_turn_id, decisions, checkpoint FROM approval_receipts
+                WHERE thread_id = ? AND user_id = ? AND successor_turn_id = ?""",
+                scope,
+            ).fetchone()
+            if row is None:
+                raise NotFoundError("Approval successor not found")
+            if (
+                row[2] is None
+                or self._require_current_turn(conn, *scope) != TurnState.ACCEPTED
+            ):
+                raise ConflictError("The approval successor is no longer accepted.")
+            return ApprovalTurn(
+                row[0],
+                ApprovalCheckpoint.model_validate_json(row[2]),
+                MappingProxyType(_APPROVAL_DECISIONS.validate_json(row[1])),
+            )
 
     @_on_worker
     def patch_thread(
@@ -650,12 +787,12 @@ class SQLiteThreadStore[TContext: UserContext](
             ).fetchone()
             if row is None:
                 raise NotFoundError(f"Thread {thread_id} not found")
-            current = ThreadData.model_validate_json(row[0]).thread
+            current = _ThreadData.model_validate_json(row[0]).thread
             updated = apply_thread_patch(current, patch)
             conn.execute(
                 "UPDATE threads SET data = ? WHERE id = ? AND user_id = ?",
                 (
-                    ThreadData(thread=updated).model_dump_json(),
+                    _ThreadData(thread=updated).model_dump_json(),
                     thread_id,
                     context.user_id,
                 ),
@@ -718,7 +855,7 @@ class SQLiteThreadStore[TContext: UserContext](
 
             items_cursor = conn.execute(query, params)
             items = [
-                ItemData.model_validate_json(item[0]).item for item in items_cursor
+                _ItemData.model_validate_json(item[0]).item for item in items_cursor
             ]
             has_more = len(items) > limit
             next_after: str | None = None
@@ -766,7 +903,7 @@ class SQLiteThreadStore[TContext: UserContext](
             threads_cursor = conn.execute(query, params).fetchall()
             result = []
             for data in threads_cursor:
-                thread = ThreadData.model_validate_json(data[0]).thread
+                thread = _ThreadData.model_validate_json(data[0]).thread
                 result.append(thread)
             next_after = None
             has_more = len(result) > limit
@@ -815,7 +952,7 @@ class SQLiteThreadStore[TContext: UserContext](
                 item.id,
                 *scope,
                 _sort_timestamp(item.created_at),
-                ItemData(
+                _ItemData(
                     item=item,
                     form_turn_id=turn_id
                     if isinstance(item, StructuredInputItem)
@@ -915,7 +1052,7 @@ class SQLiteThreadStore[TContext: UserContext](
                     thread_id,
                     context.user_id,
                     _sort_timestamp(item.created_at),
-                    ItemData(item=item, form_turn_id=form_turn_id).model_dump_json(),
+                    _ItemData(item=item, form_turn_id=form_turn_id).model_dump_json(),
                 ),
             )
             if not saved.rowcount:
@@ -979,13 +1116,13 @@ class SQLiteThreadStore[TContext: UserContext](
     async def claim_pending_item(
         self,
         thread_id: str,
-        expected: PendingTurnItem,
-        replacement: PendingTurnItem,
+        expected: StructuredInputItem,
+        replacement: StructuredInputItem,
         context: TContext,
         *,
         next_turn_id: str | None = None,
-    ) -> ClientToolInvocation | None:
-        return await _run_sqlite(
+    ) -> None:
+        await _run_sqlite(
             self._operations,
             partial(
                 self._claim_pending_item,
@@ -1005,71 +1142,133 @@ class SQLiteThreadStore[TContext: UserContext](
     def _claim_pending_item(
         self,
         thread_id: str,
-        expected: PendingTurnItem,
-        replacement: PendingTurnItem,
+        expected: StructuredInputItem,
+        replacement: StructuredInputItem,
         context: TContext,
         *,
-        next_turn_id: str | None,
-    ) -> ClientToolInvocation | None:
+        next_turn_id: str | None = None,
+    ) -> None:
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
-            scope = (thread_id, context.user_id)
-            self._require_thread(conn, *scope)
-            params = (expected.id, *scope)
-            row = conn.execute(
-                "SELECT data FROM items WHERE id = ? AND thread_id = ? AND user_id = ?",
-                params,
+            user_id = context.user_id
+            self._require_thread(conn, thread_id, user_id)
+            stored = self._load_item_data(conn, thread_id, user_id, expected.id)
+            self._apply_pending_claim(
+                conn, thread_id, user_id, stored, expected, replacement, next_turn_id
+            )
+
+    def _apply_pending_claim(
+        self,
+        conn: sqlite3.Connection,
+        thread_id: str,
+        user_id: str,
+        stored: _ItemData,
+        expected: PendingTurnItem,
+        replacement: PendingTurnItem,
+        next_turn_id: str | None,
+    ) -> ClientToolInvocation | None:
+        scope = (thread_id, user_id)
+        params = (expected.id, *scope)
+        validate_pending_claim(stored.item, expected, replacement)
+        invocation = None
+        if isinstance(expected, StructuredInputItem):
+            active = conn.execute(
+                """SELECT id FROM thread_turns WHERE thread_id = ? AND user_id = ?
+                AND is_current = 1 AND state IN (?, ?)""",
+                (*scope, TurnState.ACCEPTED, TurnState.RUNNING),
             ).fetchone()
-            if row is None:
-                raise NotFoundError(
-                    f"Item {expected.id} not found in thread {thread_id}"
+            if active is not None and active[0] != stored.form_turn_id:
+                raise ConflictError("A newer reply is active on this thread")
+        else:
+            if next_turn_id is None:
+                raise ValueError("A client tool claim requires a continuation turn ID")
+            claimed = conn.execute(
+                """UPDATE client_tool_callbacks SET status = 'completed',
+                    invocation = json_set(invocation, '$.continuation_turn_id', ?)
+                WHERE id = ? AND thread_id = ? AND user_id = ? AND status = 'pending'
+                RETURNING turn_id, invocation""",
+                (next_turn_id, *params),
+            ).fetchone()
+            if claimed is None:
+                raise ConflictError("The client tool callback is no longer pending")
+            if self._require_current_turn(conn, *scope, claimed[0]) not in (
+                TurnState.RUNNING,
+                TurnState.WAITING,
+            ):
+                raise ConflictError(
+                    "The client tool callback no longer owns this thread"
+                )
+            invocation = ClientToolInvocation.model_validate_json(claimed[1])
+        conn.execute(
+            "UPDATE items SET data = ? WHERE id = ? AND thread_id = ? AND user_id = ?",
+            (_ItemData(item=replacement).model_dump_json(), *params),
+        )
+        if next_turn_id is not None:
+            self._replace_current_turn(
+                conn,
+                *scope,
+                next_turn_id,
+                continuing=isinstance(expected, ClientToolCallItem),
+            )
+        return invocation
+
+    async def claim_client_tool(
+        self,
+        thread_id: str,
+        item_id: str,
+        output: Any,
+        context: TContext,
+        *,
+        next_turn_id: str,
+    ) -> tuple[ThreadMetadata, ClientToolCallItem, ClientToolInvocation]:
+        return await _run_sqlite(
+            self._operations,
+            partial(
+                self._claim_client_tool,
+                thread_id,
+                item_id,
+                output,
+                context,
+                next_turn_id,
+            ),
+            abandon=partial(
+                self._abandon_accepted_turn, thread_id, next_turn_id, context
+            ),
+        )
+
+    def _claim_client_tool(
+        self,
+        thread_id: str,
+        item_id: str,
+        output: Any,
+        context: TContext,
+        next_turn_id: str,
+    ) -> tuple[ThreadMetadata, ClientToolCallItem, ClientToolInvocation]:
+        with closing(self._create_connection()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            user_id = context.user_id
+            thread = self._load_thread(conn, thread_id, user_id)
+            status = self._callback_status(conn, thread_id, user_id, item_id)
+            if status is None:
+                raise NotFoundError("Client tool callback not found")
+            if status != "pending":
+                raise ConflictError("The client tool call is no longer pending.")
+            stored = self._load_item_data(conn, thread_id, user_id, item_id)
+            item = stored.item
+            if not isinstance(item, ClientToolCallItem):
+                raise InvalidOperationError(
+                    "The requested item does not accept a client tool result."
                 )
 
-            stored = ItemData.model_validate_json(row[0])
-            validate_pending_claim(stored.item, expected, replacement)
-            invocation = None
-            if isinstance(expected, StructuredInputItem):
-                active = conn.execute(
-                    """SELECT id FROM thread_turns WHERE thread_id = ? AND user_id = ?
-                    AND is_current = 1 AND state IN (?, ?)""",
-                    (*scope, TurnState.ACCEPTED, TurnState.RUNNING),
-                ).fetchone()
-                if active is not None and active[0] != stored.form_turn_id:
-                    raise ConflictError("A newer reply is active on this thread")
-            else:
-                if next_turn_id is None:
-                    raise ValueError(
-                        "A client tool claim requires a continuation turn ID"
-                    )
-                claimed = conn.execute(
-                    """UPDATE client_tool_callbacks SET status = 'completed',
-                        invocation = json_set(invocation, '$.continuation_turn_id', ?)
-                    WHERE id = ? AND thread_id = ? AND user_id = ? AND status = 'pending'
-                    RETURNING turn_id, invocation""",
-                    (next_turn_id, *params),
-                ).fetchone()
-                if claimed is None:
-                    raise ConflictError("The client tool callback is no longer pending")
-                if self._require_current_turn(conn, *scope, claimed[0]) not in (
-                    TurnState.RUNNING,
-                    TurnState.WAITING,
-                ):
-                    raise ConflictError(
-                        "The client tool callback no longer owns this thread"
-                    )
-                invocation = ClientToolInvocation.model_validate_json(claimed[1])
-            conn.execute(
-                "UPDATE items SET data = ? WHERE id = ? AND thread_id = ? AND user_id = ?",
-                (ItemData(item=replacement).model_dump_json(), *params),
+            completed = item.model_copy(
+                update={"output": output, "status": "completed"}
             )
-            if next_turn_id is not None:
-                self._replace_current_turn(
-                    conn,
-                    *scope,
-                    next_turn_id,
-                    continuing=isinstance(expected, ClientToolCallItem),
-                )
-            return invocation
+            invocation = self._apply_pending_claim(
+                conn, thread_id, user_id, stored, item, completed, next_turn_id
+            )
+            if invocation is None:
+                raise RuntimeError("A client tool claim must return its invocation.")
+            return thread, completed, invocation
 
     async def truncate_after(
         self,
@@ -1114,7 +1313,7 @@ class SQLiteThreadStore[TContext: UserContext](
             ).fetchone()
             if row is None:
                 raise NotFoundError(f"Item {item_id} not found in thread {thread_id}")
-            item = ItemData.model_validate_json(row[0]).item
+            item = _ItemData.model_validate_json(row[0]).item
             if not isinstance(item, UserMessageItem):
                 raise ConflictError("A retry must start from a user message")
             if next_turn_id is not None:
@@ -1136,16 +1335,22 @@ class SQLiteThreadStore[TContext: UserContext](
         if row is None:
             raise NotFoundError(f"Thread {thread_id} not found")
 
+    @staticmethod
+    def _load_item_data(
+        conn: sqlite3.Connection, thread_id: str, user_id: str, item_id: str
+    ) -> _ItemData:
+        row = conn.execute(
+            "SELECT data FROM items WHERE id = ? AND thread_id = ? AND user_id = ?",
+            (item_id, thread_id, user_id),
+        ).fetchone()
+        if row is None:
+            raise NotFoundError(f"Item {item_id} not found in thread {thread_id}")
+        return _ItemData.model_validate_json(row[0])
+
     @_on_worker
     def load_item(self, thread_id: str, item_id: str, context: TContext) -> ThreadItem:
-        with closing(self._create_connection()) as conn, conn:
-            cursor = conn.execute(
-                "SELECT data FROM items WHERE id = ? AND thread_id = ? AND user_id = ?",
-                (item_id, thread_id, context.user_id),
-            ).fetchone()
-            if cursor is None:
-                raise NotFoundError(f"Item {item_id} not found in thread {thread_id}")
-            return ItemData.model_validate_json(cursor[0]).item
+        with closing(self._create_connection()) as conn:
+            return self._load_item_data(conn, thread_id, context.user_id, item_id).item
 
     @_on_worker
     def delete_thread(self, thread_id: str, context: TContext) -> None:

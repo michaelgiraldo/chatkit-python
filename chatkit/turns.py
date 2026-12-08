@@ -1,9 +1,9 @@
 """Typed inputs and outcomes for a server turn."""
 
-from collections.abc import Mapping
+from collections.abc import AsyncIterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Literal
+from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -17,6 +17,35 @@ from .models import (
     WidgetItem,
     WorkflowItem,
 )
+from .widget_models import WidgetRoot
+
+
+@dataclass(frozen=True, slots=True)
+class TextReply:
+    """Send a complete reply or stream text from one async iterable."""
+
+    text: str | AsyncIterable[str]
+
+
+class WidgetBuilder(Protocol):
+    """A typed builder capable of producing a canonical widget root."""
+
+    def build(self) -> WidgetRoot: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ShowWidget:
+    """Save and show a new widget in the turn's thread."""
+
+    widget: WidgetRoot | WidgetBuilder
+
+
+@dataclass(frozen=True, slots=True)
+class ReplaceWidget:
+    """Replace a widget already saved in the turn's thread."""
+
+    item: WidgetItem
+    widget: WidgetRoot | WidgetBuilder
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,9 +106,10 @@ class ApprovalRequired:
     checkpoint: ApprovalCheckpoint = field(repr=False)
 
 
-type ResponderEvent = (
+type _ExecutionEvent = (
     ThreadStreamEvent | PersistWorkflow | ClientToolRequest | ApprovalRequired
 )
+type ResponderEvent = _ExecutionEvent | TextReply | ShowWidget | ReplaceWidget
 
 
 @dataclass(frozen=True, slots=True)

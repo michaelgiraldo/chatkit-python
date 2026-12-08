@@ -71,7 +71,7 @@ In `begin_turn`, reload each owner-scoped record inside the admission
 transaction and use
 [`bind_attachment`](../api/chatkit/attachments.md#chatkit.attachments.bind_attachment)
 to verify it still matches. Save the bound record, message, and turn in that
-transaction. The [SQLite store](../examples/sqlite_thread_store.py) shows the
+transaction. The [SQLite store](../api/chatkit/sqlite.md) shows the
 record and message writes together. A rejected message does not consume the
 upload.
 
@@ -308,9 +308,9 @@ const chatkit = useChatKit({
 
 This maps to `ChatKitOptions.composer.dictation`.
 
-### Implement `ChatKitServer.transcribe`
+### Register a transcriber
 
-When dictation is enabled, the client records audio and sends it to your backend for transcription. Implement `ChatKitServer.transcribe` to accept audio input and return a transcription result.
+When dictation is enabled, the client records audio and sends it to your backend for transcription. Pass an async callback as `transcriber=transcribe` when constructing the server.
 
 The recording format depends on the browser. The raw MIME type is available as
 `audio_input.mime_type`, for example `"audio/webm;codecs=opus"`. Use
@@ -329,7 +329,7 @@ client = AsyncOpenAI()
 
 
 async def transcribe(
-    self, audio_input: AudioInput, context: RequestContext
+    audio_input: AudioInput, context: RequestContext
 ) -> TranscriptionResult:
     ext = {
         "audio/webm": "webm",

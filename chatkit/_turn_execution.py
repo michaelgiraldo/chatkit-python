@@ -6,17 +6,10 @@ from typing import TYPE_CHECKING
 
 from ._stream import _closing_stream
 from ._turn_events import deliver_turn_events
-from .events import (
-    ErrorEvent,
-    ThreadItemDoneEvent,
-    ThreadItemRemovedEvent,
-    ThreadItemReplacedEvent,
-    ThreadStreamEvent,
-)
+from .events import ErrorEvent, ThreadItemReplacedEvent, ThreadStreamEvent
 from .logger import logger
-from .models import ClientToolCallItem, StructuredInputItem
-from .store import NotFoundError, ThreadStore, TurnSupersededError
-from .turns import Turn, TurnOutcome, TurnState
+from .store import ConflictError, NotFoundError, ThreadStore, TurnSupersededError
+from .turns import ApprovalTurn, Turn, TurnOutcome, TurnState
 
 if TYPE_CHECKING:
     from .server import ChatKitServer
@@ -45,12 +38,17 @@ async def run_turn[TContext](
     form_update: ThreadItemReplacedEvent | None,
 ) -> AsyncIterator[ThreadStreamEvent]:
     outcome = TurnOutcome.COMPLETED
-    pending_inputs: set[str] = set()
-    started = False
     thread, turn_id, context = turn.thread, turn.id, turn.context
+    # Only the stream that wins start may finish this turn.
     try:
         await server.store.start_turn(thread.id, turn_id, context)
-        started = True
+    except TurnSupersededError, NotFoundError:
+        return
+    except ConflictError:
+        if isinstance(turn.input, ApprovalTurn):
+            return
+        raise
+    try:
         for event in initial_events or ():
             await server.store.require_current_turn(thread.id, turn_id, context)
             yield event
@@ -60,30 +58,14 @@ async def run_turn[TContext](
                 thread,
                 turn_id,
                 context,
-                lambda: server.respond(turn),
+                lambda: server._response_events(turn),
                 form_update=form_update,
             )
         ) as events:
             async for event in events:
-                match event:
-                    case ErrorEvent():
-                        outcome = TurnOutcome.FAILED
-                    case (
-                        ThreadItemDoneEvent(item=item)
-                        | ThreadItemReplacedEvent(item=item)
-                    ):
-                        if (
-                            isinstance(item, (ClientToolCallItem, StructuredInputItem))
-                            and item.status == "pending"
-                        ):
-                            pending_inputs.add(item.id)
-                        else:
-                            pending_inputs.discard(item.id)
-                    case ThreadItemRemovedEvent(item_id=item_id):
-                        pending_inputs.discard(item_id)
+                if isinstance(event, ErrorEvent):
+                    outcome = TurnOutcome.FAILED
                 yield event
-        if outcome is TurnOutcome.COMPLETED and pending_inputs:
-            outcome = TurnOutcome.WAITING
     except TurnSupersededError, NotFoundError:
         outcome = TurnOutcome.SUPERSEDED
     except asyncio.CancelledError, GeneratorExit:
@@ -94,12 +76,11 @@ async def run_turn[TContext](
         raise
     finally:
         state = await settle(outcome)
-        if started:
-            if state is None or state is TurnState.SUPERSEDED:
-                outcome = TurnOutcome.SUPERSEDED
-            elif state is TurnState.WAITING:
-                outcome = TurnOutcome.WAITING
-            try:
-                await server.on_turn_finished(turn, outcome)
-            except Exception:
-                logger.exception("Error in on_turn_finished")
+        if state is None or state is TurnState.SUPERSEDED:
+            outcome = TurnOutcome.SUPERSEDED
+        elif state is TurnState.WAITING:
+            outcome = TurnOutcome.WAITING
+        try:
+            await server.on_turn_finished(turn, outcome)
+        except Exception:
+            logger.exception("Error in on_turn_finished")

@@ -1,6 +1,7 @@
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from .errors import InvalidOperationError, UnsupportedOperationError
@@ -13,7 +14,13 @@ from .models import (
     ThreadStatus,
     UserMessageItem,
 )
-from .turns import ApprovalCheckpoint, ClientToolInvocation, TurnOutcome, TurnState
+from .turns import (
+    ApprovalCheckpoint,
+    ApprovalTurn,
+    ClientToolInvocation,
+    TurnOutcome,
+    TurnState,
+)
 
 if TYPE_CHECKING:
     from .attachments import ReadyAttachment
@@ -203,7 +210,8 @@ class ThreadStore[TContext = Any](ABC):
 
         Cancellation before start records abandonment. Previously finalized and
         superseded turns keep their state even when their producers finish later.
-        A current turn that stops without waiting cancels its pending callback.
+        A completed turn with persisted pending input waits. A current turn
+        that stops without waiting cancels its pending callback.
         """
         pass
 
@@ -293,7 +301,7 @@ class ThreadStore[TContext = Any](ABC):
         """Upsert a thread item by id.
 
         For client tools, use `register_client_tool_call` for registration and
-        `claim_pending_item` for completion. Reject direct writes to those
+        `claim_client_tool` for completion. Reject direct writes to those
         items and their reserved IDs. A first insertion of a user message
         has the same cancellation semantics as `add_thread_item`.
         When `turn_id` is given, verify ownership within the write transaction.
@@ -303,26 +311,18 @@ class ThreadStore[TContext = Any](ABC):
     async def claim_pending_item(
         self,
         thread_id: str,
-        expected: PendingTurnItem,
-        replacement: PendingTurnItem,
+        expected: StructuredInputItem,
+        replacement: StructuredInputItem,
         context: TContext,
         *,
         next_turn_id: str | None = None,
-    ) -> ClientToolInvocation | None:
-        """Atomically replace a pending item if its stored value matches `expected`.
+    ) -> None:
+        """Atomically complete the pending form if it still matches `expected`.
 
-        The replacement must complete the same thread item. A client tool claim
-        requires `next_turn_id` and a registered pending callback with a current
-        owner. Save its result and the accepted continuation turn in the same
-        transaction and return the private invocation linked to that turn.
-        A structured input claim returns `None`. Record which turn issued a
-        form. If a different turn is ACCEPTED or RUNNING, reject the claim
-        with `ConflictError` in the same transaction, leaving the form pending.
-        A form with no recorded owner can be claimed when the thread is idle.
-
-        Raise `ConflictError` on stale or closed state and `NotFoundError` for
-        an unavailable item or thread. Commit the claim before starting inference.
-        Stores that accept ordinary messages can leave this operation unsupported.
+        Record which turn issued a form. If a different turn is ACCEPTED or
+        RUNNING, reject the claim in the same transaction and leave the form
+        pending. A form with no recorded owner can be claimed when the thread
+        is idle. Accept a supplied successor turn in the same transaction.
         """
         raise UnsupportedOperationError("Pending input is unavailable.")
 
@@ -380,16 +380,20 @@ class ClientToolThreadStore[TContext = Any](ThreadStore[TContext]):
     """Thread store that owns browser tool callbacks and their private state."""
 
     @abstractmethod
-    async def claim_pending_item(
+    async def claim_client_tool(
         self,
         thread_id: str,
-        expected: PendingTurnItem,
-        replacement: PendingTurnItem,
+        item_id: str,
+        output: Any,
         context: TContext,
         *,
-        next_turn_id: str | None = None,
-    ) -> ClientToolInvocation | None:
-        """Atomically claim a pending item and its continuation as specified by ThreadStore."""
+        next_turn_id: str,
+    ) -> tuple[ThreadMetadata, ClientToolCallItem, ClientToolInvocation]:
+        """Find and claim the exact pending callback in a single transaction.
+
+        Scope the thread and item to the caller. Save the completed item and
+        accepted successor together and return their execution context.
+        """
         pass
 
     @abstractmethod
@@ -456,6 +460,15 @@ def validate_approval_decisions(
         )
 
 
+@dataclass(frozen=True, slots=True)
+class ApprovalReceipt:
+    """The durable result of a review submission, without private run state."""
+
+    parent_turn_id: str
+    turn_id: str
+    state: TurnState
+
+
 class ApprovalThreadStore[TContext = Any](ThreadStore[TContext]):
     """Thread store that persists private checkpoints and admits approval turns."""
 
@@ -494,13 +507,22 @@ class ApprovalThreadStore[TContext = Any](ThreadStore[TContext]):
         context: TContext,
         *,
         next_turn_id: str,
-    ) -> ApprovalCheckpoint:
-        """Consume the exact current approval and atomically accept its successor.
+    ) -> ApprovalReceipt:
+        """Consume the exact approval and persist its executable successor.
 
-        Validate owner scope, original turn, and decisions inside the transaction.
-        Raise `ConflictError` for stale approvals or reused turn IDs, and
-        `InvalidOperationError` for invalid decisions. An unsuccessful claim
-        leaves the checkpoint and turn state unchanged.
+        A repeat with the same decisions returns the original receipt and its
+        current state. Reject another set of decisions. Validate the scope,
+        predecessor and successor inside the transaction.
+        """
+        pass
+
+    @abstractmethod
+    async def load_accepted_approval(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> ApprovalTurn:
+        """Read the private input of a current, accepted approval successor.
+
+        Read before `start_turn`, which remains the exclusive execution claim.
         """
         pass
 

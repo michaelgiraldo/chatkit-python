@@ -1,6 +1,7 @@
 """Assemble example routes around the SDK's FastAPI adapter."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
@@ -13,6 +14,13 @@ from chatkit.protocol import parse_request
 from chatkit.server import ChatKitServer
 
 _DEMO_PAGE = Path(__file__).with_name("quickstart.html")
+
+
+@dataclass(frozen=True, slots=True)
+class DemoContext:
+    """The local demo runs as a single synthetic visitor."""
+
+    user_id: str = "local-demo"
 
 
 def create_example_app[TContext](

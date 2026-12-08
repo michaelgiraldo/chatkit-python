@@ -166,7 +166,6 @@ async def get_selected_canvas_nodes(ctx: ToolContext[AgentContext]) -> None:
         ctx,
         name="get_selected_canvas_nodes",
         arguments={"project": my_project()},
-        continuation="local",
     )
 
 
@@ -255,6 +254,15 @@ responder can yield `ClientToolRequest(item=display_item, call_id=provider_call_
 and supply a `ClientToolContinuation` if its adapter needs private state.
 
 ### Build the next model request
+
+With [`AgentResponder`](respond-to-user-message.md#generate-a-response-using-your-model),
+Turnspan prepares the native follow-up automatically. Browser tools use local
+replay by default. To use stored Responses instead, set
+`client_tool_continuation="responses"` when constructing the responder and
+enable response storage in the agent's model settings. Use a custom
+responder if your app supplies a provider-managed conversation ID.
+
+For a custom responder:
 
 Use `prepare_client_tool_run(turn.input)` to build keyword arguments for the
 next OpenAI runner call. It uses the original model `call_id` and preserves

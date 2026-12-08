@@ -2,9 +2,9 @@ from uuid import uuid4
 
 from chatkit.attachments import ReadyAttachment
 from chatkit.models import Attachment, ThreadMetadata
+from chatkit.sqlite import SQLiteThreadStore
 from chatkit.store import ThreadStore
 from chatkit.turns import TurnOutcome
-from docs.examples.sqlite_thread_store import SQLiteThreadStore
 from tests._types import RequestContext
 
 

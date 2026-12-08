@@ -229,11 +229,19 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
                 )
                 is TurnState.ACCEPTED
             )
-            with pytest.raises(ConflictError, match="no longer pending"):
-                await server.resume_approval(
-                    thread.id, turn.id, decisions, turn.context
+            async with await server.resume_approval(
+                thread.id, turn.id, decisions, turn.context
+            ) as duplicate:
+                assert duplicate.turn_id == resumed.turn_id
+                first_frame = await anext(resumed)
+                assert [event async for event in duplicate] == []
+                assert (
+                    await server.store.load_turn_state(
+                        thread.id, resumed.turn_id, turn.context
+                    )
+                    is TurnState.RUNNING
                 )
-            resumed_events = [event async for event in resumed]
+            resumed_events = [first_frame, *[event async for event in resumed]]
         resumed_turn, outcome, _ = server.finished[-1]
         assert isinstance(resumed_turn.input, ApprovalTurn)
         assert resumed_turn.input.parent_turn_id == turn.id
@@ -379,14 +387,15 @@ async def test_approval_becomes_claimable_only_after_responder_closes(
                 DEFAULT_CONTEXT,
             ) as continuation:
                 pass
-            assert continuation.final_state is TurnState.ABANDONED
-            with pytest.raises(ConflictError):
-                await server.resume_approval(
-                    stream.thread_id,
-                    stream.turn_id,
-                    {"example-call": True},
-                    DEFAULT_CONTEXT,
-                )
+            assert continuation.final_state is TurnState.ACCEPTED
+            receipt = await server.approve(
+                stream.thread_id,
+                stream.turn_id,
+                {"example-call": True},
+                DEFAULT_CONTEXT,
+            )
+            assert receipt.turn_id == continuation.turn_id
+            assert receipt.state is TurnState.ACCEPTED
         assert len(server.received) == 1
 
 

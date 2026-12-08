@@ -22,8 +22,8 @@ a local candidate, read the guides from that checkout.
 
 Turnspan connects the ChatKit browser component to an application-owned
 Python backend. It handles ChatKit requests, thread and widget events,
-stream cleanup, and the lifecycle of browser tools. It defines the storage
-contract for those operations, and each application supplies its store.
+stream cleanup, and the lifecycle of browser tools. It supplies a SQLite store for local and single-host applications and
+defines the contract for custom stores.
 The optional Agents SDK adapter translates model streams into ChatKit
 events and carries native model context across browser tool callbacks.
 

@@ -2,6 +2,8 @@
 
 import asyncio
 import re
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from playwright.async_api import async_playwright, expect  # pyright: ignore[reportMissingImports]
 
@@ -10,7 +12,15 @@ from docs.examples.quickstart import create_app
 
 
 async def check_browser() -> None:
-    async with serve_loopback(create_app()) as url, async_playwright() as playwright:
+    with TemporaryDirectory(prefix="chatkit-browser-") as directory:
+        await _check_browser(Path(directory) / "chatkit-demo.db")
+
+
+async def _check_browser(database: Path) -> None:
+    async with (
+        serve_loopback(create_app(database=database)) as url,
+        async_playwright() as playwright,
+    ):
         browser = await playwright.chromium.launch()
         try:
             page = await browser.new_page()

@@ -178,7 +178,7 @@ async def test_calls_action(tmp_path: Path):
             ),
         )
 
-    server = RecordingServer(tmp_path, responder, streaming_actions=True)
+    server = RecordingServer(tmp_path, responder, stream_action_names=("create_user",))
     events = await server.consume(
         ThreadsCreateReq(
             params=ThreadCreateParams(
@@ -249,7 +249,9 @@ async def test_widget_action_finalization(tmp_path: Path, outcome: TurnOutcome):
         finally:
             responder_closed.set()
 
-    server = RecordingServer(tmp_path, responder, streaming_actions=True)
+    server = RecordingServer(
+        tmp_path, responder, stream_action_names=("synthetic_action",)
+    )
     thread = ThreadMetadata(id="synthetic-action-thread", created_at=datetime.now(UTC))
     await seed_thread(server.store, thread, DEFAULT_CONTEXT)
     request = ThreadsCustomActionReq(
@@ -297,7 +299,7 @@ async def test_streaming_widget_actions_require_opt_in():
             )
         )
         with pytest.raises(
-            UnsupportedOperationError, match="Streaming actions are unavailable"
+            UnsupportedOperationError, match="This streaming action is unavailable"
         ):
             await server.process(request, DEFAULT_CONTEXT)
         begin_turn.assert_not_awaited()
