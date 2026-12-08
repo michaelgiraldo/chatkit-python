@@ -21,7 +21,7 @@ You can also install the checkout into a Python 3.14 or 3.15 virtual
 environment and start the demo with pip.
 
 ```sh
-python -m pip install '.[fastapi]'
+python -m pip install '.[fastapi]' uvicorn
 python -m uvicorn docs.examples.quickstart:app --host 127.0.0.1 --port 8000
 ```
 
@@ -40,8 +40,9 @@ python -m uvicorn docs.examples.quickstart:app --host 127.0.0.1 --port 8000
 The [runnable backend](examples/quickstart.py) receives every ChatKit
 request at `/chatkit`. Its `ChatKitServer.respond(turn)` yields events for
 a `Turn` with the thread, trigger, and request context. The widget button
-starts a `WidgetActionTurn`, handled by the same responder. The endpoint calls
-`chatkit.fastapi.process_request(server, request, context={})`. The adapter
+starts a `WidgetActionTurn`, handled by the same responder. The
+[shared app factory](examples/demo_app.py) handles the HTTP route and passes
+the parsed request and app context to `chatkit.fastapi.process_operation`. The adapter
 closes streams on disconnect and returns JSON errors for invalid requests,
 missing resources, and conflicting thread state.
 [Server integration guide](guides/respond-to-user-message.md)
@@ -76,6 +77,11 @@ curl --no-buffer --fail-with-body http://127.0.0.1:8000/chatkit \
 Look for a `thread.item.done` event with `item.type` set to `assistant_message`
 and the text `Hello, world!`. The sample responder runs without an API key.
 
+Run `make browser-install` once to install Playwright's Chromium, then run
+`make browser-check` to build a wheel and exercise the official ChatKit
+component against that wheel on Python 3.14 and 3.15. The browser needs network
+access to load the component.
+
 ## Generate model responses
 
 Run the [model-backed example](examples/model_quickstart.py) with the same
@@ -84,7 +90,7 @@ The example defaults to `gpt-6.2-sol`. To use a different model available to you
 project, pass its ID to `create_app`.
 
 ```sh
-uv run --locked --isolated --no-dev --extra fastapi --extra agents uvicorn docs.examples.model_quickstart:app --host 127.0.0.1 --port 8000
+uv run --locked --isolated --no-dev --group demo --extra fastapi --extra agents uvicorn docs.examples.model_quickstart:app --host 127.0.0.1 --port 8000
 ```
 
 Open [the model demo](http://127.0.0.1:8000/) and send a message, then a

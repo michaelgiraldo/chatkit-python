@@ -33,15 +33,25 @@ The `openai-chatkit` package on PyPI is published by the
    gh workflow run turnspan-release.yml --ref main -f sha=COMMIT_SHA
    ```
 
-3. Wait for verification to pass, then copy the Markdown release notes from
-   the workflow summary. Create the GitHub release manually with the
-   indicated tag and exact commit. If the tag already exists, verify its
-   target. After publishing, confirm the tag resolves to the tested commit
-   and open a separate PR to update the shared install section in the README.
-   Run
-   `make stable-install-check EXPECTED_SHA=COMMIT_SHA` to verify that the
-   published tag, install URL, and pinned docs all point to that commit. The
-   docs landing page renders the same section.
+3. Wait for verification to pass, then download the generated Markdown from
+   the exact verification run. The workflow summary also displays the notes.
+   Create the GitHub release manually using the notes file, the indicated tag,
+   and the tested commit. If the tag already exists, verify its target.
+
+   ```sh
+   gh run download RUN_ID -n turnspan-release-notes-COMMIT_SHA
+   ```
+
+4. After publishing, open a separate PR to update the version and commit in
+   `stable-release.toml`. Generate the README install snippet from that record.
+   The docs landing page renders the same snippet.
+
+   ```sh
+   make stable-install-write EXPECTED_SHA=COMMIT_SHA
+   make stable-install-check EXPECTED_SHA=COMMIT_SHA
+   ```
+
+   Both commands confirm that the public tag resolves to the expected commit.
 
 The verified notes include the commit, install command, tested dependency
 versions, and links to docs at that commit.
@@ -51,6 +61,51 @@ supported release before publishing. CI tests the versions in `uv.lock` and
 the declared SDK minimums. Use `make sdk-check AGENTS_VERSION=VERSION` to test
 a different supported version.
 The source-archive check verifies what a fresh consumer install resolves.
+
+## Unreleased
+
+### Upgrading from Turnspan 13
+
+- **Server setup and calls.** Pass `streaming_actions=True` to `ChatKitServer`
+  when responding to widgets. Supply an async generator with `responder=`
+  or override `respond` to use the server hooks. Pass the current turn to
+  `update_thread(turn, patch)`. Stores create threads through
+  `begin_turn(..., create_thread=thread)` and update them with `patch_thread`.
+- **Browser boundary.** The ChatKit browser uses the same JSON requests,
+  replies, and SSE events. Python callers can execute typed commands with
+  `server.execute(operation, context)`. HTTP integrations can keep passing
+  browser requests to `process_request` or `process_operation`. The wire
+  encoder accepts public reply and event models.
+- **Approvals.** Implement `ApprovalThreadStore` for durable tool approval.
+  Save the checkpoint together with the waiting state. Your authenticated
+  review endpoint calls `resume_approval` for the pending turn, and your
+  responder handles `ApprovalTurn`. Resolve or expire approvals stored
+  through the previous standalone checkpoint flow before upgrading.
+- **Attachments.** Configure `AttachmentService` and implement
+  `AttachmentRecordStore` in the conversation store. Prepare a
+  `PreparedUpload` with an explicit target for browser uploads, or call
+  `register_uploaded_attachment` after a direct upload. Verify bytes before
+  message admission, then write the message and attachment bindings together.
+  Plan a data migration for records held in a separate metadata store.
+- **OpenAI integration.** Install the `openai` extra to use the OpenAI input
+  converter, or the `agents` extra for the Agents SDK integration. Apps that
+  resume a browser tool with the Agents SDK use `prepare_client_tool_run`.
+  Resolve or expire pending callbacks with the older continuation format
+  before upgrading.
+- **Widgets.** Pass typed components to the widget builders. Use the
+  canonical widget models for JSON trees containing extension fields. The
+  exported `.widget` template format stays supported.
+
+### Verification and releases
+
+- The demo, model quickstart, and installed-wheel smoke app use the same
+  example HTTP wiring. `make browser-check` exercises the official ChatKit
+  browser against the installed wheel on Python 3.14 and 3.15. It covers a
+  reply, widget action, stop, and history reload.
+- Install Uvicorn in the host app when it serves HTTP. Turnspan's `fastapi`
+  extra provides the transport adapter and its dependencies.
+- Update `stable-release.toml` after publication and generate the README
+  install snippet from that record.
 
 ## Turnspan 13 (`1.6.6+turnspan.13`)
 

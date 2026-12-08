@@ -1,0 +1,3 @@
+# Update these coordinates after publishing a new stable release.
+version = "1.6.6+turnspan.12"
+commit = "0fa1d4181b1ade8a07420e6b4516f9179fb7abfc"

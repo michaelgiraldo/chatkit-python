@@ -83,3 +83,10 @@ jobs:
             cat "$notes"
             printf '%s\n' '````'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the verified release notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: turnspan-release-notes-${{ steps.ci.outputs.sha }}
+          path: ${{ runner.temp }}/turnspan-release-notes.md
+          if-no-files-found: error

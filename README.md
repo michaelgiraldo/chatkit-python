@@ -30,6 +30,8 @@ The demo uses sample replies and runs without a model API key.
 
 ## Install Turnspan in an app
 
+<!-- BEGIN GENERATED STABLE INSTALL -->
+
 [Turnspan 12](https://github.com/michaelgiraldo/chatkit-python/releases/tag/v1.6.6%2Bturnspan.12)
 is the latest stable release (`openai-chatkit 1.6.6+turnspan.12`). Install
 the verified source commit in your app's Python environment.
@@ -42,6 +44,8 @@ Omit `[agents,fastapi]` for the core server alone. Add `templates` to the
 extras if your app loads `.widget` files. See the
 [source docs at the release commit](https://github.com/michaelgiraldo/chatkit-python/tree/0fa1d4181b1ade8a07420e6b4516f9179fb7abfc/docs)
 for the matching Python and storage contracts.
+
+<!-- END GENERATED STABLE INSTALL -->
 
 **Upgrading from Turnspan 11?** Follow the
 [migration guide](https://github.com/michaelgiraldo/chatkit-python/blob/0fa1d4181b1ade8a07420e6b4516f9179fb7abfc/docs/release.md#upgrading-from-turnspan-11)
@@ -111,6 +115,9 @@ include a signed Uvicorn app backed by SQLite. The check closes a live HTTP
 stream and verifies that the app can reload a partial reply or continue after
 a cancelled widget action. See the
 [local candidate guide](docs/guides/pin-the-fork.md) to test your own app.
+
+Run `make browser-install` once and `make browser-check` to test the demo in
+Chromium with the official ChatKit component and a freshly installed wheel.
 
 To check the locked dependencies and test suite with the GIL disabled, run the
 [Free-threaded Python canary](.github/workflows/free-threaded.yml) in Actions
