@@ -3,9 +3,9 @@ from typing import Annotated, Literal, NotRequired, TypedDict
 
 from pydantic import (
     BaseModel,
-    BeforeValidator,
     ConfigDict,
     Field,
+    InstanceOf,
     SerializeAsAny,
     model_serializer,
 )
@@ -133,7 +133,7 @@ ControlSize = Literal["3xs", "2xs", "xs", "sm", "md", "lg", "xl", "2xl", "3xl"]
 class WidgetComponentBase(BaseModel):
     """Base model for typed Python widget builders."""
 
-    model_config = ConfigDict(serialize_by_alias=True)
+    model_config = ConfigDict(extra="forbid", serialize_by_alias=True)
 
     key: str | None = None
     id: str | None = None
@@ -156,17 +156,8 @@ class WidgetComponentBase(BaseModel):
         return fields
 
 
-def _parse_widget_child(value: object) -> object:
-    return (
-        widget_models.WidgetComponent.model_validate(value)
-        if isinstance(value, dict)
-        else value
-    )
-
-
-_WidgetChild = Annotated[
-    SerializeAsAny[widget_models.WidgetComponent | WidgetComponentBase],
-    BeforeValidator(_parse_widget_child),
+_WidgetChild = SerializeAsAny[
+    InstanceOf[widget_models.WidgetComponent] | InstanceOf[WidgetComponentBase]
 ]
 
 
@@ -220,7 +211,7 @@ class ListView(_WidgetRootBuilder):
     """Container component for rendering collections of list items."""
 
     type: Literal["ListView"] = Field(default="ListView", frozen=True)  # pyright: ignore[reportIncompatibleVariableOverride]
-    children: list[ListViewItem]
+    children: list[InstanceOf[ListViewItem]]
     """Items to render in the list."""
     limit: int | Literal["auto"] | None = None
     """Max number of items to show before a "Show more" control."""
@@ -392,6 +383,8 @@ class Badge(WidgetComponentBase):
 
 class BoxBase(BaseModel):
     """Shared layout props for flexible container widgets."""
+
+    model_config = ConfigDict(extra="forbid")
 
     children: list[_WidgetChild] | None = None
     """Child components to render inside the container."""
@@ -935,6 +928,8 @@ CurveType = Literal[
 
 
 class _ChartSeries(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     label: str | None
     """Legend label for the series."""
     dataKey: str

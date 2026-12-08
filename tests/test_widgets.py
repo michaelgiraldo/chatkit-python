@@ -3,6 +3,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
 import pytest
+from pydantic import ValidationError
 
 from chatkit.actions import ActionConfig
 from chatkit.events import ThreadCreatedEvent, ThreadItemDoneEvent, ThreadStreamEvent
@@ -21,7 +22,7 @@ from chatkit.requests import (
 )
 from chatkit.templates import WidgetTemplate
 from chatkit.turns import Turn
-from chatkit.widget_models import WidgetRoot
+from chatkit.widget_models import WidgetComponent, WidgetRoot
 from chatkit.widgets import (
     AreaSeries,
     BarSeries,
@@ -76,6 +77,25 @@ def test_typed_builders_keep_nested_list_view_and_click_actions():
     assert row.model_dump()["onClickAction"] == action.model_dump()
     assert row.model_dump()["children"] == [{"type": "Text", "value": "Blue line"}]
     assert WidgetRoot.model_validate_json(card.model_dump_json()) == card
+
+
+def test_widget_builder_rejects_unknown_properties_and_implicit_raw_children():
+    with pytest.raises(ValidationError, match="Extra inputs"):
+        Text.model_validate({"value": "Loading", "streamng": True})
+    with pytest.raises(ValidationError, match="Extra inputs"):
+        Card.model_validate({"children": [], "border": {"size": 2, "stlye": "solid"}})
+    with pytest.raises(ValidationError, match="Input should be an instance"):
+        Card.model_validate({"children": [{"type": "Text", "vale": "Loading"}]})
+    with pytest.raises(ValidationError, match="Input should be an instance"):
+        ListView.model_validate({
+            "children": [{"type": "ListViewItem", "children": []}]
+        })
+
+
+def test_widget_builder_preserves_explicit_canonical_children():
+    component = {"type": "FutureComponent", "extension": None}
+    widget = Card(children=[WidgetComponent.model_validate(component)]).build()
+    assert widget.model_dump(mode="json")["children"] == [component]
 
 
 @pytest.mark.parametrize(

@@ -18,6 +18,7 @@ from chatkit.widgets import (
     Card,
     Markdown,
     Text,
+    Transition,
     WidgetRootInput,
 )
 
@@ -209,22 +210,10 @@ def test_diff_replaces_dynamic_widgets_when_properties_are_added_or_removed(
 
 
 def test_diff_streams_text_under_a_single_child():
-    before = Card.model_validate({
-        "children": [
-            {
-                "type": "Transition",
-                "children": {"type": "Text", "id": "status", "value": "Loading"},
-            }
-        ]
-    })
-    after = Card.model_validate({
-        "children": [
-            {
-                "type": "Transition",
-                "children": {"type": "Text", "id": "status", "value": "Loading data"},
-            }
-        ]
-    })
+    before = Card(children=[Transition(children=Text(id="status", value="Loading"))])
+    after = Card(
+        children=[Transition(children=Text(id="status", value="Loading data"))]
+    )
 
     assert diff_widget(before, after) == [
         WidgetStreamingTextValueDelta(component_id="status", delta=" data", done=True)
