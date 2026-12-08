@@ -16,7 +16,7 @@ from chatkit.models import (
 )
 from chatkit.requests import NonStreamingReq, StreamingReq
 from chatkit.server import ChatKitServer, StreamingResult
-from chatkit.store import AttachmentStore, AttachmentStores
+from chatkit.store import AttachmentStores
 from chatkit.turns import ResponderEvent, Turn
 from tests._types import RequestContext
 from tests.helpers.mock_store import SQLiteStore
@@ -46,7 +46,7 @@ def make_server(
         SyncCustomActionResponse,
     ]
     | None = None,
-    attachment_store: AttachmentStore[RequestContext] | None = None,
+    attachments: AttachmentStores[RequestContext] | None = None,
     transcribe_callback: Callable[[AudioInput, Any], TranscriptionResult] | None = None,
 ):
     global server_id
@@ -57,13 +57,7 @@ def make_server(
 
     class TestChatKitServer(ChatKitServer[RequestContext]):
         def __init__(self):
-            store = SQLiteStore(db_path)
-            attachments = (
-                AttachmentStores(files=attachment_store, metadata=store)
-                if attachment_store is not None
-                else None
-            )
-            super().__init__(store, attachments=attachments)
+            super().__init__(SQLiteStore(db_path), attachments=attachments)
 
         def action(
             self,

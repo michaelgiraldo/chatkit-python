@@ -37,10 +37,11 @@ Set [`ChatKitOptions.api.uploadStrategy`](https://openai.github.io/chatkit-js/ap
 - **Direct** uploads send the bytes to your backend, which saves the attachment record and returns it.
 - **Two-phase** uploads first register an attachment with ChatKit. The returned record contains an `upload_descriptor` that tells the client where to upload the bytes.
 
-For either strategy, pass separate file and metadata stores together as
-`attachments` when constructing the server. `AttachmentStore` prepares uploads
-and deletes files. `AttachmentMetadataStore` saves, loads, and deletes attachment
-records. Your thread store can also implement `AttachmentMetadataStore`.
+For either strategy, pass two distinct adapters together as `attachments`
+when constructing the server. The file adapter subclasses `AttachmentStore`
+and handles file operations. The metadata adapter subclasses
+`AttachmentMetadataStore` and saves, loads, and deletes attachment records.
+Your thread store can also serve as the metadata adapter.
 
 ```python
 from chatkit.store import AttachmentStores
@@ -54,6 +55,9 @@ server = MyChatKitServer(
 ```
 
 Omit `attachments` to disable attachment operations.
+
+Keep the concrete adapter references in your app for custom upload and preview
+routes or checks such as whether an upload is ready to use.
 
 ### Enforce attachment access control
 

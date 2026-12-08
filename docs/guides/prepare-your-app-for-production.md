@@ -263,8 +263,9 @@ async def chatkit_endpoint(
 For custom stream delivery, pass a `ChatKitStreamingResponse` subclass as the
 response factory via `streaming_response=YourResponse` on either processing
 helper. Override `stream_events(self, result)` to observe typed events or delay
-a terminal event until app cleanup finishes. The response encodes SSE and
-closes the original result and the custom iterator on disconnect.
+a terminal event until app cleanup finishes. Yield `ThreadStreamEvent` objects
+from this hook. The response encodes the events as SSE and closes the original
+result and the custom iterator on disconnect.
 
 ### Check thread history with a signed visitor session
 

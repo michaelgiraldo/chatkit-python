@@ -159,12 +159,12 @@ class ChatKitServer[TContext = Any](ABC):
     ):
         """Configure thread persistence and optional attachment capabilities."""
         self.store = store
-        self.attachments = attachments
+        self._attachments = attachments
 
     def _require_attachments(self) -> AttachmentStores[TContext]:
-        if self.attachments is None:
+        if self._attachments is None:
             raise UnsupportedOperationError("Attachments are unavailable.")
-        return self.attachments
+        return self._attachments
 
     @abstractmethod
     def respond(self, turn: Turn[TContext]) -> AsyncIterator[ResponderEvent]:

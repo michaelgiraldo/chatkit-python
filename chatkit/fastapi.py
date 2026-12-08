@@ -43,7 +43,7 @@ class ChatKitStreamingResponse(StreamingResponse):
 
     def __init__(self, result: StreamingResult) -> None:
         self._result = result
-        self._frames = self._stream_frames()
+        self._frames = _encode_sse_frames(self, result)
         super().__init__(self._frames, media_type="text/event-stream")
 
     async def stream_events(
@@ -52,11 +52,6 @@ class ChatKitStreamingResponse(StreamingResponse):
         """Yield events for SSE encoding. Override to observe or buffer events."""
         async for event in result:
             yield event
-
-    async def _stream_frames(self) -> AsyncGenerator[bytes]:
-        async with _closing_stream(aiter(self.stream_events(self._result))) as events:
-            async for event in events:
-                yield encode_sse(event)
 
     async def stream_response(self, send: Send) -> None:
         async with _closing_task(
@@ -97,6 +92,14 @@ class ChatKitStreamingResponse(StreamingResponse):
                     await _close_stream(self._frames)
                 finally:
                     await self._result.aclose()
+
+
+async def _encode_sse_frames(
+    response: ChatKitStreamingResponse, result: StreamingResult
+) -> AsyncGenerator[bytes]:
+    async with _closing_stream(aiter(response.stream_events(result))) as events:
+        async for event in events:
+            yield encode_sse(event)
 
 
 def invalid_request_response(error: InvalidRequestError) -> JSONResponse:

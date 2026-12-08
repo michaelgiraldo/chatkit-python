@@ -13,7 +13,7 @@ from chatkit.events import (
 )
 from chatkit.models import AssistantMessageItem
 from docs.examples import model_quickstart, quickstart
-from docs.examples.quickstart import app, server
+from docs.examples.quickstart import app
 from tests.helpers.provider import mock_client, responses_stream
 from tests.helpers.server import decode_event
 
@@ -34,9 +34,18 @@ def _events(body: bytes) -> list[ThreadStreamEvent]:
 
 def test_quickstart_runs_two_turns_and_reloads_without_attachment_storage(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    assert server.attachments is None
 
     with TestClient(app) as client:
+        attachment = client.post(
+            "/chatkit",
+            json={
+                "type": "attachments.create",
+                "params": {"name": "example.txt", "size": 7, "mime_type": "text/plain"},
+            },
+        )
+        assert attachment.status_code == 422
+        assert attachment.json()["detail"] == "Attachments are unavailable."
+
         first = client.post(
             "/chatkit",
             json={"type": "threads.create", "params": {"input": _message("Hi")}},

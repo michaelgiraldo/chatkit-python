@@ -209,6 +209,50 @@ async def test_http_disconnect_persists_partial_reply_and_allows_next_turn(
         )
 
 
+@pytest.mark.parametrize("asgi_version", ["2.3", "2.4"])
+async def test_http_stream_encodes_events_from_the_public_hook(asgi_version: str):
+    hook_calls: list[StreamingResult] = []
+    frames: list[bytes] = []
+
+    async def original_events() -> AsyncIterator[ThreadStreamEvent]:
+        yield ProgressUpdateEvent(text="Original")
+
+    class ObservedResponse(ChatKitStreamingResponse):
+        def stream_events(
+            self, result: StreamingResult
+        ) -> AsyncIterator[ThreadStreamEvent]:
+            hook_calls.append(result)
+
+            async def observed_events() -> AsyncIterator[ThreadStreamEvent]:
+                async for event in result:
+                    assert event == ProgressUpdateEvent(text="Original")
+                    yield ProgressUpdateEvent(text="Observed")
+
+            return observed_events()
+
+        async def _stream_frames(self) -> AsyncIterator[bytes]:
+            yield b"Obsolete framing hook"
+
+    async def receive() -> Message:
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Message) -> None:
+        if message["type"] == "http.response.body" and message["body"]:
+            frames.append(message["body"])
+
+    result = StreamingResult(original_events())
+    response = ObservedResponse(result)
+    assert hook_calls == []
+    scope: Scope = {"type": "http", "asgi": {"spec_version": asgi_version}}
+    async with asyncio.timeout(5):
+        await response(scope, receive, send)
+    assert hook_calls == [result]
+    assert [decode_event(frame) for frame in frames] == [
+        ProgressUpdateEvent(text="Observed")
+    ]
+
+
 async def test_http_stream_completion_finishes_listener_before_background_work():
     listening = asyncio.Event()
     final_body = asyncio.Event()

@@ -7,8 +7,10 @@ with no arguments. When constructing a typed `Action` in Python, pass the declar
 payload explicitly, including `None` if the action accepts it.
 
 Use `Action.create()` to build a widget action from one literal string name or
-a type alias for that literal. The factory validates the payload against the
-declared action model before building the browser configuration.
+a type alias for that literal. The factory validates the payload and serializes
+it using the declared action model, including its field serializers and aliases.
+`ActionConfig.payload` contains the resulting JSON-compatible value. Keep the
+original Python payload if you need to reuse it in your application.
 
 ```python
 from typing import Literal

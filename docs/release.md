@@ -47,18 +47,39 @@ the declared SDK minimums. Use `make sdk-check AGENTS_VERSION=VERSION` to test
 a different supported version.
 The source-archive check verifies what a fresh consumer install resolves.
 
+## Unreleased
+
+- **Breaking attachment access.** Configure the server with
+  `attachments=AttachmentStores(files=..., metadata=...)`. Keep references to
+  the adapters in the app if an endpoint or responder needs them. Turnspan
+  now keeps the bundle internal to the server.
+  [Attachment setup](guides/accept-rich-user-input.md#configure-an-upload-strategy)
+- **Breaking FastAPI subclass hook.** Move any override of `_stream_frames`
+  to `ChatKitStreamingResponse.stream_events` and yield typed events. The
+  response encodes the events as SSE and closes both iterators on disconnect.
+  [Custom FastAPI responses](guides/prepare-your-app-for-production.md#apply-app-request-policy-before-processing)
+- **Typed widget action serialization.** `Action.create` stores the serialized
+  JSON value in `ActionConfig.payload` using the declared action schema and
+  serializers. Keep the typed model separately if your app needs to use it
+  in Python. Check action handlers that depend on fields outside the declared
+  payload type.
+  [Widget actions](concepts/actions.md)
+
 ## Turnspan 12 (`1.6.6+turnspan.12`)
 
 ### Upgrading from Turnspan 11
 
-- **Attachment setup.** Replace the `attachment_store` and
-  `attachment_metadata_store` constructor keywords with
+- **Breaking attachment setup.** Turnspan 12 removed the `attachment_store`
+  and `attachment_metadata_store` server attributes and constructor keywords,
+  including the second positional argument for the file store. Configure
+  attachments with
   `attachments=AttachmentStores(files=file_store, metadata=metadata_store)`.
-  Import `AttachmentStores` from `chatkit.store`. Apps that access the old
-  server attributes should use `server.attachments.files` and
-  `server.attachments.metadata` after checking that attachments are configured,
-  or keep typed references to the stores in the app. Pass the same authenticated
-  request context to both stores. [Attachment guide](guides/accept-rich-user-input.md#enable-attachments-in-the-client)
+  Import `AttachmentStores` from `chatkit.store` and supply two distinct
+  adapters implementing `AttachmentStore` and `AttachmentMetadataStore`.
+  Apps with a metadata-only configuration need to supply the file adapter too.
+  Keep typed references in the app for operations such as checking upload
+  readiness. Use the authenticated request context in app-owned upload and
+  preview routes. [Attachment guide](guides/accept-rich-user-input.md#enable-attachments-in-the-client)
 - **Browser tool callbacks.** Change callback-capable stores to subclass
   `ClientToolThreadStore` from `chatkit.store` and implement
   `register_client_tool_call`, `load_client_tool_invocation`,

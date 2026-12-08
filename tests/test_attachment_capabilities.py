@@ -97,6 +97,7 @@ async def test_attachments_use_explicit_metadata_store(tmp_path: Path):
     server = AttachmentTestServer(
         threads, attachments=AttachmentStores(files=uploads, metadata=metadata)
     )
+    assert not hasattr(server, "attachments")
 
     result = await server.process(CREATE_ATTACHMENT, DEFAULT_CONTEXT)
     assert isinstance(result, FileAttachment)
