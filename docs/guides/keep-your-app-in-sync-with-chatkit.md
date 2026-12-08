@@ -18,6 +18,10 @@ ChatKit exposes lifecycle events for thread loading and response streaming. Use 
 - Disable custom toolbars, buttons, or navigation while a response is in flight.
 - Avoid calling imperative helpers while ChatKit is already doing work.
 
+Use `onHistoryOpen` and `onHistoryClose` in React to mirror the history panel
+into host navigation. With the web component, listen for
+[`chatkit.history.open` and `chatkit.history.close`](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/chatkitevents/#chatkithistoryopen).
+
 ## Wire it all together in `useChatKit`
 
 This React inbox mirrors thread changes and loading state. Supply your app's

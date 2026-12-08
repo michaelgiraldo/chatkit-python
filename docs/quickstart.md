@@ -17,6 +17,11 @@ official ChatKit browser client from its CDN and sends requests to
 `/chatkit` on the same local server. To use a different port, run
 `make demo DEMO_PORT=8001` and open that port in the browser.
 
+The CDN serves OpenAI's managed browser runtime. For your own frontend,
+the current packages are [`@openai/chatkit` 1.9.0](https://github.com/openai/chatkit-js/releases/tag/@openai%2Fchatkit@1.9.0)
+for TypeScript definitions and [`@openai/chatkit-react` 1.6.1](https://github.com/openai/chatkit-js/releases/tag/@openai%2Fchatkit-react@1.6.1)
+for React bindings. Both use the [ChatKit browser script](https://openai.github.io/chatkit-js/quickstart/).
+
 You can also install the checkout into a Python 3.14 or 3.15 virtual
 environment and start the demo with pip.
 

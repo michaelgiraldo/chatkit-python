@@ -49,8 +49,24 @@ async def _check_browser(database: Path) -> None:
             await expect(stop).to_be_hidden()
 
             await page.reload()
+            await page.locator("openai-chatkit").evaluate(
+                """(chatkit) => {
+                    window.turnspanHistoryEvents = [];
+                    for (const state of ["open", "close"]) {
+                        chatkit.addEventListener(`chatkit.history.${state}`, () => {
+                            window.turnspanHistoryEvents.push(state);
+                        });
+                    }
+                }"""
+            )
             await chat.get_by_role("button", name="Conversation history").click()
+            await page.wait_for_function(
+                "window.turnspanHistoryEvents.includes('open')"
+            )
             await chat.get_by_role("button", name="New thread", exact=True).click()
+            await page.wait_for_function(
+                "window.turnspanHistoryEvents.includes('close')"
+            )
             await expect(saved_widget).to_be_visible()
             await expect(partial_reply).to_be_visible()
             await expect(partial_reply).not_to_contain_text("Step 12.")

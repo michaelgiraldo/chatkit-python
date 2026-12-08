@@ -317,7 +317,8 @@ The recording format depends on the browser. The raw MIME type is available as
 `audio_input.media_type` to match base types such as `"audio/webm"`,
 `"audio/ogg"`, and `"audio/mp4"` to formats your transcription provider accepts.
 
-Example transcription method using the OpenAI Audio API:
+Use the OpenAI [file transcription API](https://developers.openai.com/api/docs/guides/speech-to-text)
+with `gpt-transcribe` for the completed browser recording.
 
 ```python
 from fastapi import HTTPException

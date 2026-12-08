@@ -37,9 +37,14 @@ const chatkit = useChatKit({
 
 Each entry defines a user-facing label/shortLabel and a stable `id` you’ll use on the server to decide how to handle the turn.
 
+To add browser-handled slash commands to the composer, configure the
+top-level [`commands` option](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/chatkitoptions/#commands).
+Its `onSearch` and `onSelect` callbacks run in the frontend.
+
 ## Configure the model picker in the composer
 
-Expose a small set of model choices so users can trade off speed vs quality.
+This example defaults to GPT-6 Luna for high-volume requests and offers
+GPT-6.2 Sol for more demanding work. [OpenAI model selection](https://developers.openai.com/api/docs/guides/model-selection)
 
 ```ts
 const chatkit = useChatKit({
