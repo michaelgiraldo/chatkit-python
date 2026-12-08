@@ -30,7 +30,7 @@ def _events(body: bytes) -> list[ThreadStreamEvent]:
 
 def test_quickstart_runs_two_turns_and_reloads_without_attachment_storage(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    assert server.attachment_metadata_store is None
+    assert server.attachments is None
 
     with TestClient(app) as client:
         first = client.post(

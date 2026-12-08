@@ -6,12 +6,18 @@ from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from chatkit.errors import InvalidRequestError
 from chatkit.events import (
     ProgressUpdateEvent,
     SyncCustomActionResponse,
     ThreadCreatedEvent,
 )
-from chatkit.fastapi import ChatKitStreamingResponse, process_request
+from chatkit.fastapi import (
+    ChatKitStreamingResponse,
+    invalid_request_response,
+    process_operation,
+    process_request,
+)
 from chatkit.models import (
     AssistantMessageContent,
     AssistantMessageItem,
@@ -23,7 +29,7 @@ from chatkit.models import (
     ThreadMetadata,
     WidgetItem,
 )
-from chatkit.protocol import encode_sse
+from chatkit.protocol import encode_sse, parse_request
 from chatkit.server import ChatKitServer, StreamingResult
 from chatkit.turns import TurnOutcome, TurnState
 from chatkit.widgets import Card, Text
@@ -150,7 +156,8 @@ async def test_sync_widget_reply_visibility(reply: str):
         assert response.json() == {}
 
 
-def test_process_request_uses_app_response_for_streaming_only():
+@pytest.mark.parametrize("parse_in_app", [False, True])
+def test_app_response_factory_runs_for_streaming_only(parse_in_app: bool):
     app = FastAPI()
 
     def streaming_response(result: StreamingResult) -> Response:
@@ -162,6 +169,17 @@ def test_process_request_uses_app_response_for_streaming_only():
 
         @app.post("/chatkit")
         async def chatkit(request: Request) -> Response:
+            if parse_in_app:
+                try:
+                    operation = parse_request(await request.body())
+                except InvalidRequestError as error:
+                    return invalid_request_response(error)
+                return await process_operation(
+                    server,
+                    operation,
+                    DEFAULT_CONTEXT,
+                    streaming_response=streaming_response,
+                )
             return await process_request(
                 server, request, DEFAULT_CONTEXT, streaming_response=streaming_response
             )

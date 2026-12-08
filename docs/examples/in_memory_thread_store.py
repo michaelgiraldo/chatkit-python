@@ -13,17 +13,22 @@ from chatkit.models import (
 from chatkit.store import (
     HIDDEN_ITEM_TYPES,
     ClientToolCallbackStatus,
+    ClientToolThreadStore,
     ConflictError,
     NotFoundError,
     PendingTurnItem,
     ThreadPatch,
-    ThreadStore,
     TurnSupersededError,
     apply_thread_patch,
     validate_client_tool_registration,
     validate_pending_claim,
 )
-from chatkit.turns import ClientToolInvocation, TurnOutcome, TurnState
+from chatkit.turns import (
+    ClientToolInvocation,
+    TurnOutcome,
+    TurnState,
+    finish_turn_state,
+)
 
 type Context = dict[str, object]
 
@@ -34,7 +39,7 @@ class _ClientToolCallback:
     status: ClientToolCallbackStatus = "pending"
 
 
-class InMemoryThreadStore(ThreadStore[Context]):
+class InMemoryThreadStore(ClientToolThreadStore[Context]):
     """Store threads and items on one local development event loop.
 
     Mutations run without awaiting so that each one is atomic on that loop.
@@ -139,18 +144,15 @@ class InMemoryThreadStore(ThreadStore[Context]):
         state = turns.get(turn_id)
         if state is None:
             raise NotFoundError("Turn not found")
-        if self._current_turns[thread_id] != turn_id:
+        next_state = finish_turn_state(
+            state, outcome, is_current=self._current_turns[thread_id] == turn_id
+        )
+        if next_state is state:
             return state
-        if state == TurnState.RUNNING:
-            state = TurnState(outcome.value)
-        elif state == TurnState.ACCEPTED and outcome == TurnOutcome.CANCELLED:
-            state = TurnState.ABANDONED
-        else:
-            return state
-        if state != TurnState.WAITING:
+        if next_state is not TurnState.WAITING:
             self._cancel_pending_callbacks(thread_id, turn_id=turn_id)
-        turns[turn_id] = state
-        return state
+        turns[turn_id] = next_state
+        return next_state
 
     async def patch_thread(
         self,

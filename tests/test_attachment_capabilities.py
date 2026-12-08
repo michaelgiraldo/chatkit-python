@@ -1,11 +1,16 @@
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
-from chatkit.errors import CustomStreamError, InvalidOperationError
+from chatkit.errors import (
+    CustomStreamError,
+    InvalidOperationError,
+    UnsupportedOperationError,
+)
 from chatkit.events import (
     ErrorEvent,
     ThreadCreatedEvent,
@@ -26,6 +31,7 @@ from chatkit.requests import (
     AttachmentDeleteParams,
     AttachmentsCreateReq,
     AttachmentsDeleteReq,
+    ChatKitReq,
     ThreadAddUserMessageParams,
     ThreadCreateParams,
     ThreadRetryAfterItemParams,
@@ -34,7 +40,7 @@ from chatkit.requests import (
     ThreadsRetryAfterItemReq,
 )
 from chatkit.server import ChatKitServer, EmptyResult, StreamingResult
-from chatkit.store import AttachmentStore, NotFoundError
+from chatkit.store import AttachmentStore, AttachmentStores, NotFoundError
 from chatkit.turns import Turn
 from tests._types import RequestContext
 from tests.helpers.mock_store import SQLiteStore
@@ -56,7 +62,7 @@ class UploadGateway(AttachmentStore[RequestContext]):
     async def delete_attachment(
         self, attachment_id: str, context: RequestContext
     ) -> None:
-        self.files.remove(attachment_id)
+        self.files.discard(attachment_id)
 
 
 class AttachmentTestServer(ChatKitServer[RequestContext]):
@@ -89,7 +95,7 @@ async def test_attachments_use_explicit_metadata_store(tmp_path: Path):
     metadata = SQLiteStore(str(tmp_path / "metadata.sqlite"))
     uploads = UploadGateway()
     server = AttachmentTestServer(
-        threads, attachment_store=uploads, attachment_metadata_store=metadata
+        threads, attachments=AttachmentStores(files=uploads, metadata=metadata)
     )
 
     result = await server.process(CREATE_ATTACHMENT, DEFAULT_CONTEXT)
@@ -137,7 +143,7 @@ async def test_delete_uses_the_id_resolved_by_the_metadata_store(
     monkeypatch.setattr(uploads, "delete_attachment", delete_contents)
     monkeypatch.setattr(metadata, "delete_attachment", delete_metadata)
     server = AttachmentTestServer(
-        threads, attachment_store=uploads, attachment_metadata_store=metadata
+        threads, attachments=AttachmentStores(files=uploads, metadata=metadata)
     )
 
     result = await server.process(DELETE_ATTACHMENT, DEFAULT_CONTEXT)
@@ -171,7 +177,7 @@ async def test_delete_stops_after_attachment_lookup_failure(
     monkeypatch.setattr(uploads, "delete_attachment", delete_contents)
     monkeypatch.setattr(metadata, "delete_attachment", delete_metadata)
     server = AttachmentTestServer(
-        threads, attachment_store=uploads, attachment_metadata_store=metadata
+        threads, attachments=AttachmentStores(files=uploads, metadata=metadata)
     )
 
     with pytest.raises(lookup_error or NotFoundError):
@@ -195,7 +201,7 @@ async def test_delete_keeps_metadata_when_file_store_rejects_deletion(
     metadata = SQLiteStore(tmp_path / "attachments.sqlite")
     uploads = UploadGateway()
     server = AttachmentTestServer(
-        threads, attachment_store=uploads, attachment_metadata_store=metadata
+        threads, attachments=AttachmentStores(files=uploads, metadata=metadata)
     )
     attachment = await server.process(CREATE_ATTACHMENT, DEFAULT_CONTEXT)
     assert isinstance(attachment, FileAttachment)
@@ -211,6 +217,34 @@ async def test_delete_keeps_metadata_when_file_store_rejects_deletion(
     delete_metadata.assert_not_called()
     assert uploads.files == {attachment.id}
     assert await metadata.load_attachment(attachment.id, DEFAULT_CONTEXT) == attachment
+
+
+async def test_delete_can_resume_after_metadata_removal_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    threads = SQLiteStore(tmp_path / "threads.sqlite")
+    metadata = SQLiteStore(tmp_path / "attachments.sqlite")
+    uploads = UploadGateway()
+    server = AttachmentTestServer(
+        threads, attachments=AttachmentStores(files=uploads, metadata=metadata)
+    )
+    attachment = await server.process(CREATE_ATTACHMENT, DEFAULT_CONTEXT)
+    assert isinstance(attachment, FileAttachment)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            metadata, "delete_attachment", AsyncMock(side_effect=OSError("temporary"))
+        )
+        with pytest.raises(OSError, match="temporary"):
+            await server.process(DELETE_ATTACHMENT, DEFAULT_CONTEXT)
+
+    assert uploads.files == set()
+    assert await metadata.load_attachment(attachment.id, DEFAULT_CONTEXT) == attachment
+    assert isinstance(
+        await server.process(DELETE_ATTACHMENT, DEFAULT_CONTEXT), EmptyResult
+    )
+    with pytest.raises(NotFoundError):
+        await metadata.load_attachment(attachment.id, DEFAULT_CONTEXT)
 
 
 @pytest.mark.parametrize("existing_thread", [False, True])
@@ -251,7 +285,7 @@ async def test_prepare_user_message_persists_resolved_changes(
             return prepared
 
     server = PreparingServer(
-        store, attachment_store=UploadGateway(), attachment_metadata_store=store
+        store, attachments=AttachmentStores(files=UploadGateway(), metadata=store)
     )
     await server.process(CREATE_ATTACHMENT, DEFAULT_CONTEXT)
     request: ThreadsCreateReq | ThreadsAddUserMessageReq = CREATE_THREAD
@@ -308,7 +342,7 @@ async def test_prepare_user_message_rejects_before_writes(
             raise InvalidOperationError("The file cannot be used.")
 
     server = RejectingServer(
-        store, attachment_store=UploadGateway(), attachment_metadata_store=store
+        store, attachments=AttachmentStores(files=UploadGateway(), metadata=store)
     )
     attachment = await server.process(CREATE_ATTACHMENT, DEFAULT_CONTEXT)
     request: ThreadsCreateReq | ThreadsAddUserMessageReq = CREATE_THREAD
@@ -344,20 +378,37 @@ async def test_prepare_user_message_rejects_before_writes(
         assert not items.data
 
 
-async def test_missing_attachment_metadata_store_fails_before_writes(tmp_path: Path):
-    threads = SQLiteStore(str(tmp_path / "threads.sqlite"))
-    uploads = UploadGateway()
-    server = AttachmentTestServer(threads, attachment_store=uploads)
+@pytest.mark.parametrize("missing", ["files", "metadata"])
+def test_attachment_configuration_rejects_partial_stores(tmp_path: Path, missing: str):
+    arguments: dict[str, Any] = {
+        "files": UploadGateway(),
+        "metadata": SQLiteStore(tmp_path / "attachments.sqlite"),
+    }
+    arguments[missing] = None
+    with pytest.raises(TypeError, match="requires a file store and a metadata store"):
+        AttachmentStores(**arguments)
 
-    with pytest.raises(RuntimeError, match="AttachmentMetadataStore is not configured"):
-        await server.process(CREATE_ATTACHMENT, DEFAULT_CONTEXT)
-    assert uploads.files == set()
 
-    uploads.files.add("file-example")
-    with pytest.raises(RuntimeError, match="AttachmentMetadataStore is not configured"):
-        await server.process(DELETE_ATTACHMENT, DEFAULT_CONTEXT)
-    assert uploads.files == {"file-example"}
+def test_attachment_configuration_rejects_a_shared_delete_implementation(
+    tmp_path: Path,
+):
+    class BothStores(SQLiteStore, AttachmentStore[RequestContext]):
+        pass
 
-    with pytest.raises(RuntimeError, match="AttachmentMetadataStore is not configured"):
-        await server.process(CREATE_THREAD, DEFAULT_CONTEXT)
+    shared = BothStores(tmp_path / "attachments.sqlite")
+    with pytest.raises(ValueError, match="requires separate file and metadata stores"):
+        AttachmentStores(files=shared, metadata=shared)
+
+
+@pytest.mark.parametrize(
+    "operation", [CREATE_ATTACHMENT, DELETE_ATTACHMENT, CREATE_THREAD]
+)
+async def test_disabled_attachments_fail_before_writes(
+    tmp_path: Path, operation: ChatKitReq
+):
+    threads = SQLiteStore(tmp_path / "threads.sqlite")
+    server = AttachmentTestServer(threads)
+
+    with pytest.raises(UnsupportedOperationError, match="Attachments are unavailable"):
+        await server.process(operation, DEFAULT_CONTEXT)
     assert (await threads.load_threads(10, None, "asc", DEFAULT_CONTEXT)).data == []

@@ -24,10 +24,10 @@ from chatkit.models import (
 )
 from chatkit.store import (
     AttachmentMetadataStore,
+    ClientToolThreadStore,
     ConflictError,
     NotFoundError,
     PendingTurnItem,
-    ThreadStore,
 )
 from chatkit.turns import ClientToolInvocation, TurnState
 from chatkit.widgets import Card, Col, Text
@@ -136,7 +136,7 @@ async def assert_tied_timestamp_pagination[T: ThreadMetadata | ThreadItem](
 class ThreadStoreContract(ABC):
     """Inherit these tests and supply a fresh thread store for each test."""
 
-    store: ThreadStore[RequestContext]
+    store: ClientToolThreadStore[RequestContext]
 
     @abstractmethod
     def setup_method(self, method):

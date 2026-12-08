@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from threading import Barrier
+from unittest.mock import Mock
 
 import pytest
 
@@ -231,15 +232,9 @@ async def test_store_checks_isolate_requests_from_the_same_visitor(
 
 
 async def test_core_store_check_works_without_browser_tools(tmp_path: Path):
-    class TextOnlyStore(SQLiteThreadStore[RequestContext]):
-        register_client_tool_call = ThreadStore.register_client_tool_call
-        load_client_tool_invocation = ThreadStore.load_client_tool_invocation
-        load_client_tool_status = ThreadStore.load_client_tool_status
-        cancel_client_tool_call = ThreadStore.cancel_client_tool_call
-
     path = tmp_path / "text.sqlite3"
-    store = TextOnlyStore(path)
-    peer = TextOnlyStore(path)
+    store = Mock(spec=ThreadStore, wraps=SQLiteThreadStore[RequestContext](path))
+    peer = Mock(spec=ThreadStore, wraps=SQLiteThreadStore[RequestContext](path))
     await check_thread_store(
         store, DEFAULT_CONTEXT, other_context=ALTERNATIVE_CONTEXT, peer=peer
     )
@@ -281,6 +276,50 @@ def form_store(request, tmp_path: Path):
         return lambda: memory, {}
     path = tmp_path / "forms.sqlite3"
     return lambda: SQLiteThreadStore[RequestContext](path), DEFAULT_CONTEXT
+
+
+async def test_finish_turn_persists_disposition_and_ignores_late_results(form_store):
+    open_store, context = form_store
+    store = open_store()
+    reader = open_store()
+    thread = make_thread()
+    thread_id = thread.id
+    await store.begin_turn(thread_id, "abandoned", context, create_thread=thread)
+
+    # A failed producer cannot finish a turn that never started.
+    assert (
+        await reader.finish_turn(thread_id, "abandoned", TurnOutcome.FAILED, context)
+        is TurnState.ACCEPTED
+    )
+    assert (
+        await store.finish_turn(thread_id, "abandoned", TurnOutcome.CANCELLED, context)
+        is TurnState.ABANDONED
+    )
+    assert (
+        await reader.load_turn_state(thread_id, "abandoned", context)
+        is TurnState.ABANDONED
+    )
+
+    await store.begin_turn(thread_id, "waiting", context)
+    await store.start_turn(thread_id, "waiting", context)
+    assert (
+        await reader.finish_turn(thread_id, "waiting", TurnOutcome.WAITING, context)
+        is TurnState.WAITING
+    )
+    assert (
+        await store.finish_turn(thread_id, "waiting", TurnOutcome.FAILED, context)
+        is TurnState.WAITING
+    )
+
+    await reader.begin_turn(thread_id, "next", context)
+    assert (
+        await store.finish_turn(thread_id, "waiting", TurnOutcome.COMPLETED, context)
+        is TurnState.SUPERSEDED
+    )
+    assert (
+        await reader.load_turn_state(thread_id, "waiting", context)
+        is TurnState.SUPERSEDED
+    )
 
 
 @pytest.mark.parametrize("write", ["add", "upsert_new", "upsert_existing"])

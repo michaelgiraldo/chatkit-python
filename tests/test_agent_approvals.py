@@ -200,6 +200,18 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
         first, second = checkpoint.pending_call_ids
         decisions = {first: True, second: False}
         assert provider_calls == 1
+        mismatched_checkpoint = checkpoint.model_copy(
+            update={"pending_call_ids": (first, "unexpected")}
+        )
+        async with aclosing(
+            resume_agent_response(
+                context, agent, mismatched_checkpoint, decisions, run_config=run_config
+            )
+        ) as events:
+            with pytest.raises(
+                ValueError, match="does not match its pending tool call IDs"
+            ):
+                await anext(events)
         for invalid in (
             {first: True},
             {**decisions, "unexpected": False},

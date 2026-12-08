@@ -224,6 +224,19 @@ Implement `resolve_locale` using the preferences and fallback described above.
 Enforce per-user or per-tenant access in your thread store, attachment stores,
 and tools. Check the authenticated request context before returning or changing data.
 
+### Apply app request policy before processing
+
+If your app bounds request bodies or applies admission rules, read the body
+using your app's policy, then call `parse_request` and inspect the typed
+operation. Use `invalid_request_response` to render a parse error and
+`process_operation` to run an accepted operation with the authenticated
+context.
+
+For custom stream delivery, pass a `ChatKitStreamingResponse` subclass as the
+response factory. Override `stream_events` to observe typed events or delay a
+terminal event until app cleanup finishes. The response encodes SSE and closes
+the original result and the custom iterator on disconnect.
+
 ### Check thread history with a signed visitor session
 
 After deploying, list threads through the same HTTPS endpoint the browser uses.

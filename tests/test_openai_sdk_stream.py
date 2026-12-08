@@ -51,6 +51,7 @@ from chatkit.requests import (
     ThreadsCreateReq,
     ThreadsGetByIdReq,
 )
+from chatkit.store import ClientToolThreadStore
 from chatkit.turns import (
     ClientToolResponsesContinuation,
     ClientToolTurn,
@@ -566,6 +567,7 @@ async def test_client_tool_handoff_uses_invocation_id_and_survives_reload(
                 ]
                 pending = pending_event.item
                 assert isinstance(pending, ClientToolCallItem)
+                assert isinstance(server.store, ClientToolThreadStore)
                 assert (pending.name, pending.status) == (browser_name, "pending")
                 invocation = await server.store.load_client_tool_invocation(
                     thread_id, pending.id, DEFAULT_CONTEXT

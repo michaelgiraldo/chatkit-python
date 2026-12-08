@@ -312,11 +312,16 @@ stores with a bounded transaction size, commit the visibility change in one
 operation and reclaim inactive records separately under your retention
 policy. Test retrying a history larger than a single write batch.
 
-To support uploads, supply an
-`AttachmentMetadataStore` for records and an `AttachmentStore` for file
-operations. [Attachment setup](accept-rich-user-input.md#configure-an-upload-strategy)
+To support uploads, pass `AttachmentStores` with an `AttachmentMetadataStore`
+for records and an `AttachmentStore` for file operations.
+[Attachment setup](accept-rich-user-input.md#configure-an-upload-strategy)
 
 ### Implement the client tool lifecycle
+
+Extend `ClientToolThreadStore` from `chatkit.store` to enable browser tool
+callbacks. It requires the registration, lookup, status, and cancellation
+methods below in addition to the `ThreadStore` contract. Apps that serve text
+or structured input can use `ThreadStore` directly.
 
 Keep the browser's `ClientToolCallItem` in the transcript and the
 `ClientToolInvocation` in private storage, keyed by the same authenticated
@@ -363,7 +368,7 @@ as client input before using it in any application decision.
 ### Use the file-backed SQLite example
 
 The [SQLite example](../examples/sqlite_thread_store.py) implements
-`ThreadStore` with the client tool lifecycle. Save it with your app or import
+`ClientToolThreadStore`. Save it with your app or import
 it from this checkout.
 It scopes thread and item queries by `context.user_id`, so supply this value
 from your authenticated application session. The database survives restarts.

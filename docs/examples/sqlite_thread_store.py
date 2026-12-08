@@ -19,17 +19,22 @@ from chatkit.models import (
 from chatkit.store import (
     HIDDEN_ITEM_TYPES,
     ClientToolCallbackStatus,
+    ClientToolThreadStore,
     ConflictError,
     NotFoundError,
     PendingTurnItem,
     ThreadPatch,
-    ThreadStore,
     TurnSupersededError,
     apply_thread_patch,
     validate_client_tool_registration,
     validate_pending_claim,
 )
-from chatkit.turns import ClientToolInvocation, TurnOutcome, TurnState
+from chatkit.turns import (
+    ClientToolInvocation,
+    TurnOutcome,
+    TurnState,
+    finish_turn_state,
+)
 
 
 class UserContext(Protocol):
@@ -53,7 +58,7 @@ def _sort_timestamp(created_at: datetime) -> str:
     return created_at.astimezone(UTC).isoformat(timespec="microseconds")
 
 
-class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
+class SQLiteThreadStore[TContext: UserContext](ClientToolThreadStore[TContext]):
     """A durable local store with a database transaction per write."""
 
     def __init__(self, db_path: str | Path):
@@ -297,20 +302,15 @@ class SQLiteThreadStore[TContext: UserContext](ThreadStore[TContext]):
             if turn is None:
                 raise NotFoundError("Turn not found")
             state, is_current = turn
-            if not is_current:
+            next_state = finish_turn_state(state, outcome, is_current=is_current)
+            if next_state is state:
                 return state
-            if state == TurnState.RUNNING:
-                state = TurnState(outcome.value)
-            elif state == TurnState.ACCEPTED and outcome == TurnOutcome.CANCELLED:
-                state = TurnState.ABANDONED
-            else:
-                return state
-            if state != TurnState.WAITING:
+            if next_state is not TurnState.WAITING:
                 self._cancel_pending_callbacks(
                     conn, thread_id, context.user_id, turn_id=turn_id
                 )
-            self._write_turn_state(conn, scope, state)
-            return state
+            self._write_turn_state(conn, scope, next_state)
+            return next_state
 
     async def patch_thread(
         self,

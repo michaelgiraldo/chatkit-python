@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from uuid import uuid4
 
+from ._client_tools import require_client_tool_store
 from .models import (
     ClientToolCallItem,
     HiddenContextItem,
@@ -348,7 +349,8 @@ async def check_client_tool_store[TContext](
     Pass two distinct users and, optionally, a second connection to the same database.
     context_factory has the same per-request behavior as in check_thread_store.
     """
-    peer = peer if peer is not None else store
+    store = require_client_tool_store(store)
+    peer = store if peer is None else require_client_tool_store(peer)
     fresh = _reuse_context if context_factory is None else context_factory
     new_context: Callable[[], TContext] = partial(fresh, context)
     async with _disposable_thread(store, new_context) as thread:

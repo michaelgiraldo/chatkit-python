@@ -159,9 +159,9 @@ async def test_user_message_attachment_metadata_not_serialized():
         metadata={"source": "test"},
     )
 
-    with make_server() as server:
-        metadata_store = server.attachment_metadata_store
-        assert metadata_store is not None
+    with make_server(attachment_store=InMemoryFileStore()) as server:
+        assert server.attachments is not None
+        metadata_store = server.attachments.metadata
         await metadata_store.save_attachment(attachment, DEFAULT_CONTEXT)
         events = await server.process_streaming(
             ThreadsCreateReq(
@@ -197,10 +197,10 @@ async def test_user_message_attachment_thread_id_persisted_on_thread_create():
         thread_id=None,
     )
 
-    with make_server() as server:
+    with make_server(attachment_store=InMemoryFileStore()) as server:
         # Attachment exists before a thread exists, so it may not have a thread_id yet.
-        metadata_store = server.attachment_metadata_store
-        assert metadata_store is not None
+        assert server.attachments is not None
+        metadata_store = server.attachments.metadata
         await metadata_store.save_attachment(attachment, DEFAULT_CONTEXT)
 
         events = await server.process_streaming(
@@ -223,7 +223,7 @@ async def test_user_message_attachment_thread_id_persisted_on_thread_create():
 
 
 async def test_user_message_attachment_thread_id_persisted_on_add_user_message():
-    with make_server() as server:
+    with make_server(attachment_store=InMemoryFileStore()) as server:
         # Create a thread first.
         events = await server.process_streaming(
             ThreadsCreateReq(
@@ -245,8 +245,8 @@ async def test_user_message_attachment_thread_id_persisted_on_add_user_message()
             name="test.txt",
             thread_id=None,
         )
-        metadata_store = server.attachment_metadata_store
-        assert metadata_store is not None
+        assert server.attachments is not None
+        metadata_store = server.attachments.metadata
         await metadata_store.save_attachment(attachment, DEFAULT_CONTEXT)
 
         # Attach the pre-created attachment to a message in an existing thread.

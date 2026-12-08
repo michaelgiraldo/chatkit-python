@@ -40,11 +40,29 @@ The source-archive check verifies what a fresh consumer install resolves.
 
 ## Unreleased
 
+- **Breaking attachment configuration.** Pass `attachments=AttachmentStores(files=..., metadata=...)`
+  to `ChatKitServer` in apps that use attachments. The bundle connects the two
+  stores under the same request scope. Apps that check uploads directly can
+  keep a typed reference to their file store.
+  [Attachment setup](guides/accept-rich-user-input.md#enable-attachments-in-the-client)
+- **Breaking browser callback contract.** Stores that support browser tool
+  calls now subclass `ClientToolThreadStore` and implement its four callback
+  methods. Text and structured input use `ThreadStore`. Run
+  `check_client_tool_store` when migrating a callback store.
+  [Callback lifecycle](guides/respond-to-user-message.md#implement-the-client-tool-lifecycle)
 - **Dependency lock.** Update OpenAI Python to `3.66.0`, FastAPI to `0.165.2`,
   Uvicorn to `0.56.0`, HTTPX2 and HTTPCore2 to `2.18.1`, cryptography to
   `51.0.1`, idna to `3.21`, OpenTelemetry API to `1.46.1`, and Zensical to
   `0.1.5`.
 - **CI and releases.** Update the `setup-uv` action to `10.4.2`.
+- **Server and Agents internals.** Isolate turn outcomes, event delivery,
+  and Agents checkpoint handling. The in-memory and SQLite examples share
+  the turn state transition rule.
+- **Custom FastAPI endpoints.** Call `process_operation` after parsing and
+  applying your app’s request policy. If your response subclass overrides
+  `_stream_frames`, move that event handling to
+  `ChatKitStreamingResponse.stream_events` and yield typed events. Turnspan
+  encodes them as SSE. [Custom request handling](guides/prepare-your-app-for-production.md#apply-app-request-policy-before-processing)
 
 ## Turnspan 11 (`1.6.6+turnspan.11`)
 

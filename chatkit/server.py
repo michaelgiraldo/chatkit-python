@@ -1,8 +1,6 @@
-import asyncio
 import base64
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import suppress
 from datetime import UTC, datetime
 from typing import (
     Any,
@@ -14,32 +12,27 @@ from pydantic import BaseModel
 
 from chatkit.errors import (
     CustomStreamError,
-    ErrorCode,
     InvalidOperationError,
     StreamError,
     UnsupportedOperationError,
 )
 
 from ._browser_output import (
-    browser_event,
     browser_thread,
     browser_widget_response,
     require_visible_page,
 )
-from ._pending_items import track_pending_item
-from ._stream import _close_stream, _closing_stream
+from ._client_tools import require_client_tool_store
+from ._stream import _close_stream
+from ._turn_events import stream_error_event
+from ._turn_execution import finish_turn, run_turn
 from .actions import Action
 from .events import (
-    ErrorEvent,
     StreamOptions,
-    StreamOptionsEvent,
     SyncCustomActionResponse,
     ThreadCreatedEvent,
-    ThreadItemAddedEvent,
     ThreadItemDoneEvent,
-    ThreadItemRemovedEvent,
     ThreadItemReplacedEvent,
-    ThreadItemUpdatedEvent,
     ThreadStreamEvent,
     ThreadUpdatedEvent,
 )
@@ -87,38 +80,23 @@ from .requests import (
     is_streaming_req,
 )
 from .store import (
-    AttachmentMetadataStore,
-    AttachmentStore,
+    AttachmentStores,
     ConflictError,
-    NotFoundError,
     ThreadPatch,
     ThreadStore,
-    TurnSupersededError,
 )
 from .turns import (
     ApprovalCheckpoint,
-    ApprovalRequired,
-    ClientToolInvocation,
-    ClientToolRequest,
     ClientToolTurn,
-    PersistWorkflow,
     ResponderEvent,
     RetryTurn,
     StructuredInputTurn,
     Turn,
     TurnOutcome,
-    TurnState,
     UserMessageTurn,
 )
 
 DEFAULT_PAGE_SIZE = 20
-_TRANSIENT_OWNERSHIP_CHECK_INTERVAL = 0.25
-
-
-def _stream_error_event(error: CustomStreamError | StreamError) -> ErrorEvent:
-    if isinstance(error, CustomStreamError):
-        return ErrorEvent(message=error.message, allow_retry=error.allow_retry)
-    return ErrorEvent(code=error.code, allow_retry=error.allow_retry)
 
 
 class StreamingResult(AsyncIterator[ThreadStreamEvent]):
@@ -176,42 +154,17 @@ class ChatKitServer[TContext = Any](ABC):
     def __init__(
         self,
         store: ThreadStore[TContext],
-        attachment_store: AttachmentStore[TContext] | None = None,
         *,
-        attachment_metadata_store: AttachmentMetadataStore[TContext] | None = None,
+        attachments: AttachmentStores[TContext] | None = None,
     ):
         """Configure thread persistence and optional attachment capabilities."""
         self.store = store
-        self.attachment_store = attachment_store
-        self.attachment_metadata_store = attachment_metadata_store
+        self.attachments = attachments
 
-    def _require_client_tool_store(self) -> None:
-        store_type = type(self.store)
-        if (
-            store_type.register_client_tool_call
-            is ThreadStore.register_client_tool_call
-            or store_type.load_client_tool_status is ThreadStore.load_client_tool_status
-            or store_type.cancel_client_tool_call is ThreadStore.cancel_client_tool_call
-        ):
-            raise UnsupportedOperationError(
-                "Client tool callbacks require a compatible thread store"
-            )
-
-    def _get_attachment_store(self) -> AttachmentStore[TContext]:
-        """Return the configured AttachmentStore or raise if missing."""
-        if self.attachment_store is None:
-            raise UnsupportedOperationError(
-                "AttachmentStore is not configured. Provide an AttachmentStore to ChatKitServer to handle file operations."
-            )
-        return self.attachment_store
-
-    def _get_attachment_metadata_store(self) -> AttachmentMetadataStore[TContext]:
-        if self.attachment_metadata_store is None:
-            raise UnsupportedOperationError(
-                "AttachmentMetadataStore is not configured. Pass "
-                "attachment_metadata_store to ChatKitServer to use attachments."
-            )
-        return self.attachment_metadata_store
+    def _require_attachments(self) -> AttachmentStores[TContext]:
+        if self.attachments is None:
+            raise UnsupportedOperationError("Attachments are unavailable.")
+        return self.attachments
 
     @abstractmethod
     def respond(self, turn: Turn[TContext]) -> AsyncIterator[ResponderEvent]:
@@ -394,7 +347,7 @@ class ChatKitServer[TContext = Any](ABC):
         try:
             return await self._prepare_streaming(request, context)
         except (CustomStreamError, StreamError) as error:
-            event = _stream_error_event(error)
+            event = stream_error_event(error)
 
             async def rejection() -> AsyncIterator[ThreadStreamEvent]:
                 yield event
@@ -431,21 +384,23 @@ class ChatKitServer[TContext = Any](ABC):
                 )
                 return EmptyResult()
             case AttachmentsCreateReq():
-                attachment_store = self._get_attachment_store()
-                metadata_store = self._get_attachment_metadata_store()
-                attachment = await attachment_store.create_attachment(
+                attachments = self._require_attachments()
+                attachment = await attachments.files.create_attachment(
                     request.params, context
                 )
-                await metadata_store.save_attachment(attachment, context=context)
+                await attachments.metadata.save_attachment(attachment, context=context)
                 return attachment
             case AttachmentsDeleteReq():
-                attachment_store = self._get_attachment_store()
-                metadata_store = self._get_attachment_metadata_store()
-                attachment = await metadata_store.load_attachment(
+                attachments = self._require_attachments()
+                attachment = await attachments.metadata.load_attachment(
                     request.params.attachment_id, context=context
                 )
-                await attachment_store.delete_attachment(attachment.id, context=context)
-                await metadata_store.delete_attachment(attachment.id, context=context)
+                await attachments.files.delete_attachment(
+                    attachment.id, context=context
+                )
+                await attachments.metadata.delete_attachment(
+                    attachment.id, context=context
+                )
                 return EmptyResult()
             case InputTranscribeReq():
                 if type(self).transcribe is ChatKitServer.transcribe:
@@ -518,18 +473,18 @@ class ChatKitServer[TContext = Any](ABC):
                 )
 
             case ThreadsAddClientToolOutputReq():
-                self._require_client_tool_store()
-                thread = await self.store.load_thread(
+                store = require_client_tool_store(self.store)
+                thread = await store.load_thread(
                     request.params.thread_id, context=context
                 )
                 result = request.params.result
-                status = await self.store.load_client_tool_status(
+                status = await store.load_client_tool_status(
                     thread.id, result.item_id, context
                 )
                 if status != "pending":
                     raise ConflictError("The client tool call is no longer pending.")
 
-                tool_call = await self.store.load_item(
+                tool_call = await store.load_item(
                     thread.id, result.item_id, context=context
                 )
                 if (
@@ -546,7 +501,7 @@ class ChatKitServer[TContext = Any](ABC):
                 completed = tool_call.model_copy(
                     update={"output": result.output, "status": "completed"}
                 )
-                invocation = await self.store.claim_pending_item(
+                invocation = await store.claim_pending_item(
                     thread.id, tool_call, completed, context, next_turn_id=turn_id
                 )
                 if invocation is None:
@@ -722,7 +677,7 @@ class ChatKitServer[TContext = Any](ABC):
         assert isinstance(turn.input, UserMessageTurn)
         item = turn.input.message
         for attachment in item.attachments:
-            await self._get_attachment_metadata_store().save_attachment(
+            await self._require_attachments().metadata.save_attachment(
                 attachment, context=turn.context
             )
         await self.store.begin_turn(
@@ -774,7 +729,8 @@ class ChatKitServer[TContext = Any](ABC):
         form_update: ThreadItemReplacedEvent | None = None,
     ) -> StreamingResult:
         return StreamingResult(
-            self._run_turn(
+            run_turn(
+                self,
                 thread,
                 turn_id,
                 context,
@@ -785,272 +741,10 @@ class ChatKitServer[TContext = Any](ABC):
             ),
             thread_id=thread.id,
             turn_id=turn_id,
-            on_close_before_start=lambda: self._finish_turn(
-                thread.id, turn_id, TurnOutcome.CANCELLED, context
+            on_close_before_start=lambda: finish_turn(
+                self.store, thread.id, turn_id, TurnOutcome.CANCELLED, context
             ),
         )
-
-    async def _finish_turn(
-        self, thread_id: str, turn_id: str, outcome: TurnOutcome, context: TContext
-    ) -> TurnState | None:
-        try:
-            return await self.store.finish_turn(thread_id, turn_id, outcome, context)
-        except NotFoundError:
-            # Deleting a thread also removes its turn records.
-            return None
-
-    async def _run_turn(
-        self,
-        thread: ThreadMetadata,
-        turn_id: str,
-        context: TContext,
-        stream: Callable[[], AsyncIterator[ResponderEvent]],
-        *,
-        turn: Turn[TContext] | None,
-        initial_events: list[ThreadStreamEvent] | None,
-        form_update: ThreadItemReplacedEvent | None,
-    ) -> AsyncIterator[ThreadStreamEvent]:
-        outcome = TurnOutcome.COMPLETED
-        pending_inputs: set[str] = set()
-        started = False
-        try:
-            await self.store.start_turn(thread.id, turn_id, context)
-            started = True
-            for event in initial_events or ():
-                await self.store.require_current_turn(thread.id, turn_id, context)
-                yield event
-            async with _closing_stream(
-                self._process_events(
-                    thread, turn_id, context, stream, form_update=form_update
-                )
-            ) as events:
-                async for event in events:
-                    match event:
-                        case ApprovalRequired():
-                            if outcome is TurnOutcome.COMPLETED:
-                                outcome = TurnOutcome.WAITING
-                            continue
-                        case ErrorEvent():
-                            outcome = TurnOutcome.FAILED
-                        case (
-                            ThreadItemDoneEvent(item=item)
-                            | ThreadItemReplacedEvent(item=item)
-                        ):
-                            if (
-                                isinstance(
-                                    item, (ClientToolCallItem, StructuredInputItem)
-                                )
-                                and item.status == "pending"
-                            ):
-                                pending_inputs.add(item.id)
-                            else:
-                                pending_inputs.discard(item.id)
-                        case ThreadItemRemovedEvent(item_id=item_id):
-                            pending_inputs.discard(item_id)
-                    yield event
-            if outcome is TurnOutcome.COMPLETED and pending_inputs:
-                outcome = TurnOutcome.WAITING
-        except TurnSupersededError, NotFoundError:
-            outcome = TurnOutcome.SUPERSEDED
-        except asyncio.CancelledError, GeneratorExit:
-            outcome = TurnOutcome.CANCELLED
-            raise
-        except Exception:
-            outcome = TurnOutcome.FAILED
-            raise
-        finally:
-            state = await self._finish_turn(thread.id, turn_id, outcome, context)
-            if started and turn is not None:
-                if state is None or state is TurnState.SUPERSEDED:
-                    outcome = TurnOutcome.SUPERSEDED
-                elif state is TurnState.WAITING:
-                    outcome = TurnOutcome.WAITING
-                try:
-                    await self.on_turn_finished(turn, outcome)
-                except Exception:
-                    logger.exception("Error in on_turn_finished")
-
-    async def _process_events(
-        self,
-        thread: ThreadMetadata,
-        turn_id: str,
-        context: TContext,
-        stream: Callable[[], AsyncIterator[ResponderEvent]],
-        *,
-        form_update: ThreadItemReplacedEvent | None = None,
-    ) -> AsyncIterator[ThreadStreamEvent | ApprovalRequired]:
-        # Send initial stream options
-        await self.store.require_current_turn(thread.id, turn_id, context)
-        yield StreamOptionsEvent(
-            stream_options=self.get_stream_options(thread, context)
-        )
-
-        # Keep track of items that were streamed but not yet saved
-        # so that we can persist them when the stream is cancelled.
-        pending_items: dict[str, ThreadItem] = {}
-        hidden_item_ids: set[str] = set()
-        issued_tool_ids: set[str] = set()
-        stream_failed = False
-        loop = asyncio.get_running_loop()
-
-        async def register_client_tool(request: ClientToolRequest) -> None:
-            self._require_client_tool_store()
-            invocation = ClientToolInvocation(
-                item_id=request.item.id,
-                thread_id=thread.id,
-                turn_id=turn_id,
-                call_id=request.call_id,
-                model_continuation=request.model_continuation,
-            )
-            await self.store.register_client_tool_call(
-                thread.id, request.item, invocation, context
-            )
-            issued_tool_ids.add(request.item.id)
-
-        async def cancel_issued_tools() -> None:
-            for item_id in issued_tool_ids.copy():
-                await self.store.cancel_client_tool_call(
-                    thread.id, item_id, context, turn_id=turn_id
-                )
-                issued_tool_ids.discard(item_id)
-
-        try:
-            if form_update is not None:
-                await self.store.require_current_turn(thread.id, turn_id, context)
-                yield form_update
-            await self.store.require_current_turn(thread.id, turn_id, context)
-            next_check = loop.time() + _TRANSIENT_OWNERSHIP_CHECK_INTERVAL
-            async with _closing_stream(aiter(stream())) as events:
-                while (event := await anext(events, None)) is not None:
-                    match event:
-                        case (
-                            ThreadItemAddedEvent(item=ClientToolCallItem())
-                            | ThreadItemDoneEvent(item=ClientToolCallItem())
-                            | ThreadItemReplacedEvent(item=ClientToolCallItem())
-                        ):
-                            raise ValueError(
-                                "Publish client tools with ClientToolRequest"
-                            )
-                        case ApprovalRequired(checkpoint=checkpoint):
-                            if not stream_failed:
-                                await self.store.require_current_turn(
-                                    thread.id, turn_id, context
-                                )
-                                try:
-                                    await self.save_approval_checkpoint(
-                                        thread, turn_id, checkpoint, context
-                                    )
-                                except TurnSupersededError:
-                                    raise
-                                except Exception as exc:
-                                    # Storage errors may contain private run state.
-                                    logger.error(
-                                        "Could not save approval checkpoint (%s)",
-                                        type(exc).__name__,
-                                    )
-                                    raise StreamError(ErrorCode.STREAM_ERROR) from None
-                                yield event
-                            continue
-                        case ClientToolRequest() as request:
-                            if stream_failed:
-                                continue
-                            # A disconnect during a transaction must settle registration
-                            # before cleanup decides which exact callback to cancel.
-                            registration = asyncio.create_task(
-                                register_client_tool(request)
-                            )
-                            try:
-                                await asyncio.shield(registration)
-                            except asyncio.CancelledError:
-                                try:
-                                    await registration
-                                except TurnSupersededError:
-                                    pass
-                                except Exception:
-                                    logger.exception("Error registering client tool")
-                                raise
-                            event = ThreadItemDoneEvent(item=request.item)
-                        case ThreadItemDoneEvent():
-                            await self.store.add_thread_item(
-                                thread.id, event.item, context=context, turn_id=turn_id
-                            )
-                            pending_items.pop(event.item.id, None)
-                        case ThreadItemRemovedEvent():
-                            await self.store.delete_thread_item(
-                                thread.id,
-                                event.item_id,
-                                context=context,
-                                turn_id=turn_id,
-                            )
-                            pending_items.pop(event.item_id, None)
-                            issued_tool_ids.discard(event.item_id)
-                        case ThreadItemReplacedEvent():
-                            await self.store.save_item(
-                                thread.id, event.item, context=context, turn_id=turn_id
-                            )
-                            pending_items.pop(event.item.id, None)
-                        case PersistWorkflow(item=item, replace=True):
-                            await self.store.save_item(
-                                thread.id, item, context=context, turn_id=turn_id
-                            )
-                            continue
-                        case PersistWorkflow(item=item):
-                            await self.store.add_thread_item(
-                                thread.id, item, context=context, turn_id=turn_id
-                            )
-                            continue
-                        case ThreadItemAddedEvent() | ThreadItemUpdatedEvent():
-                            track_pending_item(pending_items, event)
-                        case ErrorEvent():
-                            stream_failed = True
-                            await cancel_issued_tools()
-
-                    if (
-                        isinstance(
-                            event,
-                            (
-                                ErrorEvent,
-                                ThreadCreatedEvent,
-                                ThreadUpdatedEvent,
-                                ThreadItemDoneEvent,
-                                ThreadItemRemovedEvent,
-                                ThreadItemReplacedEvent,
-                            ),
-                        )
-                        or loop.time() >= next_check
-                    ):
-                        await self.store.require_current_turn(
-                            thread.id, turn_id, context
-                        )
-                        next_check = loop.time() + _TRANSIENT_OWNERSHIP_CHECK_INTERVAL
-                    visible = browser_event(event, hidden_item_ids)
-                    if visible is not None:
-                        yield visible
-
-        except asyncio.CancelledError, GeneratorExit:
-            with suppress(TurnSupersededError):
-                await self.store.require_current_turn(thread.id, turn_id, context)
-                try:
-                    await cancel_issued_tools()
-                finally:
-                    await self.handle_stream_cancelled(
-                        thread, list(pending_items.values()), context, turn_id=turn_id
-                    )
-            raise
-        except TurnSupersededError:
-            raise
-        except (CustomStreamError, StreamError) as error:
-            await cancel_issued_tools()
-            await self.store.require_current_turn(thread.id, turn_id, context)
-            yield _stream_error_event(error)
-        except Exception as e:
-            await cancel_issued_tools()
-            await self.store.require_current_turn(thread.id, turn_id, context)
-            yield ErrorEvent(
-                code=ErrorCode.STREAM_ERROR,
-                allow_retry=True,
-            )
-            logger.exception(e)
 
     async def _build_user_message_item(
         self, input: UserMessageInput, thread: ThreadMetadata, context: TContext
@@ -1061,7 +755,7 @@ class ChatKitServer[TContext = Any](ABC):
             thread_id=thread.id,
             attachments=[
                 (
-                    await self._get_attachment_metadata_store().load_attachment(
+                    await self._require_attachments().metadata.load_attachment(
                         attachment_id, context
                     )
                 ).model_copy(update={"thread_id": thread.id})

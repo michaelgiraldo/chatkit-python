@@ -58,8 +58,20 @@ async def test_http_disconnect_persists_partial_reply_and_allows_next_turn(
     disconnect = asyncio.Event()
     stalled = asyncio.Event()
     finalized = asyncio.Event()
+    event_hook_closed = asyncio.Event()
     streamed: list[ThreadStreamEvent] = []
     request_body = b""
+
+    class ObservedResponse(ChatKitStreamingResponse):
+        async def stream_events(
+            self, result: StreamingResult
+        ) -> AsyncIterator[ThreadStreamEvent]:
+            try:
+                async for event in result:
+                    yield event
+            finally:
+                await asyncio.sleep(0)
+                event_hook_closed.set()
 
     async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ThreadStreamEvent]:
         thread = turn.thread
@@ -148,7 +160,10 @@ async def test_http_disconnect_persists_partial_reply_and_allows_next_turn(
             "asgi": {"version": "3.0", "spec_version": asgi_version},
         }
         response = await process_request(
-            server, Request(scope, receive), DEFAULT_CONTEXT
+            server,
+            Request(scope, receive),
+            DEFAULT_CONTEXT,
+            streaming_response=ObservedResponse,
         )
         expected_exit = (
             pytest.raises(ClientDisconnect)
@@ -160,6 +175,7 @@ async def test_http_disconnect_persists_partial_reply_and_allows_next_turn(
                 await response(scope, receive, send)
 
         finalized_at_disconnect = finalized.is_set()
+        assert event_hook_closed.is_set()
         assert any(isinstance(event, ThreadItemUpdatedEvent) for event in streamed)
         thread_id = next(
             event.thread.id
