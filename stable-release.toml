@@ -1,4 +1,5 @@
-# After publishing a verified wheel, run make stable-install-write with TURNSPAN_VERSION.
-# This older release uses its pinned source archive.
-version = "1.6.6+turnspan.12"
-commit = "0fa1d4181b1ade8a07420e6b4516f9179fb7abfc"
+# Update with make stable-install-write TURNSPAN_VERSION=VERSION.
+version = "1.6.6+turnspan.13"
+commit = "b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df"
+wheel = "openai_chatkit-1.6.6+turnspan.13-py3-none-any.whl"
+sha256 = "b161d524740f27ae333afd58afb76c40bbfcece3b90859e3b78eff0cda4ea535"

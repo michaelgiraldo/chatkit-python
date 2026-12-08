@@ -33,22 +33,27 @@ The demo uses sample replies and runs without a model API key.
 
 <!-- BEGIN GENERATED STABLE INSTALL -->
 
-[Turnspan 12](https://github.com/michaelgiraldo/chatkit-python/releases/tag/v1.6.6%2Bturnspan.12)
-is the latest stable release (`openai-chatkit 1.6.6+turnspan.12`). Install
-the verified source commit in your app's Python environment.
+[Turnspan 13](https://github.com/michaelgiraldo/chatkit-python/releases/tag/v1.6.6%2Bturnspan.13)
+is the latest stable release (`openai-chatkit 1.6.6+turnspan.13`). Install
+the verified wheel in your app's Python environment.
 
 ```sh
-python -m pip install 'openai-chatkit[agents,fastapi] @ https://github.com/michaelgiraldo/chatkit-python/archive/0fa1d4181b1ade8a07420e6b4516f9179fb7abfc.tar.gz'
+python -m pip install 'openai-chatkit[agents,fastapi,sqlite] @ https://github.com/michaelgiraldo/chatkit-python/releases/download/v1.6.6%2Bturnspan.13/openai_chatkit-1.6.6%2Bturnspan.13-py3-none-any.whl#sha256=b161d524740f27ae333afd58afb76c40bbfcece3b90859e3b78eff0cda4ea535'
 ```
 
-Omit `[agents,fastapi]` for the core server alone. Add `templates` to the
+Omit `[agents,fastapi,sqlite]` for the core server alone. Add `templates` to the
 extras if your app loads `.widget` files. See the
-[source docs at the release commit](https://github.com/michaelgiraldo/chatkit-python/tree/0fa1d4181b1ade8a07420e6b4516f9179fb7abfc/docs)
+[source docs at the release commit](https://github.com/michaelgiraldo/chatkit-python/tree/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs)
 for the matching Python and storage contracts.
 
 <!-- END GENERATED STABLE INSTALL -->
 
-**Upgrading from Turnspan 11?** Follow the
+**Upgrading from Turnspan 12?** Follow the
+[Turnspan 13 migration guide](https://github.com/michaelgiraldo/chatkit-python/blob/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs/release.md#upgrading-from-turnspan-12)
+for server setup, storage, attachments, approvals, widget actions, and
+custom HTTP delivery.
+
+**Upgrading from Turnspan 11 to 12?** Follow the
 [migration guide](https://github.com/michaelgiraldo/chatkit-python/blob/0fa1d4181b1ade8a07420e6b4516f9179fb7abfc/docs/release.md#upgrading-from-turnspan-11)
 for attachment setup, browser callbacks, typed widget actions, and custom
 FastAPI streaming.

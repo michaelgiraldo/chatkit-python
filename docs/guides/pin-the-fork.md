@@ -46,6 +46,14 @@ manifest before committing the lockfile. Commit both
 `pyproject.toml` and `uv.lock` in the app repository. Use `uv sync --locked` in
 your build so it installs the reviewed dependency graph.
 
+## Upgrade from Turnspan 12
+
+Review the [published Turnspan 13 migration notes](https://github.com/michaelgiraldo/chatkit-python/blob/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs/release.md#upgrading-from-turnspan-12)
+for breaking changes that affect your app. Update the version and wheel pin,
+refresh the lockfile, and run your app's tests. Exercise your app's route
+and store with the
+[signed thread-list and stream-disconnect checks](prepare-your-app-for-production.md#check-thread-history-with-a-signed-visitor-session).
+
 ## Upgrade from Turnspan 11
 
 Review the [published Turnspan 12 migration notes](https://github.com/michaelgiraldo/chatkit-python/blob/0fa1d4181b1ade8a07420e6b4516f9179fb7abfc/docs/release.md#upgrading-from-turnspan-11)
@@ -55,11 +63,9 @@ through your app's actual route and store factory.
 
 ## Try a local Turnspan candidate
 
-If your app uses Turnspan 12, review the
-[Turnspan 13 migration](../release.md#upgrading-from-turnspan-12) before trying
-this checkout. Run the following commands in your app directory. They install
-your locked dependencies into a temporary environment and replace Turnspan
-with the local checkout.
+Review the [changelog](../release.md) in the checkout you want to test. Run
+these commands in your app directory to install its locked dependencies in
+a temporary environment and replace Turnspan with the local checkout.
 
 ```sh
 turnspan_checkout=/absolute/path/to/turnspan
