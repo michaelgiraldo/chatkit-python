@@ -72,6 +72,11 @@ SDK version pair.
 
 ## Unreleased
 
+### Dependencies
+
+- Refresh the documentation build to Zensical `0.1.6` and Zensical UI
+  `0.0.45`.
+
 ### Upgrading from Turnspan 13
 
 - **Server setup and calls.** Register named widget handlers with
