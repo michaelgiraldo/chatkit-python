@@ -3,10 +3,11 @@ import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event, get_ident
 from unittest.mock import Mock
 
 import pytest
+from anyio import CancelScope
 
 from chatkit.errors import UnsupportedOperationError
 from chatkit.models import (
@@ -153,6 +154,127 @@ async def test_sqlite_claim_and_patch_across_independent_connections(tmp_path: P
     assert item.status == ("answered" if answered else "skipped")
     patched = await first_store.load_thread(thread.id, ctx)
     assert patched.metadata == {"test": "test", "answered": True, "skipped": True}
+
+
+@pytest.mark.parametrize("cancellation", ["asyncio", "anyio"])
+async def test_sqlite_lock_wait_keeps_loop_responsive_and_settles_cancelled_turn(
+    tmp_path: Path, cancellation: str
+):
+    path = tmp_path / "blocked.sqlite3"
+    loop = asyncio.get_running_loop()
+    loop_thread = get_ident()
+    worker_started = asyncio.Event()
+    scope_started = asyncio.Event()
+
+    class ObservedStore(SQLiteThreadStore[RequestContext]):
+        def _create_connection(self) -> sqlite3.Connection:
+            conn = super()._create_connection()
+            if get_ident() != loop_thread:
+                loop.call_soon_threadsafe(worker_started.set)
+            return conn
+
+    peer = SQLiteThreadStore[RequestContext](path)
+    store = ObservedStore(path)
+    thread = make_thread()
+    scope = CancelScope()
+
+    async def accept() -> None:
+        with scope:
+            scope_started.set()
+            await store.begin_turn(
+                thread.id, "accepted", DEFAULT_CONTEXT, create_thread=thread
+            )
+            pytest.fail("A cancelled request returned successfully")
+
+    with closing(sqlite3.connect(path)) as blocker:
+        blocker.execute("BEGIN IMMEDIATE")
+        task = asyncio.create_task(accept())
+        try:
+            async with asyncio.timeout(2):
+                await scope_started.wait()
+                await worker_started.wait()
+                if cancellation == "anyio":
+                    scope.cancel()
+                else:
+                    task.cancel()
+                await asyncio.sleep(0)
+                if cancellation == "asyncio":
+                    task.cancel()
+                assert not task.done()
+        finally:
+            blocker.rollback()
+
+    async with asyncio.timeout(2):
+        if cancellation == "anyio":
+            await task
+            assert scope.cancelled_caught
+        else:
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    assert (
+        await peer.load_turn_state(thread.id, "accepted", DEFAULT_CONTEXT)
+        is TurnState.ABANDONED
+    )
+
+
+@pytest.mark.parametrize("supersede", [False, True])
+async def test_cancelled_sqlite_claim_preserves_committed_callback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, supersede: bool
+):
+    path = tmp_path / "cancelled-claim.sqlite3"
+    store = SQLiteThreadStore[RequestContext](path)
+    peer = SQLiteThreadStore[RequestContext](path)
+    thread = make_thread()
+    pending = ClientToolCallItem(
+        id="pending",
+        thread_id=thread.id,
+        created_at=thread.created_at,
+        name="example",
+        arguments={},
+    )
+    completed = pending.model_copy(update={"status": "completed", "output": "hello"})
+    await peer.begin_turn(thread.id, "parent", DEFAULT_CONTEXT, create_thread=thread)
+    await peer.start_turn(thread.id, "parent", DEFAULT_CONTEXT)
+    await peer.register_client_tool_call(
+        thread.id, pending, tool_invocation(pending, "parent"), DEFAULT_CONTEXT
+    )
+
+    committed = asyncio.Event()
+    release_worker = Event()
+    loop = asyncio.get_running_loop()
+    claim = store._claim_pending_item
+
+    def pause_after_commit(*args, **kwargs):
+        result = claim(*args, **kwargs)
+        loop.call_soon_threadsafe(committed.set)
+        assert release_worker.wait(5)
+        return result
+
+    monkeypatch.setattr(store, "_claim_pending_item", pause_after_commit)
+    task = asyncio.create_task(
+        store.claim_pending_item(
+            thread.id, pending, completed, DEFAULT_CONTEXT, next_turn_id="claimed"
+        )
+    )
+    try:
+        async with asyncio.timeout(2):
+            await committed.wait()
+            task.cancel()
+            if supersede:
+                await peer.begin_turn(thread.id, "newer", DEFAULT_CONTEXT)
+    finally:
+        release_worker.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await peer.load_item(thread.id, pending.id, DEFAULT_CONTEXT) == completed
+    invocation = await peer.load_client_tool_invocation(
+        thread.id, pending.id, DEFAULT_CONTEXT
+    )
+    assert invocation.continuation_turn_id == "claimed"
+    expected = TurnState.SUPERSEDED if supersede else TurnState.ABANDONED
+    assert await peer.load_turn_state(thread.id, "claimed", DEFAULT_CONTEXT) is expected
+    if supersede:
+        await peer.require_current_turn(thread.id, "newer", DEFAULT_CONTEXT)
 
 
 @pytest.mark.asyncio

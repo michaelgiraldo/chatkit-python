@@ -300,6 +300,11 @@ ownership at most once per 250 ms of emitted updates, with fresh checks
 at durable event boundaries. A transient frame already in flight can
 still reach the browser when a newer turn takes ownership.
 
+Use [`finish_turn_state`](../api/chatkit/turns.md#chatkit.turns.finish_turn_state)
+to calculate a terminal transition after reading the saved state and current
+ownership inside the store transaction. The helper leaves superseded turns
+alone and marks an accepted turn cancelled before streaming as abandoned.
+
 If a visitor submits an older form from a second tab while a newer reply is
 starting or running, the FastAPI adapter returns HTTP 409. The newer reply
 continues and the form stays pending. To implement this behavior, save the
@@ -391,11 +396,12 @@ class RequestContext:
 store = SQLiteThreadStore[RequestContext]("chat.sqlite3")
 ```
 
-Pass `store` to your `ChatKitServer` subclass. The example uses short SQLite
-transactions and Python's synchronous `sqlite3` driver. Each operation runs
-on the calling thread, so this is a local development reference. For a busy
-async server, use an async driver or run the SQLite transactions in a worker.
-The example persists threads and items. Configure a separate attachment store
+Pass `store` to your `ChatKitServer` subclass. The example uses AnyIO,
+included in the `fastapi` extra. Each async store method runs its SQLite
+operation on a worker thread that opens and closes its own connection.
+Waiting on a database lock leaves the event loop available, and an in-flight
+database operation can finish during request cancellation. The example persists
+threads and items. Configure [attachment storage](accept-rich-user-input.md#configure-an-upload-strategy)
 if your app supports uploads.
 
 ### Keep old and new timestamps sortable
@@ -464,11 +470,10 @@ async def test_app_store(tmp_path):
     )
 ```
 
-For async adapters, supply independent store instances sharing the test database
-so the two calls can contend across connections. A synchronous driver runs
-those tasks in sequence on an event loop. To test actual write contention
-with synchronous SQLite, run each transaction on its own worker, as in the
-repository's SQLite concurrency test.
+Supply independent store instances sharing the test database so the two
+calls can contend across connections. The SQLite example runs those
+transactions in separate workers. An adapter that calls a synchronous
+driver directly on the event loop runs the calls in sequence.
 
 Customize ID generation by overriding `generate_thread_id` and `generate_item_id` if you need external or deterministic IDs. Store metadata such as a model `last_response_id` on `ThreadMetadata` to drive your inference pipeline.
 

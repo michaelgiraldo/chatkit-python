@@ -70,6 +70,8 @@ The [rendered guides](https://michaelgiraldo.github.io/chatkit-python/) and
 follow `main` and may describe unreleased changes.
 Use the [release notes](https://github.com/michaelgiraldo/chatkit-python/releases)
 and their pinned source links for version-specific instructions.
+For app changes in Turnspan 12, see
+[upgrading from Turnspan 11](docs/release.md#upgrading-from-turnspan-11).
 
 ## Develop Turnspan
 
@@ -100,11 +102,24 @@ it on Python 3.14 and 3.15. The smoke tests use synthetic provider traffic and
 include a signed app request backed by SQLite. See the
 [local candidate guide](docs/guides/pin-the-fork.md) to test your own app.
 
+To check the locked dependencies and test suite with the GIL disabled, run the
+[Free-threaded Python canary](.github/workflows/free-threaded.yml) in Actions
+with `run_canary` enabled. It uses CPython 3.14t and checks whether dependencies
+enable the GIL during imports or tests.
+
 Run `make serve-docs` to preview the Zensical site and `make docs-check` to
 build it into `site/`. Zensical generates the API reference from `chatkit/`.
 Add new public modules to the API navigation in [zensical.toml](zensical.toml).
 
 ### Where to start a fix
+
+When a stream stalls in a local reproduction, use Python 3.14's
+`python -m asyncio ps PID` to list the server process's tasks and
+`python -m asyncio pstree PID` to inspect their await chains. Look for
+`chatkit-http-send` when inspecting SSE writes, `chatkit-http-disconnect`
+for the disconnect listener, and `chatkit-agent-event` and
+`chatkit-context-event` for the two event sources.
+[Python's asyncio introspection guide](https://docs.python.org/3.14/library/asyncio-tools.html)
 
 | Symptom | Code to read first | Regression to run |
 | --- | --- | --- |

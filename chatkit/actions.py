@@ -1,4 +1,4 @@
-from typing import Any, Literal, get_args, get_origin
+from typing import Any, Literal, TypeAliasType, get_args, get_origin
 
 from pydantic import BaseModel, Field
 
@@ -33,21 +33,25 @@ class Action[TType: str, TPayload](BaseModel):
         loading_behavior: LoadingBehavior = DEFAULT_LOADING_BEHAVIOR,
         streaming: bool = True,
     ) -> ActionConfig:
-        action_type = None
-        anno = cls.model_fields["type"].annotation
-        if get_origin(anno) is Literal:
-            lits = get_args(anno)
-            if len(lits) == 1 and isinstance(lits[0], str):
-                action_type = lits[0]
+        """Build an outbound config after validating the declared action payload."""
+        annotation = cls.model_fields["type"].annotation
+        seen_aliases: set[TypeAliasType] = set()
+        while isinstance(annotation, TypeAliasType) and annotation not in seen_aliases:
+            seen_aliases.add(annotation)
+            annotation = annotation.__value__
 
-        if action_type is None:
+        names = get_args(annotation) if get_origin(annotation) is Literal else ()
+        if len(names) != 1 or not isinstance(names[0], str):
             raise TypeError(
-                "Cannot infer 'type' for this Action[...]. Do not call create() on generic Action."
+                "Action.create requires a single literal string action type."
             )
 
+        action = cls.model_validate(
+            {"type": names[0], "payload": payload}, by_name=True
+        )
         return ActionConfig(
-            type=action_type,
-            payload=payload,
+            type=action.type,
+            payload=action.payload,
             handler=handler,
             loadingBehavior=loading_behavior,
             streaming=streaming,

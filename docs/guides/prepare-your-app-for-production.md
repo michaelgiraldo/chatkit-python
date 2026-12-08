@@ -232,10 +232,39 @@ operation. Use `invalid_request_response` to render a parse error and
 `process_operation` to run an accepted operation with the authenticated
 context. The signed smoke example below exercises this path.
 
+This version replaces the endpoint above. Supply `read_chatkit_body` to enforce
+your app's body limit and `authorize_operation` to apply its policy to the
+parsed operation.
+
+```python
+from fastapi import Depends, Request, Response
+
+from chatkit.errors import InvalidRequestError
+from chatkit.fastapi import invalid_request_response, process_operation
+from chatkit.protocol import parse_request
+
+
+@app.post("/chatkit")
+async def chatkit_endpoint(
+    request: Request,
+    user_id: str = Depends(get_current_user),
+) -> Response:
+    context = RequestContext(user_id=user_id, locale=resolve_locale(request))
+    body = await read_chatkit_body(request)
+    try:
+        operation = parse_request(body)
+    except InvalidRequestError as error:
+        return invalid_request_response(error)
+
+    await authorize_operation(operation, context)
+    return await process_operation(server, operation, context)
+```
+
 For custom stream delivery, pass a `ChatKitStreamingResponse` subclass as the
-response factory. Override `stream_events` to observe typed events or delay a
-terminal event until app cleanup finishes. The response encodes SSE and closes
-the original result and the custom iterator on disconnect.
+response factory via `streaming_response=YourResponse` on either processing
+helper. Override `stream_events(self, result)` to observe typed events or delay
+a terminal event until app cleanup finishes. The response encodes SSE and
+closes the original result and the custom iterator on disconnect.
 
 ### Check thread history with a signed visitor session
 

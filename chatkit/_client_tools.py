@@ -49,7 +49,9 @@ class _ClientToolHandoffs[TContext]:
             self._issued.add(request.item.id)
 
         # Settle registration before disconnect cleanup decides what to cancel.
-        registration = asyncio.create_task(persist())
+        registration = asyncio.create_task(
+            persist(), name="chatkit-client-tool-register"
+        )
         try:
             await asyncio.shield(registration)
         except asyncio.CancelledError:

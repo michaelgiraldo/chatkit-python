@@ -1,5 +1,6 @@
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from typing import Any, AsyncIterator
+from typing import Any
 
 from chatkit.actions import Action, IncomingAction
 from chatkit.events import (

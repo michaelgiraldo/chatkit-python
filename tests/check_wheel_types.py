@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -23,6 +24,8 @@ from chatkit.widget_stream import stream_widget
 
 
 def check_wheel_types(pyright: Path) -> None:
+    if find_spec("pyright") is not None:
+        raise RuntimeError("Pyright must run outside the consumer environment.")
     with TemporaryDirectory() as project_dir:
         project = Path(project_dir)
         (project / "consumer.py").write_text(CORE_IMPORTS, encoding="utf-8")

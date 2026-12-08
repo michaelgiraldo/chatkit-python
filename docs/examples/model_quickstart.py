@@ -1,6 +1,6 @@
 """Run the ChatKit demo with streamed model responses."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing, asynccontextmanager, nullcontext
 
 from agents import Agent, OpenAIResponsesModel, RunConfig, Runner
@@ -57,7 +57,7 @@ def create_app(
     *, client: AsyncOpenAI | None = None, model: str = "gpt-6.2-sol"
 ) -> FastAPI:
     @asynccontextmanager
-    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         async with AsyncOpenAI() if client is None else nullcontext(client) as provider:
             app.state.server = ModelChatKitServer(provider, model)
             yield

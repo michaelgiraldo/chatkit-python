@@ -230,10 +230,20 @@ async def test_http_stream_completion_finishes_listener_before_background_work()
 
     async def events() -> AsyncIterator[ThreadStreamEvent]:
         await listening.wait()
+        tasks = {task.get_name(): task for task in asyncio.all_tasks()}
+        for name in (
+            "chatkit-http-disconnect",
+            "chatkit-http-stream",
+            "chatkit-http-send",
+        ):
+            assert name in asyncio.format_call_graph(tasks[name])
         yield ProgressUpdateEvent(text="Done")
 
     async def background() -> None:
         assert listener_closed.is_set()
+        assert not any(
+            task.get_name().startswith("chatkit-http-") for task in asyncio.all_tasks()
+        )
         await asyncio.sleep(0)
         background_finished.set()
 

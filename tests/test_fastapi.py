@@ -98,6 +98,48 @@ def test_process_request_rejects_malformed_json(client: TestClient):
     assert "example-private-input" not in response.text
 
 
+@pytest.mark.parametrize("parse_in_app", [False, True])
+@pytest.mark.parametrize(
+    ("invalid_body", "status"),
+    [
+        ('{"type": "example-private-input"', 400),
+        ('{"type":"example-private-input","params":{}}', 422),
+    ],
+)
+def test_adapters_render_invalid_request_from_server(
+    monkeypatch: pytest.MonkeyPatch, parse_in_app: bool, invalid_body: str, status: int
+):
+    app = FastAPI()
+
+    async def reject_operation(_operation, _context):
+        parse_request(invalid_body)
+        pytest.fail("The secondary request should fail validation")
+
+    with make_server() as server:
+        monkeypatch.setattr(server, "process", reject_operation)
+
+        @app.post("/chatkit")
+        async def chatkit(request: Request) -> Response:
+            if parse_in_app:
+                operation = parse_request(await request.body())
+                return await process_operation(server, operation, DEFAULT_CONTEXT)
+            return await process_request(server, request, DEFAULT_CONTEXT)
+
+        with TestClient(app) as client:
+            response = client.post(
+                "/chatkit", json={"type": "threads.list", "params": {}}
+            )
+
+    assert response.status_code == status
+    assert "example-private-input" not in response.text
+    if status == 400:
+        assert response.json() == {"detail": "Malformed JSON request body."}
+    else:
+        (issue,) = response.json()["detail"]
+        assert issue["type"] == "union_tag_invalid"
+        assert issue["location"] == ["type"]
+
+
 @pytest.mark.parametrize(
     "reply", ["widget", "empty", "hidden_context_item", "sdk_hidden_context"]
 )

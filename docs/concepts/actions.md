@@ -6,6 +6,19 @@ Every action needs a non-empty `type`. The browser can omit `payload` for an act
 with no arguments. When constructing a typed `Action` in Python, pass the declared
 payload explicitly, including `None` if the action accepts it.
 
+Use `Action.create()` to build a widget action from one literal string name or
+a type alias for that literal. The factory validates the payload against the
+declared action model before building the browser configuration.
+
+```python
+from typing import Literal
+
+from chatkit.actions import Action
+
+type ArchiveName = Literal["archive"]
+archive_action = Action[ArchiveName, None].create(None)
+```
+
 ## Widget actions
 
 Widget actions are specified in the widget definition itself (for example, `Button.onClickAction`), so every interaction carries a typed action payload plus the widget item that fired it. By default actions are routed to the server, but you can set `handler: "client"` when you want to intercept the action in the browser first.

@@ -1,6 +1,7 @@
 import json
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from typing import Any, AsyncIterator, cast
+from typing import Any, cast
 
 import pytest
 

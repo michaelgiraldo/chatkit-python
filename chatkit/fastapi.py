@@ -26,9 +26,9 @@ from .store import ConflictError, NotFoundError
 
 @asynccontextmanager
 async def _closing_task(
-    coroutine: Coroutine[Any, Any, None],
-) -> AsyncIterator[asyncio.Task[None]]:
-    task = asyncio.create_task(coroutine)
+    coroutine: Coroutine[Any, Any, None], *, name: str
+) -> AsyncGenerator[asyncio.Task[None]]:
+    task = asyncio.create_task(coroutine, name=name)
     try:
         yield task
     finally:
@@ -59,7 +59,9 @@ class ChatKitStreamingResponse(StreamingResponse):
                 yield encode_sse(event)
 
     async def stream_response(self, send: Send) -> None:
-        async with _closing_task(super().stream_response(send)) as stream:
+        async with _closing_task(
+            super().stream_response(send), name="chatkit-http-send"
+        ) as stream:
             await asyncio.shield(stream)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -75,8 +77,12 @@ class ChatKitStreamingResponse(StreamingResponse):
                     raise ClientDisconnect() from error
 
             async with (
-                _closing_task(self.listen_for_disconnect(receive)) as disconnect,
-                _closing_task(self.stream_response(send_http)) as stream,
+                _closing_task(
+                    self.listen_for_disconnect(receive), name="chatkit-http-disconnect"
+                ) as disconnect,
+                _closing_task(
+                    self.stream_response(send_http), name="chatkit-http-stream"
+                ) as stream,
             ):
                 finished, _ = await asyncio.wait(
                     (stream, disconnect), return_when=asyncio.FIRST_COMPLETED
@@ -172,6 +178,8 @@ async def process_operation[TContext](
     """
     try:
         result = await server.process(operation, context)
+    except InvalidRequestError as error:
+        return invalid_request_response(error)
     except NotFoundError:
         return JSONResponse({"detail": "ChatKit resource not found."}, status_code=404)
     except ConflictError:

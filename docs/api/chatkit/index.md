@@ -5,8 +5,9 @@ What you'll find here:
 - **Core server API**: [`chatkit.server`](server.md) – `ChatKitServer` and related helpers for receiving messages, streaming responses, and wiring up tools and widgets.
 - **Actions**: [`chatkit.actions`](actions.md) – `Action` and `ActionConfig` for widget callbacks.
 - **FastAPI adapter**: [`chatkit.fastapi`](fastapi.md) – HTTP request handling and disconnect cleanup for the optional `fastapi` extra.
-  Use [`process_operation`](fastapi.md#chatkit.fastapi.process_operation) after applying
-  your app's request policy and override
+  Use [`invalid_request_response`](fastapi.md#chatkit.fastapi.invalid_request_response)
+  for a request parse error, call [`process_operation`](fastapi.md#chatkit.fastapi.process_operation)
+  after applying your app's request policy, and override
   [`ChatKitStreamingResponse.stream_events`](fastapi.md#chatkit.fastapi.ChatKitStreamingResponse.stream_events)
   to handle typed events before SSE encoding.
 - **Protocol**: [`chatkit.protocol`](protocol.md) – JSON request parsing and encoding for transport adapters.

@@ -1,7 +1,7 @@
 """Checks for application implementations of :class:`ThreadStore`."""
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -66,7 +66,7 @@ async def _check_item_pagination[TContext](
 @asynccontextmanager
 async def _disposable_thread[TContext](
     store: ThreadStore[TContext], new_context: Callable[[], TContext]
-) -> AsyncIterator[ThreadMetadata]:
+) -> AsyncGenerator[ThreadMetadata]:
     context = new_context()
     thread = ThreadMetadata(
         id=store.generate_thread_id(context),

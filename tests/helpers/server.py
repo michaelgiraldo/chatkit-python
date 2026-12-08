@@ -1,6 +1,7 @@
 import sqlite3
+from collections.abc import AsyncIterator, Callable
 from contextlib import contextmanager
-from typing import Any, AsyncIterator, Callable
+from typing import Any
 
 from pydantic import TypeAdapter
 
