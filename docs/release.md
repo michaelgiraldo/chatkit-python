@@ -16,7 +16,8 @@ The `openai-chatkit` package on PyPI is published by the
    installs the committed `HEAD`
    on Python 3.14 and 3.15 in isolated environments. It exercises the
    quickstart, FastAPI, mocked model calls, and saved tool approvals with
-   synthetic inputs.
+   synthetic inputs. A loopback Uvicorn smoke test verifies that a client
+   disconnect saves the partial reply and allows a follow-up turn.
 2. Open a pull request to `main` and wait for PR CI to pass before merging.
    Wait for CI on the resulting commit on `main`, then run the
    **Verify Turnspan release** workflow with that full commit SHA. It checks
@@ -64,6 +65,9 @@ The source-archive check verifies what a fresh consumer install resolves.
   in Python. Check action handlers that depend on fields outside the declared
   payload type.
   [Widget actions](concepts/actions.md)
+- **Release checks.** Exercise a real HTTP disconnect through Uvicorn on
+  Python 3.14 and 3.15. Reload the partial reply from SQLite and send another
+  message through the signed FastAPI route.
 
 ## Turnspan 12 (`1.6.6+turnspan.12`)
 

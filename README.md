@@ -102,7 +102,8 @@ It builds a fresh package and checks the installed core, FastAPI, Agents, and
 template imports in isolated environments. CI runs the same command.
 Run `make candidate-check` to build a wheel from the working tree and exercise
 it on Python 3.14 and 3.15. The smoke tests use synthetic provider traffic and
-include a signed app request backed by SQLite. See the
+include a signed Uvicorn app backed by SQLite. The check closes a live HTTP
+stream and verifies that the app can reload the partial reply. See the
 [local candidate guide](docs/guides/pin-the-fork.md) to test your own app.
 
 To check the locked dependencies and test suite with the GIL disabled, run the

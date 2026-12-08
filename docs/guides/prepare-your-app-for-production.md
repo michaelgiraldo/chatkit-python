@@ -273,12 +273,13 @@ Run the [local signed smoke example](../examples/installed_app_smoke.py) from
 the Turnspan checkout before testing your deployed endpoint.
 
 ```sh
-uv run --locked --isolated --no-dev --extra fastapi python -m docs.examples.installed_app_smoke
+uv run --locked --isolated --no-dev --extra fastapi --with httpx2 python -m docs.examples.installed_app_smoke
 ```
 
-It runs a real FastAPI route and SQLite store with temporary signed test
-identities. It lists history, interrupts a synthetic reply, reloads the
-partial result, and checks that a second visitor cannot read the thread.
+It runs a FastAPI route and SQLite store under Uvicorn on a loopback port,
+with temporary signed test identities. The client closes an HTTP stream
+mid-reply. The smoke test reloads the partial reply, verifies owner isolation,
+and sends a follow-up message.
 Use the same checks with your application's store factory and session flow.
 
 After deploying, list threads through the same HTTPS endpoint the browser uses.
