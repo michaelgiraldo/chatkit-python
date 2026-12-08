@@ -34,30 +34,46 @@ Under the hood this maps to `ChatKitOptions.composer.attachments`; see the [`com
 
 Set [`ChatKitOptions.api.uploadStrategy`](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/fileuploadstrategy/) to:
 
-- **Direct** uploads send the bytes to your backend, which saves the attachment record and returns it.
-- **Two-phase** uploads first register an attachment with ChatKit. The returned record contains an `upload_descriptor` that tells the client where to upload the bytes.
+- **Direct** uploads send bytes to an endpoint in your app. Register the verified file with Turnspan and return its attachment metadata.
+- **Two-phase** uploads start with an `attachments.create` request. Turnspan records a pending attachment and returns an `upload_descriptor`. The browser uploads the bytes to that target.
 
-For either strategy, pass two distinct adapters together as `attachments`
-when constructing the server. Subclass `AttachmentStore` for direct uploads
-or `TwoPhaseAttachmentStore` for two-phase uploads. The metadata adapter
-subclasses `AttachmentMetadataStore` and saves, loads, and deletes attachment
-records. Your thread store can also serve as the metadata adapter.
+Pass an [`AttachmentService`](../api/chatkit/attachments.md#chatkit.attachments.AttachmentService)
+when constructing the server. Its `files` adapter implements
+`AttachmentFileStore`. The same conversation store you pass as `store` must
+implement `AttachmentRecordStore` so it can bind records in the transaction
+that accepts the message.
 
 ```python
-from chatkit.store import AttachmentStores
+from chatkit.attachments import AttachmentService
 
 server = MyChatKitServer(
-    store=thread_store,
-    attachments=AttachmentStores(
-        files=file_gateway, metadata=attachment_metadata_store
-    ),
+    store=conversation_store,
+    attachments=AttachmentService(files=file_store),
 )
 ```
 
-Omit `attachments` to disable attachment operations.
+This configuration supports direct uploads. Also pass `prepare_upload` to
+`AttachmentService` to enable two-phase uploads. Omit `attachments` to disable
+attachment operations.
 
-Keep the concrete adapter references in your app for custom upload and preview
-routes or checks such as whether an upload is ready to use.
+### Verify and bind uploaded files
+
+`AttachmentFileStore.verify_upload` checks that the authenticated caller's
+uploaded bytes are present and meet your file type and size policy. Return an
+immutable reference to the verified bytes, such as a versioned object key.
+Return `None` while the bytes are unavailable. Keep the reference in the
+server-side `ReadyAttachment` record.
+
+When a message references a pending attachment, Turnspan verifies the upload
+before admitting the message. A missing upload returns HTTP 409 with the
+FastAPI adapter. For a ready record, Turnspan uses its stored file reference.
+In `begin_turn`, reload each owner-scoped record inside the admission
+transaction and use
+[`bind_attachment`](../api/chatkit/attachments.md#chatkit.attachments.bind_attachment)
+to verify it still matches. Save the bound record, message, and turn in that
+transaction. The [SQLite store](../api/chatkit/sqlite.md) shows the
+record and message writes together. A rejected message does not consume the
+upload.
 
 ### Enforce attachment access control
 
@@ -65,25 +81,26 @@ Use the authenticated request context to authorize reads and writes in both
 stores and in any upload or preview endpoints. Only return IDs, bytes, or
 signed URLs to authorized callers.
 
-To delete an attachment, Turnspan loads its record in the caller's context
-before deleting the file or its record. If your app's delete permissions
-are stricter than its read permissions, enforce them in
-`AttachmentStore.delete_attachment` before removing file contents.
-Allow an authorized delete to succeed when the bytes are already absent.
-That lets a caller retry if deleting the attachment record fails after the
-file is gone.
+To delete an attachment, the conversation store authorizes the operation and
+uses `begin_attachment_deletion` to save a `DeletingAttachment` record before
+Turnspan calls `AttachmentFileStore.delete_attachment`. Message admission
+rejects that record. After file cleanup, `finish_attachment_deletion` removes
+the record only if the claim ID still matches.
+
+A cleanup failure leaves the record marked as deleting. A retry reuses the
+same claim. Allow an authorized retry to succeed when the bytes are already
+absent. Use an attachment ID for only one upload. Deleting a file linked to a
+thread leaves its attachment snapshot in the saved message. Apply any stricter
+app policy before marking the record for deletion.
 
 ### Direct upload
 
 Add the upload endpoint referenced in `uploadStrategy`. It must:
 
 - accept `multipart/form-data` with a `file` field,
-- store the bytes wherever you like,
-- create `Attachment` metadata, persist it via `AttachmentMetadataStore.save_attachment`, and
+- store the bytes and create `Attachment` metadata,
+- call `server.register_uploaded_attachment` to verify the file and insert a ready record, and
 - return the `Attachment` JSON.
-
-Implement `AttachmentStore.delete_attachment` to delete the stored bytes.
-ChatKit then removes the corresponding record from the metadata store.
 
 Set `api.uploadStrategy` when creating your ChatKit controller.
 
@@ -103,6 +120,9 @@ Example FastAPI direct upload endpoint:
 from fastapi import HTTPException, Request, Response
 from starlette.datastructures import UploadFile
 
+from chatkit.protocol import encode_message
+from chatkit.store import ConflictError
+
 
 @app.post("/files")
 async def upload_file(request: Request) -> Response:
@@ -112,23 +132,31 @@ async def upload_file(request: Request) -> Response:
         if not isinstance(file, UploadFile):
             raise HTTPException(status_code=400, detail="Expected a file upload.")
         attachment = await upload_to_blob_store(file, context)
-    await attachment_metadata_store.save_attachment(attachment, context)
+    try:
+        registered = await server.register_uploaded_attachment(attachment, context)
+    except ConflictError as error:
+        raise HTTPException(
+            status_code=409, detail="Upload could not be verified."
+        ) from error
 
     return Response(
-        content=attachment.model_dump_json(context={"exclude_metadata": True}),
+        content=encode_message(registered),
         media_type="application/json",
     )
 ```
 
 Install `python-multipart` in your app to parse this form. Apply your
-server-side size and MIME type limits in `upload_to_blob_store`.
+server-side size and MIME type limits in `upload_to_blob_store`. Use a fresh
+attachment ID for each new upload. Keep a way to reclaim uploaded files whose
+record was never registered.
 
 ### Two-phase upload
 
-Implement `TwoPhaseAttachmentStore.create_attachment` to return an attachment
-with an upload descriptor. ChatKit saves the returned record in the metadata
-store. The client then uploads the bytes using the descriptor. A two-phase
-request to a direct-only adapter returns HTTP 422 in the FastAPI integration.
+Provide an async `prepare_upload` callback that returns `PreparedUpload`.
+The callback returns attachment metadata and an upload target separately.
+Turnspan saves a pending record and sends the target to the browser with
+the create response. A two-phase request returns HTTP 422 if the service
+has no `prepare_upload` callback.
 
 Set `api.uploadStrategy` to use two-phase uploads.
 
@@ -142,41 +170,64 @@ const chatkit = useChatKit({
 });
 ```
 
-This two-phase store issues a signed `PUT` URL.
+This callback issues a signed `PUT` URL and gives images a separate preview URL.
 
 ```python
 from pydantic import AnyUrl
 
-from chatkit.models import Attachment, AttachmentUploadDescriptor, FileAttachment
-from chatkit.requests import AttachmentCreateParams
-from chatkit.store import TwoPhaseAttachmentStore
+from chatkit.attachments import AttachmentService, PreparedUpload, UploadRequest
+from chatkit.models import (
+    Attachment,
+    AttachmentUploadDescriptor,
+    FileAttachment,
+    ImageAttachment,
+)
+from chatkit.store import default_generate_id
 
 
-class BlobAttachmentStore(TwoPhaseAttachmentStore[RequestContext]):
-    async def create_attachment(
-        self, input: AttachmentCreateParams, context: RequestContext
-    ) -> Attachment:
-        att_id = self.generate_attachment_id(input.mime_type, context)
-        upload_url = await issue_upload_url(att_id, input, context)
-        return FileAttachment(
-            id=att_id,
-            mime_type=input.mime_type,
-            name=input.name,
-            upload_descriptor=AttachmentUploadDescriptor(
-                url=AnyUrl(upload_url),
-                method="PUT",
-                headers={"Content-Type": input.mime_type},
-            ),
+async def prepare_upload(
+    upload: UploadRequest, context: RequestContext
+) -> PreparedUpload:
+    attachment_id = default_generate_id("attachment")
+    upload_url = await issue_upload_url(attachment_id, upload, context)
+    metadata = {"expected_size": upload.size}
+    attachment: Attachment
+    if upload.mime_type.startswith("image/"):
+        attachment = ImageAttachment(
+            id=attachment_id,
+            mime_type=upload.mime_type,
+            name=upload.name,
+            metadata=metadata,
+            preview_url=AnyUrl(preview_url_for(attachment_id)),
         )
+    else:
+        attachment = FileAttachment(
+            id=attachment_id,
+            mime_type=upload.mime_type,
+            name=upload.name,
+            metadata=metadata,
+        )
+    return PreparedUpload(
+        attachment=attachment,
+        target=AttachmentUploadDescriptor(
+            url=AnyUrl(upload_url),
+            method="PUT",
+            headers={"Content-Type": upload.mime_type},
+        ),
+    )
 
-    async def delete_attachment(
-        self, attachment_id: str, context: RequestContext
-    ) -> None:
-        await delete_blob(attachment_id, context)
+
+attachment_service = AttachmentService(files=file_store, prepare_upload=prepare_upload)
 ```
 
 Implement `issue_upload_url` to enforce the file type and size limits for the
-caller and sign the upload with the headers the descriptor returns.
+caller and sign the upload with the headers the descriptor returns. Use a
+short expiration. Have `preview_url_for` build an HTTPS URL to your app's
+authorized preview endpoint. Have `verify_upload` check the actual uploaded
+object, including the size recorded during preparation. Expire abandoned
+uploads and their pending records according to your retention policy. When
+deleting a pending upload, revoke its target if your storage permits it or
+configure cleanup for bytes that arrive through the target before it expires.
 
 ### Convert attachments to model input
 
@@ -185,20 +236,22 @@ The message in a `UserMessageTurn` or `RetryTurn` exposes attachments at
 `attachment_to_message_content` to convert attachments from the thread history
 into model input before calling `Runner.run_streamed`.
 
-Example using a blob fetch helper:
+Load the caller's ready record and read the verified version using its
+`file_reference`.
 
 ```python
 import base64
 
-from openai.types.responses import ResponseInputFileParam, ResponseInputImageParam
+from openai.types.responses import (
+    ResponseInputFileParam,
+    ResponseInputImageParam,
+    ResponseInputTextParam,
+)
 
 from chatkit.agent_input import ThreadItemConverter
+from chatkit.attachments import AttachmentRecordStore, ReadyAttachment
 from chatkit.models import Attachment, ImageAttachment
-
-
-async def read_bytes(
-    attachment_id: str, context: RequestContext
-) -> bytes: ...  # Read from your blob store using the authenticated request context.
+from chatkit.store import NotFoundError
 
 
 def as_data_url(mime: str, content: bytes) -> str:
@@ -206,11 +259,26 @@ def as_data_url(mime: str, content: bytes) -> str:
 
 
 class MyConverter(ThreadItemConverter):
-    def __init__(self, context: RequestContext):
+    def __init__(
+        self, records: AttachmentRecordStore[RequestContext], context: RequestContext
+    ):
+        self.records = records
         self.context = context
 
     async def attachment_to_message_content(self, attachment: Attachment):
-        content = await read_bytes(attachment.id, self.context)
+        content = None
+        try:
+            record = await self.records.load_attachment_record(
+                attachment.id, self.context
+            )
+            if isinstance(record, ReadyAttachment):
+                content = await read_verified_bytes(record.file_reference, self.context)
+        except NotFoundError:
+            pass
+        if content is None:
+            return ResponseInputTextParam(
+                type="input_text", text="The referenced file is unavailable."
+            )
         if isinstance(attachment, ImageAttachment):
             return ResponseInputImageParam(
                 type="input_image",
@@ -226,12 +294,31 @@ class MyConverter(ThreadItemConverter):
         raise ValueError(f"Unsupported attachment type: {attachment.mime_type}")
 ```
 
+Have `read_verified_bytes` raise `NotFoundError` if the verified object is gone
+or the caller cannot read it. The fallback also handles deletion between the
+record lookup and the file read.
+
+Create the converter inside your custom responder so it uses the current turn's
+authenticated context. Use `conversation_store` from the attachment setup above
+and the [recent thread items](respond-to-user-message.md#load-thread-history-recommended-default)
+you loaded for the turn.
+
+```python
+converter = MyConverter(conversation_store, turn.context)
+input_items = await converter.to_agent_input(items)
+```
+
 ### Show image attachment previews in thread
 
 Set `ImageAttachment.preview_url` to allow the client to render thumbnails.
 
-- If your preview URLs are **permanent/public**, set `preview_url` once when creating the attachment and persist it.
-- For **expiring URLs**, generate a fresh `preview_url` when returning metadata in `ThreadStore.load_thread_items` and `AttachmentMetadataStore.load_attachment`. Use a short-lived signed URL or a redirect to one. The final URL must serve image bytes with the CORS headers your client requires.
+- For public images with permanent URLs, set `preview_url` when you create
+  the attachment and persist it.
+- For private images, expose a stable app URL that authorizes each request and
+  serves the verified file or redirects to a fresh signed URL. If you return
+  an expiring URL directly, refresh it when returning attachments from
+  `ThreadStore.load_thread_items`. Serve the image bytes with the CORS headers
+  the client requires.
 
 ## Dictation: speech-to-text input
 
@@ -254,16 +341,17 @@ const chatkit = useChatKit({
 
 This maps to `ChatKitOptions.composer.dictation`.
 
-### Implement `ChatKitServer.transcribe`
+### Register a transcriber
 
-When dictation is enabled, the client records audio and sends it to your backend for transcription. Implement `ChatKitServer.transcribe` to accept audio input and return a transcription result.
+When dictation is enabled, the client records audio and sends it to your backend for transcription. Pass an async callback as `transcriber=transcribe` when constructing the server.
 
 The recording format depends on the browser. The raw MIME type is available as
 `audio_input.mime_type`, for example `"audio/webm;codecs=opus"`. Use
 `audio_input.media_type` to match base types such as `"audio/webm"`,
 `"audio/ogg"`, and `"audio/mp4"` to formats your transcription provider accepts.
 
-Example transcription method using the OpenAI Audio API:
+Use the OpenAI [file transcription API](https://developers.openai.com/api/docs/guides/speech-to-text)
+with `gpt-transcribe` for the completed browser recording.
 
 ```python
 from fastapi import HTTPException
@@ -275,7 +363,7 @@ client = AsyncOpenAI()
 
 
 async def transcribe(
-    self, audio_input: AudioInput, context: RequestContext
+    audio_input: AudioInput, context: RequestContext
 ) -> TranscriptionResult:
     ext = {
         "audio/webm": "webm",
@@ -439,6 +527,9 @@ class MyThreadItemConverter(ThreadItemConverter):
             ),
         )
 ```
+
+In your responder, create `MyThreadItemConverter(turn.context)` before converting
+thread history. Each turn gets the authenticated context for its own tag lookups.
 
 ### Pair mentions with retrieval tool calls
 

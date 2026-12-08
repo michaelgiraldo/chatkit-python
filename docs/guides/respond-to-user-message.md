@@ -15,6 +15,11 @@ The adapter and your ChatKit server work together:
 2. Build a request context in your app, including the authenticated user ID.
 3. Dispatch the request and call your `respond` hook for turns that generate a reply.
 
+Pass `responder=respond` to `ChatKitServer` to use an async generator
+function. Override `respond(self, turn)` in a subclass when your app needs
+other server hooks. Register streaming widget actions separately with
+`stream_actions={action_name: handler}`.
+
 ### Define a request context
 
 First, define a small context object that will be created per request and passed through your server, store, and agents:
@@ -32,22 +37,21 @@ class MyRequestContext:
 
 Subclass `ChatKitServer` and implement `respond(turn)`. The turn includes
 `turn.id`, `turn.thread`, `turn.context`, and a typed trigger in `turn.input`.
-Yield the events that make up the response.
+Yield `TextReply` with a string or async iterable of text. Use `ShowWidget`
+for a widget. The runtime assigns IDs, writes the resulting items, and
+streams the corresponding events. For advanced integrations, the responder
+can also yield typed ChatKit events.
 
 ```python
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
 
 from chatkit.errors import InvalidOperationError
-from chatkit.events import ThreadItemDoneEvent, ThreadStreamEvent
 from chatkit.models import (
-    AssistantMessageContent,
-    AssistantMessageItem,
     ThreadMetadata,
     UserMessageItem,
 )
 from chatkit.server import ChatKitServer
-from chatkit.turns import Turn
+from chatkit.turns import ResponderEvent, TextReply, Turn
 
 
 class MyChatKitServer(ChatKitServer[MyRequestContext]):
@@ -61,16 +65,9 @@ class MyChatKitServer(ChatKitServer[MyRequestContext]):
 
     async def respond(
         self, turn: Turn[MyRequestContext]
-    ) -> AsyncIterator[ThreadStreamEvent]:
+    ) -> AsyncIterator[ResponderEvent]:
         # Replace this with your inference pipeline.
-        yield ThreadItemDoneEvent(
-            item=AssistantMessageItem(
-                thread_id=turn.thread.id,
-                id=self.store.generate_item_id("message", turn.thread, turn.context),
-                created_at=datetime.now(UTC),
-                content=[AssistantMessageContent(text="Hi there!")],
-            )
-        )
+        yield TextReply(f"Thanks for your message, {turn.context.user_id}.")
 ```
 
 `Turn.input` identifies what started or continued the response.
@@ -80,8 +77,9 @@ class MyChatKitServer(ChatKitServer[MyRequestContext]):
 | `UserMessageTurn` | The saved user `.message` on a new or existing thread. |
 | `ClientToolTurn` | The saved display item in `.tool_call` and its private `.invocation`. |
 | `StructuredInputTurn` | The answered or skipped structured input `.item`. |
+| `ApprovalTurn` | The reviewed run's `.parent_turn_id`, private `.checkpoint`, and `.decisions`. |
 | `RetryTurn` | The existing user `.message` that starts the retry. |
-| `WidgetActionTurn` | The incoming `.action` and optional widget `.sender`. Enable it with `supports_streaming_actions = True`. |
+| `WidgetActionTurn` | The incoming `.action` and optional widget `.sender`. Register its handler by name with `stream_actions`. |
 
 ### Prepare new messages before saving them
 
@@ -120,12 +118,12 @@ and [structured results](#save-structured-tool-results-after-a-turn).
 Use `store.load_turn_state(thread_id, turn_id, context)` to inspect the
 persisted milestones. If you own a `StreamingResult`, read
 `result.final_state` after consuming or closing it to get the state from
-finalization without another store read. It remains `None` if no turn was
-accepted or the turn record was deleted. A saved trigger or callback first
+finalization without another store read. It is `None` for a stream without a recorded final state, such as a duplicate stream
+that loses the right to start or a stream whose turn was deleted. A saved trigger or callback first
 records `ACCEPTED`.
-The server records `RUNNING` when it starts processing the stream. Closing
-it before that transition records `ABANDONED`, and the hook runs only for
-started turns. The browser can disconnect after a message or callback is
+The server records `RUNNING` when it starts processing the stream. Closing a stream before that transition normally records `ABANDONED`. An
+accepted approval successor stays `ACCEPTED` so the app can open it again.
+The hook runs for started turns. The browser can disconnect after a message or callback is
 saved, so delivery to the browser has its own evidence. Use a fresh user
 turn to recover an abandoned callback. A crash can leave the last saved
 milestone in storage. Your app owns any recovery of external side effects.
@@ -135,78 +133,105 @@ when it closes. ChatKit logs exceptions from `on_turn_finished`.
 
 ### Pause for tool approval
 
-When an Agents SDK run pauses for a human decision, `stream_agent_response`
-passes an `ApprovalCheckpoint` to your server. Override this hook on your
-`ChatKitServer` subclass to save it.
+Use an `ApprovalThreadStore` for Agents SDK tools that require human review.
+The [SQLite store](../api/chatkit/sqlite.md) implements this
+capability across database connections. Turnspan closes the responder when
+it receives `ApprovalRequired`, then saves the private checkpoint and marks
+the original turn `WAITING` in one store transaction. The store scopes both
+by the authenticated owner, thread, and turn. A failed save produces a
+generic stream error and a `FAILED` turn.
+
+Authenticate and authorize the reviewer in your application endpoint. Use
+`store.load_pending_approval(thread_id, turn_id, context)` to read the
+pending call IDs for that review. Keep the opaque checkpoint payload in
+private storage. Send exactly one boolean decision per call ID. Use
+`server.approve(thread_id, turn_id, decisions, context)` to save the decision
+and receive an `ApprovalReceipt` with the successor ID and its recorded state.
+Open a stream while the successor is `ACCEPTED`. An identical submission
+returns the same successor and its current state. Conflicting decisions raise
+`ConflictError`. Apply your app's usual error mapping for conflicting decisions
+and missing resources.
 
 ```python
-from chatkit.turns import ApprovalCheckpoint
+from fastapi import Response
+from fastapi.responses import JSONResponse
+
+from chatkit.fastapi import ChatKitStreamingResponse
+from chatkit.store import ConflictError
+from chatkit.turns import TurnState
 
 
-async def save_approval_checkpoint(
-    self, thread, turn_id, checkpoint: ApprovalCheckpoint, context
-):
-    await self.approvals.save(
-        context.user_id, thread.id, turn_id, checkpoint.model_dump_json()
-    )
+async def submit_review(
+    thread_id: str,
+    approval_turn_id: str,
+    decisions: dict[str, bool],
+    context: MyRequestContext,
+) -> Response:
+    receipt = await server.approve(thread_id, approval_turn_id, decisions, context)
+    state = receipt.state
+    if state is TurnState.ACCEPTED:
+        try:
+            stream = await server.continue_approval(thread_id, receipt.turn_id, context)
+        except ConflictError:
+            state = await store.load_turn_state(thread_id, receipt.turn_id, context)
+        else:
+            return ChatKitStreamingResponse(stream)
+    return JSONResponse({"turn_id": receipt.turn_id, "state": state.value})
 ```
 
-Scope records in your private application store by the authenticated owner,
-thread, and turn. The checkpoint records the producing Agents SDK version,
-pending call IDs, delivery mode, and an opaque SDK payload. Keep the complete
-record out of browser responses, thread history, and logs. The turn reaches
-`WAITING` after the save succeeds. A missing hook or failed save produces
-`FAILED`.
+If two streams open while the same successor is accepted, only the stream
+that starts the turn in the store runs the responder. The other stream ends
+without events. Your app can read the recorded state by successor ID.
+`resume_approval` combines the two calls to stream immediately. Map a
+continuation conflict through your app's usual error handling when using
+that shortcut.
 
-Load the JSON from trusted application storage with
-`ApprovalCheckpoint.model_validate_json(record)`. Use
-`checkpoint.pending_call_ids` to build the review. Authenticate the reviewer
-and require exactly one boolean decision for each pending call ID. Use
-`True` to approve and `False` to reject. In one transaction, verify that the
-original turn still owns the thread and is waiting, then claim the checkpoint
-once.
-
-For example, route the approval through an authenticated application endpoint
-and pass the claimed checkpoint and validated decisions through your
-server-built request context. Enable streaming widget actions and handle a
-`WidgetActionTurn` in `respond` to resume the agent. Perform the
-check and claim before dispatching the action, since an accepted streaming
-action starts a new turn. Use a shared transaction or serialize both steps
-with other requests for the thread. In your widget action branch, use the matching
-agent and tool definitions and rebuild the `AgentContext` with the current
-store and request context. Save any additional application data that tools
-need alongside the checkpoint. Yield the resumed events through ChatKit's
-normal response stream.
+The packaged `AgentResponder` forwards `ApprovalRequired` and resumes
+`ApprovalTurn` for you. In a custom responder, forward `ApprovalRequired`
+from `stream_agent_response` and handle `ApprovalTurn` as shown below.
+Rebuild the `AgentContext` for the successor and use the same agent and tools
+associated with the paused run. Keep any additional data those tools need in
+your application's scoped storage.
 
 ```python
 from contextlib import aclosing
 
 from chatkit.agents import resume_agent_response
+from chatkit.turns import ApprovalTurn
 
-async with aclosing(
-    resume_agent_response(agent_context, agent, checkpoint, decisions)
-) as events:
-    async for event in events:
-        yield event
+if isinstance(turn.input, ApprovalTurn):
+    async with aclosing(
+        resume_agent_response(
+            agent_context, agent, turn.input.checkpoint, turn.input.decisions
+        )
+    ) as events:
+        async for event in events:
+            yield event
+    return
 ```
 
 The resumed run inherits the checkpoint's delivery mode. A run paused in
 `reviewed_text` mode still waits for the final text to pass its output
 guardrail before displaying it. Supply the original `run_config`, `session`,
-or `converter` if the run uses one. Another pause saves a new checkpoint.
+or `converter` if the run uses one. Another pause records a checkpoint under
+the successor turn. Consume or close the returned stream through the usual
+response lifecycle. If the response closes before execution starts, the same
+successor stays available after a restart. If execution has already started,
+inspect its recorded state before deciding how to recover any external work.
 
-Before upgrading from a release that saved raw `RunState` strings, resolve
-pending approvals on the old deployment or expire them and ask users to start
-a fresh turn. Use the new record format for subsequent approvals. Resume
-checkpoints with the same or a newer compatible Agents SDK.
+If your previous deployment used an application-owned
+`save_approval_checkpoint` hook, resolve pending reviews there or expire
+them before switching to `ApprovalThreadStore`. Resume checkpoints with
+the same or a newer compatible Agents SDK.
 [OpenAI's guidance on versioning pending approvals](https://openai.github.io/openai-agents-python/human_in_the_loop/#versioning-pending-tasks)
 
 ### Wire ChatKit to your web framework
 
 Expose a single `/chatkit` endpoint. Install the `fastapi` extra to use the
 adapter with your `MyChatKitServer` instance. Construct the request context
-in your app and pass it into the adapter. Supply your application's store and
-an authentication dependency that returns the verified user ID.
+in your app and pass it into the adapter. Supply an authentication dependency that returns the verified user ID. Use
+the packaged SQLite store for a local or single-host server, or supply your
+own store.
 
 ```python
 from typing import Annotated
@@ -274,10 +299,10 @@ the browser's `{item_id, output}` inside `params.result`.
 ## Implement your ChatKit data store
 
 Implement `ThreadStore` to persist threads, turn state, and transcript items.
-The [in-memory example](../examples/in_memory_thread_store.py) implements all
-thread and item methods. Override `claim_pending_item` for structured input
-or browser callbacks, `truncate_after` for retries, and `delete_thread` for
-caller-initiated thread deletion. The base methods reject unsupported operations.
+The packaged [SQLite store](../api/chatkit/sqlite.md) implements the full
+contract. A custom store can implement `claim_pending_item` for forms,
+`claim_client_tool` for browser callbacks, `truncate_after` for retries, and
+`delete_thread` for caller-initiated thread deletion. The base methods reject unsupported operations.
 Keep supported operations atomic. Use `patch_thread` to edit saved fields and yield the result of
 `ChatKitServer.update_thread` when a connected client should see an edit.
 For `load_thread_items(..., include_hidden=False)`, filter the model-only items
@@ -288,22 +313,26 @@ cursor. Turnspan can filter a complete, unpaginated snapshot directly.
 
 Keep one current turn ID per authenticated thread. `begin_turn` saves the
 trigger, supersedes the current turn, and cancels any pending callback in
-one transaction. A retry and a successful pending-item claim establish
+one transaction. Include the keyword-only parameter `verified_attachments`
+with a default of `()` in a custom store. The server passes an empty tuple
+for text-only messages. A retry and a successful pending-item claim establish
 their new owner in the same transaction as the history change. Validate
 current ownership inside each responder write transaction. A read before
 the write is insufficient because another request can take ownership
 between the two operations. Keep network and model calls outside these
 transactions. Yield responder events through `ChatKitServer` for fenced
 SDK writes, and pass `turn.id` to any app-managed store writes that belong
-to that response. While forwarding transient updates, the server checks
-ownership at most once per 250 ms of emitted updates, with fresh checks
-at durable event boundaries. A transient frame already in flight can
-still reach the browser when a newer turn takes ownership.
+to that response. A new turn on the same server instance can stop an older
+responder while it waits for a model event. While forwarding transient
+updates, the server checks ownership at most once per 250 ms of emitted
+updates, with fresh checks at durable event boundaries. A transient frame
+already in flight can still reach the browser when a newer turn takes ownership.
 
 Use [`finish_turn_state`](../api/chatkit/turns.md#chatkit.turns.finish_turn_state)
 to calculate a terminal transition after reading the saved state and current
 ownership inside the store transaction. The helper leaves superseded turns
-alone and marks an accepted turn cancelled before streaming as abandoned.
+alone. Closing an ordinary accepted stream before it starts marks it
+abandoned. A saved approval successor can be opened again while accepted.
 
 If a visitor submits an older form from a second tab while a newer reply is
 starting or running, the FastAPI adapter returns HTTP 409. The newer reply
@@ -320,16 +349,16 @@ stores with a bounded transaction size, commit the visibility change in one
 operation and reclaim inactive records separately under your retention
 policy. Test retrying a history larger than a single write batch.
 
-To support uploads, pass `AttachmentStores` with an `AttachmentMetadataStore`
-for records. Use an `AttachmentStore` for direct uploads or a
-`TwoPhaseAttachmentStore` when ChatKit registers an upload before the client
-sends its bytes.
+To support uploads, pass an `AttachmentService` backed by an
+`AttachmentFileStore`. Implement `AttachmentRecordStore` on your conversation
+store and bind verified files in the transaction that accepts the message.
+Supply the service's `prepare_upload` callback for two-phase uploads.
 [Attachment setup](accept-rich-user-input.md#configure-an-upload-strategy)
 
 ### Implement the client tool lifecycle
 
 Extend `ClientToolThreadStore` from `chatkit.store` to enable browser tool
-callbacks. It requires the registration, lookup, status, and cancellation
+callbacks. It requires the registration, claim, lookup, status, and cancellation
 methods below in addition to the `ThreadStore` contract. Apps that serve text
 or structured input can use `ThreadStore` directly.
 
@@ -344,12 +373,11 @@ model-history access and retention rules to that record.
   transaction. Reject another pending call in the same thread, reuse of
   a callback ID, and attempts to write a tool item through ordinary
   transcript methods.
-- In `claim_pending_item`, compare the exact saved item and pending status,
-  and verify the originating turn still owns the thread. In that single
-  transaction save the completed display item and lifecycle status,
-  accept the next turn, and link it as `continuation_turn_id`. Return the
-  claimed invocation to the server. A structured-input claim returns
-  `None`. Use `validate_pending_claim` for the display-item comparison.
+- In `claim_client_tool`, load the exact scoped item by ID and verify the
+  pending status and originating turn ownership. In the same transaction
+  save the completed item and lifecycle status, accept the successor, and link it
+  as `continuation_turn_id`. Return the thread, completed item, and private
+  invocation to the server.
 - Expose `load_client_tool_status` and `load_client_tool_invocation` only
   through the authorized store. From the invocation, use its
   `continuation_turn_id` with `load_turn_state` to tell whether the
@@ -369,27 +397,23 @@ model-history access and retention rules to that record.
   Finishing a current turn without a handoff also closes its pending
   callback.
 
-Store implementations can use the [in-memory](../examples/in_memory_thread_store.py)
-and [SQLite](../examples/sqlite_thread_store.py) examples as references.
-The in-memory store shares its history across contexts for single-user demos.
-The SQLite example scopes history and callbacks by authenticated owner.
+The packaged [SQLite store](../api/chatkit/sqlite.md) scopes history and
+callbacks by authenticated owner.
 Test concurrent claims and verify that cancellation and completion remain
 effective after reopening durable storage. Treat the returned tool output
 as client input before using it in any application decision.
 
-### Use the file-backed SQLite example
+### Use the packaged SQLite store
 
-The [SQLite example](../examples/sqlite_thread_store.py) implements
-`ClientToolThreadStore`. Save it with your app or import
-it from this checkout.
-It scopes thread and item queries by `context.user_id`, so supply this value
-from your authenticated application session. The database survives restarts.
-Use a new SQLite file for the example.
+[`SQLiteThreadStore`](../api/chatkit/sqlite.md) scopes records by
+`context.user_id`. Supply that ID from your authenticated application session.
+Use a database file dedicated to Turnspan, which checks its schema version and
+migrates the original example schema when it opens the file.
 
 ```python
 from dataclasses import dataclass
 
-from docs.examples.sqlite_thread_store import SQLiteThreadStore
+from chatkit.sqlite import SQLiteThreadStore
 
 
 @dataclass(frozen=True)
@@ -400,12 +424,11 @@ class RequestContext:
 store = SQLiteThreadStore[RequestContext]("chat.sqlite3")
 ```
 
-Pass `store` to your `ChatKitServer` subclass. The example uses AnyIO,
-included in the `fastapi` extra. Each async store method runs its SQLite
+Install the `sqlite` extra and pass `store` to your `ChatKitServer`. Each
+async store method runs its SQLite
 operation on a worker thread that opens and closes its own connection.
 Waiting on a database lock leaves the event loop available, and an in-flight
-database operation can finish during request cancellation. The example persists
-threads and items. Configure [attachment storage](accept-rich-user-input.md#configure-an-upload-strategy)
+database operation can finish during request cancellation. Configure [attachment storage](accept-rich-user-input.md#configure-an-upload-strategy)
 if your app supports uploads.
 
 ### Keep old and new timestamps sortable
@@ -488,11 +511,44 @@ Customize ID generation by overriding `generate_thread_id` and `generate_item_id
 
 ## Generate a response using your model
 
-Inside `respond`, you'll usually:
+Install the `agents` and `sqlite` extras for this example. Bind
+`AgentResponder` to the same conversation store as the server.
 
-1. Load recent thread history.
-2. Prepare model input for your agent.
-3. Run inference and stream events back to the client.
+```python
+from agents import Agent
+
+from chatkit.agents import AgentContext, AgentResponder
+from chatkit.server import ChatKitServer
+from chatkit.sqlite import SQLiteThreadStore
+
+
+store = SQLiteThreadStore[MyRequestContext]("chatkit.db")
+assistant = Agent[AgentContext[MyRequestContext]](
+    name="Assistant",
+    instructions="Help the user understand their account.",
+)
+responder = AgentResponder(assistant, history_limit=20)
+server = ChatKitServer(store, responder=responder.bind(store))
+```
+
+The responder reads recent saved items in chronological order, prepares
+model input, and closes the agent stream when the response stops. A
+browser-tool result resumes its captured continuation. A confirmed
+approval resumes its saved run with the saved delivery mode. Keep
+authentication, reviewer authorization, and tool permissions in your app.
+
+Set `input_converter` for a converter that can be shared across requests.
+If conversion needs the authenticated caller, create a converter with
+`turn.context` inside your custom responder.
+[Attachment and mention examples](accept-rich-user-input.md)
+Set `delivery="reviewed_text"` for final text after output guardrails
+pass. Choose `client_tool_continuation="responses"` when your app permits
+provider-side retention and configures the originating agent to store
+responses. The default browser-tool strategy replays local state.
+
+Use the following lower-level hooks when your app owns model input, needs
+per-user provider-managed conversation IDs, or handles streaming widget
+actions in a custom responder.
 
 ### Prepare model input
 
@@ -534,7 +590,7 @@ from chatkit.agents import AgentContext
 input_items = await simple_to_agent_input(items)
 
 # Option B (your integration-specific converter):
-# input_items = await MyThreadItemConverter().to_agent_input(items)
+# input_items = await MyThreadItemConverter(turn.context).to_agent_input(items)
 
 agent_context = AgentContext(
     thread=turn.thread,

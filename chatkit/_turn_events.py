@@ -24,8 +24,14 @@ from .events import (
 )
 from .logger import logger
 from .models import ClientToolCallItem, ThreadItem, ThreadMetadata
-from .store import TurnSupersededError
-from .turns import ApprovalRequired, ClientToolRequest, PersistWorkflow, ResponderEvent
+from .store import NotFoundError, TurnSupersededError, _require_approval_store
+from .turns import (
+    ApprovalRequired,
+    ClientToolRequest,
+    PersistWorkflow,
+    TurnState,
+    _ExecutionEvent,
+)
 
 if TYPE_CHECKING:
     from .server import ChatKitServer
@@ -44,10 +50,10 @@ async def deliver_turn_events[TContext](
     thread: ThreadMetadata,
     turn_id: str,
     context: TContext,
-    stream: Callable[[], AsyncIterator[ResponderEvent]],
+    stream: Callable[[], AsyncIterator[_ExecutionEvent]],
     *,
     form_update: ThreadItemReplacedEvent | None = None,
-) -> AsyncIterator[ThreadStreamEvent | ApprovalRequired]:
+) -> AsyncIterator[ThreadStreamEvent]:
     # Send initial stream options
     await server.store.require_current_turn(thread.id, turn_id, context)
     yield StreamOptionsEvent(stream_options=server.get_stream_options(thread, context))
@@ -58,6 +64,7 @@ async def deliver_turn_events[TContext](
     hidden_item_ids: set[str] = set()
     handoffs = _ClientToolHandoffs(server.store, thread.id, turn_id, context)
     stream_failed = False
+    approval: ApprovalRequired | None = None
     loop = asyncio.get_running_loop()
 
     try:
@@ -75,26 +82,11 @@ async def deliver_turn_events[TContext](
                         | ThreadItemReplacedEvent(item=ClientToolCallItem())
                     ):
                         raise ValueError("Publish client tools with ClientToolRequest")
-                    case ApprovalRequired(checkpoint=checkpoint):
-                        if not stream_failed:
-                            await server.store.require_current_turn(
-                                thread.id, turn_id, context
-                            )
-                            try:
-                                await server.save_approval_checkpoint(
-                                    thread, turn_id, checkpoint, context
-                                )
-                            except TurnSupersededError:
-                                raise
-                            except Exception as exc:
-                                # Storage errors may contain private run state.
-                                logger.error(
-                                    "Could not save approval checkpoint (%s)",
-                                    type(exc).__name__,
-                                )
-                                raise StreamError(ErrorCode.STREAM_ERROR) from None
-                            yield event
-                        continue
+                    case ApprovalRequired() as request:
+                        if stream_failed:
+                            continue
+                        approval = request
+                        break
                     case ClientToolRequest() as request:
                         if stream_failed:
                             continue
@@ -155,15 +147,40 @@ async def deliver_turn_events[TContext](
                 if visible is not None:
                     yield visible
 
-    except asyncio.CancelledError, GeneratorExit:
-        with suppress(TurnSupersededError):
-            await server.store.require_current_turn(thread.id, turn_id, context)
+        # Close the responder before committing WAITING, so no producer work
+        # from this turn remains after a reviewer can claim its checkpoint.
+        if approval is not None:
             try:
-                await handoffs.cancel()
-            finally:
-                await server.handle_stream_cancelled(
-                    thread, list(pending_items.values()), context, turn_id=turn_id
+                store = _require_approval_store(server.store)
+                await store.pause_for_approval(
+                    thread.id, turn_id, approval.checkpoint, context
                 )
+            except TurnSupersededError:
+                raise
+            except NotFoundError:
+                raise TurnSupersededError("The approval turn is unavailable") from None
+            except Exception as exc:
+                # Storage errors may contain private run state.
+                logger.error(
+                    "Could not save approval checkpoint (%s)", type(exc).__name__
+                )
+                raise StreamError(ErrorCode.STREAM_ERROR) from None
+
+    except asyncio.CancelledError, GeneratorExit:
+        with suppress(NotFoundError, TurnSupersededError):
+            await server.store.require_current_turn(thread.id, turn_id, context)
+            # The approval transaction may have committed during cancellation.
+            if (
+                approval is None
+                or await server.store.load_turn_state(thread.id, turn_id, context)
+                is TurnState.RUNNING
+            ):
+                try:
+                    await handoffs.cancel()
+                finally:
+                    await server.handle_stream_cancelled(
+                        thread, list(pending_items.values()), context, turn_id=turn_id
+                    )
         raise
     except TurnSupersededError:
         raise

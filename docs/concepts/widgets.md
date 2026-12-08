@@ -13,7 +13,7 @@ Here’s how a widget is represented from design time through runtime streaming.
 | Server runtime (definition only) | [`WidgetTemplate`](../api/chatkit/templates.md#chatkit.templates.WidgetTemplate) instance loaded from the `.widget` file using the `templates` extra. |
 | Server runtime (hydrated) | A [`WidgetRoot`](../api/chatkit/widget_models.md#chatkit.widget_models.WidgetRoot) built from a template or from typed Python builders. |
 | Streamed and saved | The same widget tree is serialized to JSON in streamed and stored [`WidgetItem`](../api/chatkit/models.md#chatkit.models.WidgetItem) records. Reload uses that tree directly and preserves nested properties, including client extension fields. |
-| Rendered by the client | ChatKit.js deserializes the JSON into typed widget objects (for example, [`Card`](https://openai.github.io/chatkit-js/api/openai/chatkit-react/namespaces/widgets/type-aliases/card/) or [`ListView`](https://openai.github.io/chatkit-js/api/openai/chatkit/namespaces/widgets/type-aliases/listview/)) and renders them; entity previews use [`BasicRoot`](https://openai.github.io/chatkit-js/api/openai/chatkit-react/namespaces/widgets/type-aliases/basicroot/) returned from [`entities.onRequestPreview`](#entity-previews). |
+| Rendered by the client | ChatKit.js deserializes the JSON into typed widget objects (for example, [`Card`](https://openai.github.io/chatkit-js/api/openai/chatkit-react/namespaces/widgets/type-aliases/card/) or [`ListView`](https://openai.github.io/chatkit-js/api/openai/chatkit/namespaces/widgets/type-aliases/listview/)) and renders them; entity previews use [`BasicRoot`](https://openai.github.io/chatkit-js/api/openai/chatkit-react/namespaces/widgets/type-aliases/basicroot/) in the `preview` field returned by [`entities.onRequestPreview`](#entity-previews). |
 | Sent as model input | A Responses API `Message` produced from a [`WidgetItem`](../api/chatkit/models.md#chatkit.models.WidgetItem) via [`ThreadItemConverter.widget_to_input`](../api/chatkit/agent_input.md#chatkit.agent_input.ThreadItemConverter.widget_to_input). |
 
 
@@ -45,7 +45,11 @@ Exported `.widget` files are JSON blobs that include the widget template, the ex
 
 ## Entity previews
 
-The [`entities.onRequestPreview`](https://openai.github.io/chatkit-js/api/openai/chatkit-react/type-aliases/entitiesoption/#onrequestpreview) ChatKit option returns a preview typed as [`BasicRoot`](https://openai.github.io/chatkit-js/api/openai/chatkit-react/namespaces/widgets/type-aliases/basicroot/). On the server, build a `Basic` template using `WidgetTemplate.build()` and return its JSON.
+Return `{preview: widget}` from the browser callback, where `widget` is a
+[`BasicRoot`](https://openai.github.io/chatkit-js/api/openai/chatkit-react/namespaces/widgets/type-aliases/basicroot/).
+On the server, build a `Basic` template using `WidgetTemplate.build()` and
+provide its JSON to the browser. Return `{preview: null}` when the entity has
+no preview. [ChatKit.js preview callback](https://openai.github.io/chatkit-js/api/openai/chatkit-react/type-aliases/entitiesoption/#onrequestpreview)
 
 
 ## When to use

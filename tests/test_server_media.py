@@ -6,6 +6,12 @@ from typing import Any
 import pytest
 from pydantic import AnyUrl
 
+from chatkit.attachments import (
+    AttachmentFileStore,
+    AttachmentService,
+    PreparedUpload,
+    UploadRequest,
+)
 from chatkit.models import (
     Attachment,
     AttachmentUploadDescriptor,
@@ -32,7 +38,6 @@ from chatkit.requests import (
     ThreadsAddUserMessageReq,
     ThreadsCreateReq,
 )
-from chatkit.store import AttachmentStores, TwoPhaseAttachmentStore
 from tests._types import RequestContext
 from tests.helpers.mock_store import SQLiteStore
 from tests.helpers.server import (
@@ -41,46 +46,52 @@ from tests.helpers.server import (
 )
 
 
-class InMemoryFileStore(TwoPhaseAttachmentStore):
+class InMemoryFileStore(AttachmentFileStore[RequestContext]):
     def __init__(self):
-        self.files = {}
+        self.files: dict[str, Attachment] = {}
 
-    async def delete_attachment(self, attachment_id: str, context: Any) -> None:
-        del self.files[attachment_id]
+    async def verify_upload(
+        self, attachment: Attachment, context: RequestContext
+    ) -> str | None:
+        return attachment.id if attachment.id in self.files else None
 
-    async def create_attachment(
-        self, input: AttachmentCreateParams, context: RequestContext
-    ) -> Attachment:
-        # Simple in-memory attachment creation
-        id = f"atc_{len(self.files) + 1}"
+    async def delete_attachment(
+        self, attachment_id: str, context: RequestContext
+    ) -> None:
+        self.files.pop(attachment_id, None)
+
+    async def prepare_upload(
+        self, request: UploadRequest, context: RequestContext
+    ) -> PreparedUpload:
+        attachment_id = f"atc_{len(self.files) + 1}"
         metadata = {"source": "test"}
-        if input.mime_type.startswith("image/"):
+        if request.mime_type.startswith("image/"):
             attachment = ImageAttachment(
-                id=id,
-                mime_type=input.mime_type,
-                name=input.name,
-                preview_url=AnyUrl(f"https://example.com/{id}/preview"),
-                upload_descriptor=AttachmentUploadDescriptor(
-                    url=AnyUrl(f"https://example.com/{id}/upload"),
-                    method="PUT",
-                    headers={"X-My-Header": "my-value"},
-                ),
+                id=attachment_id,
+                mime_type=request.mime_type,
+                name=request.name,
+                preview_url=AnyUrl(f"https://example.com/{attachment_id}/preview"),
                 metadata=metadata,
             )
         else:
             attachment = FileAttachment(
-                id=id,
-                mime_type=input.mime_type,
-                name=input.name,
-                upload_descriptor=AttachmentUploadDescriptor(
-                    url=AnyUrl(f"https://example.com/{id}/upload"),
-                    method="PUT",
-                    headers={"X-My-Header": "my-value"},
-                ),
+                id=attachment_id,
+                mime_type=request.mime_type,
+                name=request.name,
                 metadata=metadata,
             )
-        self.files[attachment.id] = attachment
-        return attachment
+        self.files[attachment_id] = attachment
+        return PreparedUpload(
+            attachment,
+            AttachmentUploadDescriptor(
+                url=AnyUrl(f"https://example.com/{attachment_id}/upload"),
+                method="PUT",
+                headers={"X-My-Header": "my-value"},
+            ),
+        )
+
+    def service(self) -> AttachmentService[RequestContext]:
+        return AttachmentService(files=self, prepare_upload=self.prepare_upload)
 
 
 @pytest.fixture
@@ -93,9 +104,7 @@ async def test_create_file(metadata_store: SQLiteStore):
     file_name = "test-file-name"
     file_content_type = "text/plain"
 
-    with make_server(
-        attachments=AttachmentStores(files=store, metadata=metadata_store)
-    ) as server:
+    with make_server(attachments=store.service(), store=metadata_store) as server:
         attachment = await server.process_non_streaming(
             AttachmentsCreateReq(
                 params=AttachmentCreateParams(
@@ -128,9 +137,7 @@ async def test_create_image_file(metadata_store: SQLiteStore):
     file_name = "test-file-name"
     file_content_type = "image/png"
 
-    with make_server(
-        attachments=AttachmentStores(files=store, metadata=metadata_store)
-    ) as server:
+    with make_server(attachments=store.service(), store=metadata_store) as server:
         attachment = await server.process_non_streaming(
             AttachmentsCreateReq(
                 params=AttachmentCreateParams(
@@ -171,7 +178,7 @@ async def test_user_message_attachment_metadata_not_serialized(
     )
 
     with make_server(
-        attachments=AttachmentStores(files=InMemoryFileStore(), metadata=metadata_store)
+        attachments=InMemoryFileStore().service(), store=metadata_store
     ) as server:
         await metadata_store.save_attachment(attachment, DEFAULT_CONTEXT)
         events = await server.process_streaming(
@@ -211,7 +218,7 @@ async def test_user_message_attachment_thread_id_persisted_on_thread_create(
     )
 
     with make_server(
-        attachments=AttachmentStores(files=InMemoryFileStore(), metadata=metadata_store)
+        attachments=InMemoryFileStore().service(), store=metadata_store
     ) as server:
         # Attachment exists before a thread exists, so it may not have a thread_id yet.
         await metadata_store.save_attachment(attachment, DEFAULT_CONTEXT)
@@ -239,7 +246,7 @@ async def test_user_message_attachment_thread_id_persisted_on_add_user_message(
     metadata_store: SQLiteStore,
 ):
     with make_server(
-        attachments=AttachmentStores(files=InMemoryFileStore(), metadata=metadata_store)
+        attachments=InMemoryFileStore().service(), store=metadata_store
     ) as server:
         # Create a thread first.
         events = await server.process_streaming(
@@ -298,9 +305,7 @@ async def test_create_file_without_filestore():
 
 async def test_delete_file(metadata_store: SQLiteStore):
     store = InMemoryFileStore()
-    with make_server(
-        attachments=AttachmentStores(files=store, metadata=metadata_store)
-    ) as server:
+    with make_server(attachments=store.service(), store=metadata_store) as server:
         attachment = await server.process_non_streaming(
             AttachmentsCreateReq(
                 params=AttachmentCreateParams(

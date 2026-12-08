@@ -19,6 +19,7 @@ def pytest_sessionstart() -> None:
         "chatkit.server",
         "chatkit.fastapi",
         "chatkit.agents",
+        "chatkit.sqlite",
         "chatkit.templates",
     ):
         importlib.import_module(module)

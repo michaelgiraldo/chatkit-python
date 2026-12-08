@@ -11,7 +11,9 @@ This guide covers:
 
 ## Add an image generation tool to your agent
 
-To let the model generate images, add the Agents SDK image generation tool to your agent's tool list.
+Add the Agents SDK image generation tool to the agent's tool list. The agent
+uses a text model and the tool selects its own image model. This example uses
+`gpt-image-2.6-flare` in the [Responses image generation tool](https://developers.openai.com/api/reference/resources/responses/methods/create).
 
 ```python
 from agents import Agent
@@ -21,9 +23,14 @@ from agents.tool import ImageGenerationTool
 agent = Agent(
     name="designer",
     instructions="Generate images when asked.",
+    model="gpt-6.2-sol",
     tools=[
         ImageGenerationTool(
-            tool_config={"type": "image_generation", "output_format": "png"}
+            tool_config={
+                "type": "image_generation",
+                "model": "gpt-image-2.6-flare",
+                "output_format": "png",
+            }
         )
     ],
 )
@@ -88,30 +95,18 @@ class MyResponseStreamConverter(ResponseStreamConverter):
         return url
 ```
 
-### Pass your converter to `stream_agent_response`
+### Use the converter in your responder
 
-Inside `respond`, build `input_items` from your thread history as shown in
-[Respond to a user message](respond-to-user-message.md#load-thread-history-recommended-default).
-Pass your converter into `stream_agent_response` to persist the returned URL
-on the `GeneratedImageItem`.
+Pass the converter to `AgentResponder` to persist the returned URL on the
+`GeneratedImageItem`. For a manual responder, pass the converter to
+`stream_agent_response`.
 
 ```python
-from contextlib import aclosing
+from chatkit.agents import AgentResponder
+from chatkit.server import ChatKitServer
 
-from agents import Runner
-
-from chatkit.agents import AgentContext, stream_agent_response
-
-agent_context = AgentContext(
-    thread=turn.thread, store=self.store, request_context=turn.context, resume_from=None
-)
-result = Runner.run_streamed(agent, input_items, context=agent_context)
-
-async with aclosing(
-    stream_agent_response(agent_context, result, converter=MyResponseStreamConverter())
-) as events:
-    async for event in events:
-        yield event
+responder = AgentResponder(agent, stream_converter=MyResponseStreamConverter())
+server = ChatKitServer(store, responder=responder.bind(store))
 ```
 
 ## Convert generated image thread items to model input

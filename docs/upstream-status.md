@@ -1,5 +1,24 @@
 # Turnspan upstream status
 
+## Integration boundaries
+
+The last reviewed upstream commit is
+[`abcac0a`](https://github.com/openai/chatkit-python/commit/abcac0a99aa22e936f24d14d80ddb630f2c1ee3e),
+released as ChatKit 1.6.6. Review changes by the behavior they affect and
+record whether Turnspan can take the upstream patch directly.
+
+| Area | Turnspan owns | How to review an upstream change |
+| --- | --- | --- |
+| Browser requests, events, widgets, and templates | Transport delivery, public event projection, and typed Python widget construction. | Compare the upstream browser contract first. Adapt the parser, encoder, or widget model where that contract changed. |
+| Turns and storage | Turn ownership, durable interactions, attachment binding, and the packaged SQLite store. | Apply server changes at the affected transition. Exercise the SQLite transaction and installed consumer paths. |
+| Providers | OpenAI and Agents adapters, including the stored continuation format. | Scope provider API changes to the adapters. Check the supported SDK ranges and the behavior of saved runs. |
+| Packaging and releases | Python 3.14 and newer, optional extras, and verified GitHub release artifacts. | Review relevant dependency and build changes against Turnspan's install paths. |
+
+Start a general upstream contribution from `upstream/main` and keep it to
+the fix and a synthetic regression. When upstream ships an equivalent fix,
+compare it with Turnspan's regression case and retire the duplicated fork
+code when both paths meet the same expectation.
+
 ## December 7, 2026 follow-up
 
 Turnspan 12 uses ChatKit `v1.6.6`, the `abcac0a` commit included in
@@ -92,7 +111,7 @@ changes that fully address the reported need.
 | --- | --- |
 | Mypy checks on the SDK source | Mypy 2.4.1 on Python 3.14 reports 27 errors in three Turnspan source files. A smoke check importing public types from an installed Turnspan wheel passes, as does the supported Pyright check. Revisit if an app demonstrates a typing blocker or Turnspan adopts mypy as a supported checker. [PR #7](https://github.com/openai/chatkit-python/pull/7) |
 | Large inline PDF persistence | The mocked transport captured an inline PDF in a request to `/v1/responses` and zero Files API requests. The hosted service's storage behavior and the reported size threshold still need verification on the Responses API side. [Issue #109](https://github.com/openai/chatkit-python/issues/109) |
-| Report without a ChatKit reproduction | The report provides no ChatKit behavior or reproduction steps to test. Revisit when an example identifies a failing SDK operation. [Issue #130](https://github.com/openai/chatkit-python/issues/130) |
+| Report without a ChatKit reproduction | The report provides no ChatKit behavior or reproduction steps to test. Upstream issue #130 is no longer publicly available. Revisit when an example identifies a failing SDK operation. |
 
 ## Reviewed, no fix needed
 

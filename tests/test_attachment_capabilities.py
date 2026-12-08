@@ -1,11 +1,21 @@
+import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from pydantic import AnyUrl
 
+from chatkit.attachments import (
+    AttachmentFileStore,
+    AttachmentService,
+    DeletingAttachment,
+    PendingAttachment,
+    PreparedUpload,
+    ReadyAttachment,
+    UploadRequest,
+)
 from chatkit.errors import (
     CustomStreamError,
     InvalidOperationError,
@@ -20,6 +30,7 @@ from chatkit.events import (
 from chatkit.fastapi import process_operation
 from chatkit.models import (
     Attachment,
+    AttachmentUploadDescriptor,
     FileAttachment,
     InferenceOptions,
     ThreadMetadata,
@@ -27,6 +38,7 @@ from chatkit.models import (
     UserMessageItem,
     UserMessageTextContent,
 )
+from chatkit.protocol import EmptyResult
 from chatkit.requests import (
     AttachmentCreateParams,
     AttachmentDeleteParams,
@@ -40,22 +52,25 @@ from chatkit.requests import (
     ThreadsCreateReq,
     ThreadsRetryAfterItemReq,
 )
-from chatkit.server import ChatKitServer, EmptyResult, StreamingResult
+from chatkit.server import ChatKitServer, StreamingResult
 from chatkit.store import (
-    AttachmentStore,
-    AttachmentStores,
+    ConflictError,
     NotFoundError,
-    TwoPhaseAttachmentStore,
 )
 from chatkit.turns import Turn
 from tests._types import RequestContext
-from tests.helpers.mock_store import SQLiteStore
+from tests.helpers.mock_store import SQLiteStore, seed_thread
 from tests.helpers.server import DEFAULT_CONTEXT
 
 
-class DirectFileStore(AttachmentStore[RequestContext]):
+class DirectFileStore(AttachmentFileStore[RequestContext]):
     def __init__(self):
         self.files: set[str] = set()
+
+    async def verify_upload(
+        self, attachment: Attachment, context: RequestContext
+    ) -> str | None:
+        return attachment.id if attachment.id in self.files else None
 
     async def delete_attachment(
         self, attachment_id: str, context: RequestContext
@@ -63,14 +78,22 @@ class DirectFileStore(AttachmentStore[RequestContext]):
         self.files.discard(attachment_id)
 
 
-class UploadGateway(DirectFileStore, TwoPhaseAttachmentStore[RequestContext]):
-    async def create_attachment(
-        self, input: AttachmentCreateParams, context: RequestContext
-    ) -> Attachment:
+class UploadGateway(DirectFileStore):
+    async def prepare_upload(
+        self, request: UploadRequest, context: RequestContext
+    ) -> PreparedUpload:
         self.files.add("file-example")
-        return FileAttachment(
-            id="file-example", mime_type=input.mime_type, name=input.name
+        return PreparedUpload(
+            FileAttachment(
+                id="file-example", mime_type=request.mime_type, name=request.name
+            ),
+            AttachmentUploadDescriptor(
+                url=AnyUrl("https://example.com/uploads/file-example"), method="PUT"
+            ),
         )
+
+    def service(self) -> AttachmentService[RequestContext]:
+        return AttachmentService(files=self, prepare_upload=self.prepare_upload)
 
 
 class AttachmentTestServer(ChatKitServer[RequestContext]):
@@ -107,18 +130,19 @@ async def test_direct_upload_store_rejects_two_phase_http_create_and_can_delete(
         id="file-example", name="example.txt", mime_type="text/plain"
     )
     files.files.add(attachment.id)
-    await store.save_attachment(attachment, DEFAULT_CONTEXT)
-    server = AttachmentTestServer(
-        store, attachments=AttachmentStores(files=files, metadata=store)
-    )
 
+    server = AttachmentTestServer(store, attachments=AttachmentService(files=files))
+
+    await server.register_uploaded_attachment(attachment, DEFAULT_CONTEXT)
     response = await process_operation(server, CREATE_ATTACHMENT, DEFAULT_CONTEXT)
 
     assert response.status_code == 422
     assert (
         response.body == b'{"detail":"Two-phase attachment uploads are unavailable."}'
     )
-    assert await store.load_attachment(attachment.id, DEFAULT_CONTEXT) == attachment
+    assert await store.load_attachment(
+        attachment.id, DEFAULT_CONTEXT
+    ) == attachment.model_copy(update={"upload_descriptor": None})
     assert files.files == {attachment.id}
 
     assert isinstance(
@@ -129,22 +153,20 @@ async def test_direct_upload_store_rejects_two_phase_http_create_and_can_delete(
         await store.load_attachment(attachment.id, DEFAULT_CONTEXT)
 
 
-async def test_attachments_use_explicit_metadata_store(tmp_path: Path):
+async def test_attachment_record_is_promoted_when_message_is_admitted(tmp_path: Path):
     threads = SQLiteStore(str(tmp_path / "threads.sqlite"))
-    metadata = SQLiteStore(str(tmp_path / "metadata.sqlite"))
     uploads = UploadGateway()
-    server = AttachmentTestServer(
-        threads, attachments=AttachmentStores(files=uploads, metadata=metadata)
-    )
+    server = AttachmentTestServer(threads, attachments=uploads.service())
     assert not hasattr(server, "attachments")
 
     result = await server.process(CREATE_ATTACHMENT, DEFAULT_CONTEXT)
     assert isinstance(result, FileAttachment)
     attachment = result
     assert uploads.files == {attachment.id}
-    assert await metadata.load_attachment(attachment.id, DEFAULT_CONTEXT) == attachment
-    with pytest.raises(NotFoundError):
-        await threads.load_attachment(attachment.id, DEFAULT_CONTEXT)
+    pending = await threads.load_attachment_record(attachment.id, DEFAULT_CONTEXT)
+    assert isinstance(pending, PendingAttachment)
+    assert attachment.upload_descriptor is not None
+    assert pending.attachment.upload_descriptor is None
 
     stream = await server.process(CREATE_THREAD, DEFAULT_CONTEXT)
     assert isinstance(stream, StreamingResult)
@@ -152,48 +174,51 @@ async def test_attachments_use_explicit_metadata_store(tmp_path: Path):
     thread = next(
         event.thread for event in events if isinstance(event, ThreadCreatedEvent)
     )
-    saved_attachment = await metadata.load_attachment(attachment.id, DEFAULT_CONTEXT)
+    ready = await threads.load_attachment_record(attachment.id, DEFAULT_CONTEXT)
+    assert isinstance(ready, ReadyAttachment)
+    assert ready.file_reference == attachment.id
+    saved_attachment = ready.attachment
     assert saved_attachment.thread_id == thread.id
     items = await threads.load_thread_items(thread.id, None, 10, "asc", DEFAULT_CONTEXT)
     (item,) = items.data
     assert isinstance(item, UserMessageItem)
     assert item.attachments == [saved_attachment]
-    assert (await metadata.load_threads(10, None, "asc", DEFAULT_CONTEXT)).data == []
 
     result = await server.process(DELETE_ATTACHMENT, DEFAULT_CONTEXT)
     assert isinstance(result, EmptyResult)
     assert uploads.files == set()
     with pytest.raises(NotFoundError):
-        await metadata.load_attachment(attachment.id, DEFAULT_CONTEXT)
+        await threads.load_attachment(attachment.id, DEFAULT_CONTEXT)
+    assert await threads.load_item(thread.id, item.id, DEFAULT_CONTEXT) == item
 
 
-async def test_delete_uses_the_id_resolved_by_the_metadata_store(
+async def test_delete_uses_claim_identity_for_file_and_record_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     threads = SQLiteStore(tmp_path / "threads.sqlite")
-    metadata = SQLiteStore(tmp_path / "attachments.sqlite")
     uploads = UploadGateway()
     attachment = FileAttachment(
         id="stored-file-id", mime_type="text/plain", name="example.txt"
     )
-    load_attachment = AsyncMock(return_value=attachment)
+    claim = DeletingAttachment(attachment=attachment, claim_id="claim-example")
+    begin_deletion = AsyncMock(return_value=claim)
     delete_contents = AsyncMock()
     delete_metadata = AsyncMock()
-    monkeypatch.setattr(metadata, "load_attachment", load_attachment)
+    monkeypatch.setattr(threads, "begin_attachment_deletion", begin_deletion)
     monkeypatch.setattr(uploads, "delete_attachment", delete_contents)
-    monkeypatch.setattr(metadata, "delete_attachment", delete_metadata)
-    server = AttachmentTestServer(
-        threads, attachments=AttachmentStores(files=uploads, metadata=metadata)
-    )
+    monkeypatch.setattr(threads, "finish_attachment_deletion", delete_metadata)
+    server = AttachmentTestServer(threads, attachments=uploads.service())
 
     result = await server.process(DELETE_ATTACHMENT, DEFAULT_CONTEXT)
 
     assert isinstance(result, EmptyResult)
-    load_attachment.assert_awaited_once_with(
+    begin_deletion.assert_awaited_once_with(
         DELETE_ATTACHMENT.params.attachment_id, context=DEFAULT_CONTEXT
     )
     delete_contents.assert_awaited_once_with(attachment.id, context=DEFAULT_CONTEXT)
-    delete_metadata.assert_awaited_once_with(attachment.id, context=DEFAULT_CONTEXT)
+    delete_metadata.assert_awaited_once_with(
+        attachment.id, claim.claim_id, context=DEFAULT_CONTEXT
+    )
 
 
 @pytest.mark.parametrize(
@@ -206,19 +231,16 @@ async def test_delete_stops_after_attachment_lookup_failure(
     lookup_error: type[Exception] | None,
 ):
     threads = SQLiteStore(tmp_path / "threads.sqlite")
-    metadata = SQLiteStore(tmp_path / "attachments.sqlite")
     uploads = UploadGateway()
     delete_contents = AsyncMock()
     delete_metadata = AsyncMock()
     if lookup_error is not None:
         monkeypatch.setattr(
-            metadata, "load_attachment", AsyncMock(side_effect=lookup_error)
+            threads, "begin_attachment_deletion", AsyncMock(side_effect=lookup_error)
         )
     monkeypatch.setattr(uploads, "delete_attachment", delete_contents)
-    monkeypatch.setattr(metadata, "delete_attachment", delete_metadata)
-    server = AttachmentTestServer(
-        threads, attachments=AttachmentStores(files=uploads, metadata=metadata)
-    )
+    monkeypatch.setattr(threads, "finish_attachment_deletion", delete_metadata)
+    server = AttachmentTestServer(threads, attachments=uploads.service())
 
     with pytest.raises(lookup_error or NotFoundError):
         await server.process(DELETE_ATTACHMENT, DEFAULT_CONTEXT)
@@ -238,53 +260,206 @@ async def test_delete_keeps_metadata_when_file_store_rejects_deletion(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delete_error: type[Exception]
 ):
     threads = SQLiteStore(tmp_path / "threads.sqlite")
-    metadata = SQLiteStore(tmp_path / "attachments.sqlite")
     uploads = UploadGateway()
-    server = AttachmentTestServer(
-        threads, attachments=AttachmentStores(files=uploads, metadata=metadata)
-    )
+    server = AttachmentTestServer(threads, attachments=uploads.service())
     attachment = await server.process(CREATE_ATTACHMENT, DEFAULT_CONTEXT)
     assert isinstance(attachment, FileAttachment)
-    delete_contents = AsyncMock(side_effect=delete_error)
-    delete_metadata = AsyncMock()
-    monkeypatch.setattr(uploads, "delete_attachment", delete_contents)
-    monkeypatch.setattr(metadata, "delete_attachment", delete_metadata)
+    with monkeypatch.context() as patch:
+        delete_contents = AsyncMock(side_effect=delete_error)
+        delete_metadata = AsyncMock()
+        patch.setattr(uploads, "delete_attachment", delete_contents)
+        patch.setattr(threads, "finish_attachment_deletion", delete_metadata)
 
-    with pytest.raises(delete_error):
-        await server.process(DELETE_ATTACHMENT, DEFAULT_CONTEXT)
+        with pytest.raises(delete_error):
+            await server.process(DELETE_ATTACHMENT, DEFAULT_CONTEXT)
 
     delete_contents.assert_awaited_once_with(attachment.id, context=DEFAULT_CONTEXT)
     delete_metadata.assert_not_called()
     assert uploads.files == {attachment.id}
-    assert await metadata.load_attachment(attachment.id, DEFAULT_CONTEXT) == attachment
+    record = await threads.load_attachment_record(attachment.id, DEFAULT_CONTEXT)
+    assert isinstance(record, DeletingAttachment)
+    assert record.attachment == attachment.model_copy(
+        update={"upload_descriptor": None}
+    )
+    assert (
+        await threads.begin_attachment_deletion(attachment.id, DEFAULT_CONTEXT)
+        == record
+    )
+    assert isinstance(
+        await server.process(DELETE_ATTACHMENT, DEFAULT_CONTEXT), EmptyResult
+    )
+    assert not uploads.files
 
 
 async def test_delete_can_resume_after_metadata_removal_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     threads = SQLiteStore(tmp_path / "threads.sqlite")
-    metadata = SQLiteStore(tmp_path / "attachments.sqlite")
     uploads = UploadGateway()
-    server = AttachmentTestServer(
-        threads, attachments=AttachmentStores(files=uploads, metadata=metadata)
-    )
+    server = AttachmentTestServer(threads, attachments=uploads.service())
     attachment = await server.process(CREATE_ATTACHMENT, DEFAULT_CONTEXT)
     assert isinstance(attachment, FileAttachment)
 
     with monkeypatch.context() as patch:
-        patch.setattr(
-            metadata, "delete_attachment", AsyncMock(side_effect=OSError("temporary"))
-        )
+        finish_deletion = AsyncMock(side_effect=OSError("temporary"))
+        patch.setattr(threads, "finish_attachment_deletion", finish_deletion)
         with pytest.raises(OSError, match="temporary"):
             await server.process(DELETE_ATTACHMENT, DEFAULT_CONTEXT)
 
     assert uploads.files == set()
-    assert await metadata.load_attachment(attachment.id, DEFAULT_CONTEXT) == attachment
+    reopened = SQLiteStore(tmp_path / "threads.sqlite")
+    stored = await reopened.load_attachment_record(attachment.id, DEFAULT_CONTEXT)
+    assert isinstance(stored, DeletingAttachment)
+    finish_deletion.assert_awaited_once_with(
+        attachment.id, stored.claim_id, context=DEFAULT_CONTEXT
+    )
+    server = AttachmentTestServer(reopened, attachments=uploads.service())
     assert isinstance(
         await server.process(DELETE_ATTACHMENT, DEFAULT_CONTEXT), EmptyResult
     )
     with pytest.raises(NotFoundError):
-        await metadata.load_attachment(attachment.id, DEFAULT_CONTEXT)
+        await threads.load_attachment(attachment.id, DEFAULT_CONTEXT)
+
+
+async def test_concurrent_sqlite_deletions_share_one_persisted_claim(tmp_path: Path):
+    path = tmp_path / "threads.sqlite"
+    first, second = SQLiteStore(path), SQLiteStore(path)
+    attachment = FileAttachment(
+        id="file-example", name="example.txt", mime_type="text/plain"
+    )
+    await first.create_attachment_record(
+        PendingAttachment(attachment=attachment), DEFAULT_CONTEXT
+    )
+
+    first_claim, second_claim = await asyncio.gather(
+        first.begin_attachment_deletion(attachment.id, DEFAULT_CONTEXT),
+        second.begin_attachment_deletion(attachment.id, DEFAULT_CONTEXT),
+    )
+    assert first_claim == second_claim
+    await asyncio.gather(
+        first.finish_attachment_deletion(
+            attachment.id, first_claim.claim_id, DEFAULT_CONTEXT
+        ),
+        second.finish_attachment_deletion(
+            attachment.id, second_claim.claim_id, DEFAULT_CONTEXT
+        ),
+    )
+    with pytest.raises(NotFoundError):
+        await first.load_attachment_record(attachment.id, DEFAULT_CONTEXT)
+
+
+async def test_sqlite_deletion_claim_blocks_admission_until_matching_finish(
+    tmp_path: Path,
+):
+    store = SQLiteStore(tmp_path / "attachment-claims.sqlite3")
+    context = DEFAULT_CONTEXT
+    attachment = FileAttachment(
+        id="file-example", name="example.txt", mime_type="text/plain"
+    )
+    ready = ReadyAttachment(attachment=attachment, file_reference="example-verified")
+    await store.create_attachment_record(ready, context)
+    claim = await store.begin_attachment_deletion(attachment.id, context)
+    assert await store.begin_attachment_deletion(attachment.id, context) == claim
+    await store.finish_attachment_deletion(attachment.id, "unrelated-claim", context)
+    with pytest.raises(ConflictError, match="already reserved"):
+        await store.create_attachment_record(ready, context)
+
+    thread = ThreadMetadata(id="example-thread", created_at=datetime.now(UTC))
+    message = UserMessageItem(
+        id="example-message",
+        thread_id=thread.id,
+        created_at=thread.created_at,
+        content=[UserMessageTextContent(text="Here is the file.")],
+        attachments=[attachment.model_copy(update={"thread_id": thread.id})],
+        inference_options=InferenceOptions(),
+    )
+    with pytest.raises(ConflictError, match="attachment is being deleted"):
+        await store.begin_turn(
+            thread.id,
+            "example-turn",
+            context,
+            create_thread=thread,
+            message=message,
+            verified_attachments=(ready,),
+        )
+    with pytest.raises(NotFoundError):
+        await store.load_thread(thread.id, context)
+    await store.finish_attachment_deletion(attachment.id, claim.claim_id, context)
+    with pytest.raises(NotFoundError):
+        await store.load_attachment_record(attachment.id, context)
+
+
+@pytest.mark.parametrize("ready", [False, True])
+async def test_deletion_claim_blocks_resolve_and_already_verified_message_admission(
+    tmp_path: Path, ready: bool, monkeypatch: pytest.MonkeyPatch
+):
+    path = tmp_path / "threads.sqlite"
+    threads, peer = SQLiteStore(path), SQLiteStore(path)
+    uploads = UploadGateway()
+    attachment = FileAttachment(
+        id="file-example", name="example.txt", mime_type="text/plain"
+    )
+    verifying = asyncio.Event()
+    admit = asyncio.Event()
+    removing_file = asyncio.Event()
+    finish_removing = asyncio.Event()
+
+    class PausingServer(AttachmentTestServer):
+        async def prepare_user_message(
+            self, thread: ThreadMetadata, item: UserMessageItem, context: RequestContext
+        ) -> UserMessageItem:
+            verifying.set()
+            await admit.wait()
+            return item
+
+    server = PausingServer(threads, attachments=uploads.service())
+    deleting_server = AttachmentTestServer(peer, attachments=uploads.service())
+    if ready:
+        uploads.files.add(attachment.id)
+        await server.register_uploaded_attachment(attachment, DEFAULT_CONTEXT)
+    else:
+        await server.process(CREATE_ATTACHMENT, DEFAULT_CONTEXT)
+
+    original_delete = uploads.delete_attachment
+
+    async def pause_file_deletion(attachment_id: str, context: RequestContext) -> None:
+        removing_file.set()
+        await finish_removing.wait()
+        await original_delete(attachment_id, context)
+
+    monkeypatch.setattr(uploads, "delete_attachment", pause_file_deletion)
+
+    async def try_message() -> None:
+        with pytest.raises(ConflictError, match="attachment is being deleted"):
+            await server.process(CREATE_THREAD, DEFAULT_CONTEXT)
+
+    async with asyncio.TaskGroup() as tasks:
+        waiting_message = tasks.create_task(try_message())
+        try:
+            await asyncio.wait_for(verifying.wait(), timeout=5)
+            deletion = tasks.create_task(
+                deleting_server.process(DELETE_ATTACHMENT, DEFAULT_CONTEXT)
+            )
+            await asyncio.wait_for(removing_file.wait(), timeout=5)
+            assert isinstance(
+                await threads.load_attachment_record(attachment.id, DEFAULT_CONTEXT),
+                DeletingAttachment,
+            )
+            verify_upload = AsyncMock(wraps=uploads.verify_upload)
+            monkeypatch.setattr(uploads, "verify_upload", verify_upload)
+            with pytest.raises(ConflictError, match="attachment is being deleted"):
+                await deleting_server.process(CREATE_THREAD, DEFAULT_CONTEXT)
+            verify_upload.assert_not_called()
+            admit.set()
+            await asyncio.wait_for(waiting_message, timeout=5)
+            assert not (
+                await threads.load_threads(10, None, "asc", DEFAULT_CONTEXT)
+            ).data
+        finally:
+            admit.set()
+            finish_removing.set()
+    assert isinstance(deletion.result(), EmptyResult)
+    assert not uploads.files
 
 
 @pytest.mark.parametrize("existing_thread", [False, True])
@@ -324,14 +499,14 @@ async def test_prepare_user_message_persists_resolved_changes(
             prepared_messages.append(prepared)
             return prepared
 
-    server = PreparingServer(
-        store, attachments=AttachmentStores(files=UploadGateway(), metadata=store)
-    )
+    server = PreparingServer(store, attachments=UploadGateway().service())
     await server.process(CREATE_ATTACHMENT, DEFAULT_CONTEXT)
     request: ThreadsCreateReq | ThreadsAddUserMessageReq = CREATE_THREAD
     if existing_thread:
-        await store.save_thread(
-            ThreadMetadata(id="existing", created_at=datetime.now(UTC)), DEFAULT_CONTEXT
+        await seed_thread(
+            store,
+            ThreadMetadata(id="existing", created_at=datetime.now(UTC)),
+            DEFAULT_CONTEXT,
         )
         request = ThreadsAddUserMessageReq(
             params=ThreadAddUserMessageParams(
@@ -381,14 +556,14 @@ async def test_prepare_user_message_rejects_before_writes(
                 raise CustomStreamError("The file cannot be used.", allow_retry=True)
             raise InvalidOperationError("The file cannot be used.")
 
-    server = RejectingServer(
-        store, attachments=AttachmentStores(files=UploadGateway(), metadata=store)
-    )
+    server = RejectingServer(store, attachments=UploadGateway().service())
     attachment = await server.process(CREATE_ATTACHMENT, DEFAULT_CONTEXT)
     request: ThreadsCreateReq | ThreadsAddUserMessageReq = CREATE_THREAD
     if existing_thread:
-        await store.save_thread(
-            ThreadMetadata(id="existing", created_at=datetime.now(UTC)), DEFAULT_CONTEXT
+        await seed_thread(
+            store,
+            ThreadMetadata(id="existing", created_at=datetime.now(UTC)),
+            DEFAULT_CONTEXT,
         )
         request = ThreadsAddUserMessageReq(
             params=ThreadAddUserMessageParams(
@@ -406,7 +581,10 @@ async def test_prepare_user_message_rejects_before_writes(
         with pytest.raises(InvalidOperationError, match="The file cannot be used."):
             await server.process(request, DEFAULT_CONTEXT)
 
-    assert await store.load_attachment("file-example", DEFAULT_CONTEXT) == attachment
+    assert isinstance(attachment, FileAttachment)
+    assert await store.load_attachment(
+        "file-example", DEFAULT_CONTEXT
+    ) == attachment.model_copy(update={"upload_descriptor": None})
     threads = await store.load_threads(10, None, "asc", DEFAULT_CONTEXT)
     assert [thread.id for thread in threads.data] == (
         ["existing"] if existing_thread else []
@@ -418,26 +596,50 @@ async def test_prepare_user_message_rejects_before_writes(
         assert not items.data
 
 
-@pytest.mark.parametrize("missing", ["files", "metadata"])
-def test_attachment_configuration_rejects_partial_stores(tmp_path: Path, missing: str):
-    arguments: dict[str, Any] = {
-        "files": UploadGateway(),
-        "metadata": SQLiteStore(tmp_path / "attachments.sqlite"),
-    }
-    arguments[missing] = None
-    with pytest.raises(TypeError, match="requires a file store and a metadata store"):
-        AttachmentStores(**arguments)
-
-
-def test_attachment_configuration_rejects_a_shared_delete_implementation(
+async def test_incomplete_upload_can_be_retried_without_admitting_a_thread(
     tmp_path: Path,
 ):
-    class BothStores(SQLiteStore, AttachmentStore[RequestContext]):
-        pass
+    store = SQLiteStore(tmp_path / "threads.sqlite")
+    uploads = UploadGateway()
+    server = AttachmentTestServer(store, attachments=uploads.service())
+    await server.process(CREATE_ATTACHMENT, DEFAULT_CONTEXT)
+    uploads.files.clear()
 
-    shared = BothStores(tmp_path / "attachments.sqlite")
-    with pytest.raises(ValueError, match="requires separate file and metadata stores"):
-        AttachmentStores(files=shared, metadata=shared)
+    with pytest.raises(ConflictError, match="upload is not complete"):
+        await server.process(CREATE_THREAD, DEFAULT_CONTEXT)
+
+    assert isinstance(
+        await store.load_attachment_record("file-example", DEFAULT_CONTEXT),
+        PendingAttachment,
+    )
+    assert not (await store.load_threads(10, None, "asc", DEFAULT_CONTEXT)).data
+    uploads.files.add("file-example")
+    stream = await server.process(CREATE_THREAD, DEFAULT_CONTEXT)
+    assert isinstance(stream, StreamingResult)
+    assert [event async for event in stream]
+    assert isinstance(
+        await store.load_attachment_record("file-example", DEFAULT_CONTEXT),
+        ReadyAttachment,
+    )
+
+
+async def test_message_insertion_failure_rolls_back_the_attachment_binding(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    store = SQLiteStore(tmp_path / "threads.sqlite")
+    server = AttachmentTestServer(store, attachments=UploadGateway().service())
+    await server.process(CREATE_ATTACHMENT, DEFAULT_CONTEXT)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_insert_item", Mock(side_effect=OSError("write failed")))
+        with pytest.raises(OSError, match="write failed"):
+            await server.process(CREATE_THREAD, DEFAULT_CONTEXT)
+
+    record = await store.load_attachment_record("file-example", DEFAULT_CONTEXT)
+    assert isinstance(record, PendingAttachment)
+    assert record.attachment.thread_id is None
+    assert not (await store.load_threads(10, None, "asc", DEFAULT_CONTEXT)).data
 
 
 @pytest.mark.parametrize(

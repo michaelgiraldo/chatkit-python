@@ -1,4 +1,4 @@
-"""Run the full suite against candidate SDK versions in an isolated environment."""
+"""Check candidate SDK versions in an isolated environment."""
 
 import os
 import platform
@@ -7,8 +7,19 @@ import tomllib
 from importlib.metadata import version
 from pathlib import Path
 
+SDK_TESTS = [
+    "tests/test_agent_approvals.py",
+    "tests/test_agent_input.py",
+    "tests/test_agent_output.py",
+    "tests/test_agent_stream_lifecycle.py",
+    "tests/test_agents.py",
+    "tests/test_openai_sdk_stream.py",
+    "tests/test_quickstart.py",
+    "tests/test_reviewed_delivery.py",
+]
 
-def run_tests(openai: str, agents: str) -> None:
+
+def run_tests(openai: str, agents: str, *, full: bool) -> None:
     # These dependencies are available inside the candidate environment.
     import pytest
     from packaging.version import Version
@@ -19,10 +30,13 @@ def run_tests(openai: str, agents: str) -> None:
         print(f"{name} {actual}", flush=True)
         if Version(actual) != Version(expected):
             sys.exit(f"Expected {name} {expected}, found {actual}")
-    sys.exit(pytest.main(["tests"]))
+    tests = ["tests"] if full else SDK_TESTS.copy()
+    if not full and Path("tests/test_packaged_approval.py").is_file():
+        tests.append("tests/test_packaged_approval.py")
+    sys.exit(pytest.main(tests))
 
 
-def prepare_environment(openai: str, agents: str) -> None:
+def prepare_environment(openai: str, agents: str, *, full: bool) -> None:
     if not (openai or agents):
         sys.exit("Pass OPENAI_VERSION or AGENTS_VERSION to make sdk-check.")
     with Path("uv.lock").open("rb") as lock:
@@ -53,6 +67,8 @@ def prepare_environment(openai: str, agents: str) -> None:
         openai,
         agents,
     ]
+    if full:
+        command.append("--full")
     os.environ["OPENAI_AGENTS_DISABLE_TRACING"] = "1"
     os.execvp("uv", command)
 
@@ -96,10 +112,14 @@ def declared_minimums() -> tuple[str, str]:
 if __name__ == "__main__":
     match sys.argv[1:]:
         case ["--minimum"]:
-            prepare_environment(*declared_minimums())
+            prepare_environment(*declared_minimums(), full=True)
         case ["--run-tests", openai, agents]:
-            run_tests(openai, agents)
+            run_tests(openai, agents, full=False)
+        case ["--run-tests", openai, agents, "--full"]:
+            run_tests(openai, agents, full=True)
         case [openai, agents]:
-            prepare_environment(openai, agents)
+            prepare_environment(openai, agents, full=False)
+        case [openai, agents, "--full"]:
+            prepare_environment(openai, agents, full=True)
         case _:
             sys.exit("Use make sdk-check with OPENAI_VERSION or AGENTS_VERSION.")

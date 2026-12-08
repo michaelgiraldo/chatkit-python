@@ -108,7 +108,7 @@ class NoticeEvent(BaseModel):
     title: str | None = None
 
 
-ThreadStreamEvent = Annotated[
+StreamEvent = (
     ThreadCreatedEvent
     | ThreadUpdatedEvent
     | ThreadItemDoneEvent
@@ -120,9 +120,11 @@ ThreadStreamEvent = Annotated[
     | ProgressUpdateEvent
     | ClientEffectEvent
     | ErrorEvent
-    | NoticeEvent,
-    Field(discriminator="type"),
-]
+    | NoticeEvent
+)
+
+
+ThreadStreamEvent = Annotated[StreamEvent, Field(discriminator="type")]
 """Union of all streaming events emitted to clients."""
 
 ### THREAD ITEM UPDATE TYPES

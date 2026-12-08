@@ -321,7 +321,7 @@ Run the [local signed smoke example](../examples/installed_app_smoke.py) from
 the Turnspan checkout before testing your deployed endpoint.
 
 ```sh
-uv run --locked --isolated --no-dev --extra fastapi --with httpx2 python -m docs.examples.installed_app_smoke
+uv run --locked --isolated --no-dev --group demo --extra fastapi python -m docs.examples.installed_app_smoke
 ```
 
 It runs a FastAPI route and SQLite store under Uvicorn on a loopback port,
@@ -367,6 +367,11 @@ Because ChatKit threads and items can contain user text, attachments, and tool o
 - **Decide what you persist** and for how long. Apply retention policies to threads, items, and attachments.
 - **Avoid storing unnecessary PII** in thread metadata or tool return values.
 - **Encrypt data at rest** using your database’s built‑in features or application‑level encryption where needed.
+
+With the packaged SQLite store, deleting a thread removes the thread and its
+items. The bound attachment records and file bytes remain. Apply your app's
+retention policy to both by using the
+[attachment deletion flow](accept-rich-user-input.md#enforce-attachment-access-control).
 
 #### Test delayed and repeated cleanup
 

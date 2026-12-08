@@ -50,6 +50,7 @@ from chatkit.turns import (
     ResponderEvent,
     RetryTurn,
     StructuredInputTurn,
+    TextReply,
     Turn,
     TurnOutcome,
     TurnState,
@@ -618,10 +619,7 @@ async def test_turn_metadata_patch_does_not_overwrite_concurrent_title(tmp_path:
         started.set()
         await renamed.wait()
         yield await server.update_thread(
-            turn.thread.id,
-            {"metadata_set": {"provider_response": "example"}},
-            turn.context,
-            turn_id=turn.id,
+            turn, {"metadata_set": {"provider_response": "example"}}
         )
 
     server = RecordingServer(tmp_path, respond)
@@ -711,3 +709,58 @@ async def test_stream_failure_reports_failed_once(tmp_path: Path, raised: bool):
     ((turn, outcome, _),) = server.finished
     assert turn is server.received[0]
     assert outcome is TurnOutcome.FAILED
+
+
+async def test_accepting_a_local_successor_stops_an_idle_text_producer(tmp_path: Path):
+    entered = asyncio.Event()
+    closed = asyncio.Event()
+    never = asyncio.Event()
+
+    async def slow_text() -> AsyncIterator[str]:
+        try:
+            yield "Old text"
+            entered.set()
+            await never.wait()
+        finally:
+            closed.set()
+
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+        yield TextReply(slow_text() if not server.finished else "New text")
+
+    server = RecordingServer(tmp_path, respond)
+    first = await server.open_stream(create_thread())
+    assert first.thread_id is not None
+    assert first.turn_id is not None
+
+    async def drain() -> list[ThreadStreamEvent]:
+        return [event async for event in first]
+
+    async with asyncio.TaskGroup() as group:
+        delivered = group.create_task(drain())
+        async with asyncio.timeout(5):
+            await entered.wait()
+            second = await server.open_stream(
+                ThreadsAddUserMessageReq(
+                    params=ThreadAddUserMessageParams(
+                        thread_id=first.thread_id,
+                        input=create_thread().params.input,
+                    )
+                )
+            )
+            async with second:
+                await closed.wait()
+                await delivered
+                assert first.final_state is TurnState.SUPERSEDED
+                second_events = [event async for event in second]
+
+    assert any(
+        isinstance(event, ThreadItemDoneEvent)
+        and isinstance(event.item, AssistantMessageItem)
+        and event.item.content[0].text == "New text"
+        for event in second_events
+    )
+    assert not any(
+        isinstance(event, ThreadItemDoneEvent)
+        and isinstance(event.item, AssistantMessageItem)
+        for event in delivered.result()
+    )

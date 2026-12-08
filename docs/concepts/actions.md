@@ -30,11 +30,10 @@ default. Set `handler: "client"` to handle an action in the browser.
 
 ### Server-handled actions
 
-Set `supports_streaming_actions = True` on your server subclass and handle
-`WidgetActionTurn` in `respond(turn)`. Read the incoming action and optional
+Register the handler by name in `ChatKitServer(stream_actions={name: handler}, ...)`.
+The handler takes the current turn. Read the incoming action and optional
 widget from `turn.input.action` and `turn.input.sender`. The FastAPI adapter
-returns HTTP 422 for streaming widget actions if the server has left them
-disabled. Use `turn.id` for
+returns HTTP 422 for unregistered streaming actions. Use `turn.id` for
 direct store writes so the store can verify that the action still owns the
 thread. The handler can stream widget or message updates and start an agent
 response. Validate and authorize the payload before persisting it. Save
@@ -46,9 +45,9 @@ When you set `handler: "client"`, the action flows into the client SDK’s `widg
 
 ### Sync server-handled actions
 
-To run a widget action while a response is streaming, set `"streaming": false` in JSON or `streaming=False` in Python. The client sends a non-streaming request to `ChatKitServer.sync_action(thread, action, sender, context)`.
+To run a widget action while a response is streaming, set `"streaming": false` in JSON or `streaming=False` in Python. Register a handler in `sync_actions`. The handler receives `(thread, action, sender, context)` and returns one response.
 
-Return a [`SyncCustomActionResponse`](../api/chatkit/events.md#chatkit.events.SyncCustomActionResponse) with `updated_item` to replace the item in the browser. Call `await self.store.save_item(thread.id, updated_item, context)` if the replacement should survive a reload.
+Return a [`SyncCustomActionResponse`](../api/chatkit/events.md#chatkit.events.SyncCustomActionResponse) with `updated_item` to replace the item in the browser. Call `await store.save_item(thread.id, updated_item, context)` if the replacement should survive a reload.
 
 Return `SyncCustomActionResponse()` when the action has no visible update.
 If `updated_item` contains a `HiddenContextItem` or `SDKHiddenContextItem`,
@@ -58,9 +57,10 @@ Turnspan filters it and sends the same empty JSON response (`{}`).
 
 Your client integration can also initiate actions directly with
 `chatkit.sendCustomAction(action, itemId?)`, optionally tied to a widget item.
-Streaming calls reach `respond` as a `WidgetActionTurn` and can yield widgets,
-messages, or client effects. Use this when a flow starts outside a widget or after a
-client-handled action.
+Turnspan dispatches the action by name to a handler in `stream_actions`.
+The handler receives a turn with `WidgetActionTurn` input and can yield
+widgets, messages, or client effects. Use this when a flow starts outside a
+widget or after a client-handled action.
 
 ## Related guides
 

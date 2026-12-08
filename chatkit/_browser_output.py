@@ -1,5 +1,7 @@
 """Project stored threads and responder events into browser-visible ChatKit output."""
 
+from collections.abc import Iterable
+
 from .events import (
     SyncCustomActionResponse,
     ThreadCreatedEvent,
@@ -17,9 +19,13 @@ from .store import HIDDEN_ITEM_TYPES
 
 def require_visible_page(page: Page[ThreadItem]) -> Page[ThreadItem]:
     """A page containing hidden records cannot supply reliable public cursors."""
-    if any(item.type in HIDDEN_ITEM_TYPES for item in page.data):
-        raise RuntimeError("A browser history page contains a server-only item")
+    check_visible_items(page.data)
     return page
+
+
+def check_visible_items(items: Iterable[ThreadItem]) -> None:
+    if any(item.type in HIDDEN_ITEM_TYPES for item in items):
+        raise RuntimeError("A browser history page contains a server-only item")
 
 
 def browser_thread(

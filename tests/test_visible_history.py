@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -17,7 +18,9 @@ from chatkit.requests import (
     ThreadGetByIdParams,
     ThreadsGetByIdReq,
 )
-from docs.examples.in_memory_thread_store import InMemoryThreadStore
+from chatkit.sqlite import SQLiteThreadStore
+from tests._types import RequestContext
+from tests.helpers.mock_store import seed_thread
 from tests.helpers.server import DEFAULT_CONTEXT, make_server
 
 
@@ -25,7 +28,7 @@ from tests.helpers.server import DEFAULT_CONTEXT, make_server
 async def test_client_history_pages_count_only_visible_items(order):
     thread = ThreadMetadata(id="example", created_at=datetime.now(UTC))
     with make_server() as server:
-        await server.store.save_thread(thread, DEFAULT_CONTEXT)
+        await seed_thread(server.store, thread, DEFAULT_CONTEXT)
         for index in range(21):
             await server.store.add_thread_item(
                 thread.id,
@@ -94,11 +97,11 @@ async def test_client_history_pages_count_only_visible_items(order):
         assert len(raw.data) == 24
 
 
-async def test_in_memory_store_orders_legacy_and_utc_timestamps_together():
-    store = InMemoryThreadStore()
+async def test_sqlite_store_orders_legacy_and_utc_timestamps_together(tmp_path: Path):
+    store = SQLiteThreadStore[RequestContext](tmp_path / "history.sqlite3")
     older = ThreadMetadata(id="older", created_at=datetime(2025, 1, 1))
     newer = ThreadMetadata(id="newer", created_at=datetime(2026, 1, 1, tzinfo=UTC))
-    await store.save_thread(newer, {})
-    await store.save_thread(older, {})
-    page = await store.load_threads(10, None, "asc", {})
+    await seed_thread(store, newer, DEFAULT_CONTEXT)
+    await seed_thread(store, older, DEFAULT_CONTEXT)
+    page = await store.load_threads(10, None, "asc", DEFAULT_CONTEXT)
     assert page.data == [older, newer]

@@ -6,6 +6,7 @@ from typing import Any
 from pydantic import TypeAdapter
 
 from chatkit.actions import Action
+from chatkit.attachments import AttachmentService
 from chatkit.events import SyncCustomActionResponse, ThreadStreamEvent
 from chatkit.models import (
     AudioInput,
@@ -16,7 +17,6 @@ from chatkit.models import (
 )
 from chatkit.requests import NonStreamingReq, StreamingReq
 from chatkit.server import ChatKitServer, StreamingResult
-from chatkit.store import AttachmentStores
 from chatkit.turns import ResponderEvent, Turn
 from tests._types import RequestContext
 from tests.helpers.mock_store import SQLiteStore
@@ -41,7 +41,9 @@ def make_server(
         SyncCustomActionResponse,
     ]
     | None = None,
-    attachments: AttachmentStores[RequestContext] | None = None,
+    sync_action_name: str = "create_user",
+    attachments: AttachmentService[RequestContext] | None = None,
+    store: SQLiteStore | None = None,
     transcribe_callback: Callable[[AudioInput, Any], TranscriptionResult] | None = None,
 ):
     global server_id
@@ -52,9 +54,17 @@ def make_server(
 
     class TestChatKitServer(ChatKitServer[RequestContext]):
         def __init__(self):
-            super().__init__(SQLiteStore(db_path), attachments=attachments)
+            super().__init__(
+                store or SQLiteStore(db_path),
+                attachments=attachments,
+                sync_actions={sync_action_name: self._test_sync_action}
+                if sync_action_callback
+                else None,
+                feedback=self._test_feedback if handle_feedback else None,
+                transcriber=self._test_transcribe if transcribe_callback else None,
+            )
 
-        async def sync_action(
+        async def _test_sync_action(
             self,
             thread: ThreadMetadata,
             action: Action[str, Any],
@@ -74,7 +84,7 @@ def make_server(
             return
             yield
 
-        async def add_feedback(
+        async def _test_feedback(
             self,
             thread_id: str,
             item_ids: list[str],
@@ -85,11 +95,10 @@ def make_server(
                 return
             handle_feedback(thread_id, item_ids, feedback, context)
 
-        async def transcribe(
+        async def _test_transcribe(
             self, audio_input: AudioInput, context: Any
         ) -> TranscriptionResult:
-            if transcribe_callback is None:
-                return await super().transcribe(audio_input, context)
+            assert transcribe_callback is not None
             return transcribe_callback(audio_input, context)
 
         async def process_streaming(

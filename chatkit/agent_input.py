@@ -1,19 +1,19 @@
 import json
 from collections.abc import Sequence
-from copy import deepcopy
 from inspect import cleandoc
-from typing import assert_never, cast
+from typing import NotRequired, TypedDict, assert_never, cast
 
-from agents import TResponseInputItem
 from openai.types.responses import (
     EasyInputMessageParam,
     ResponseInputContentParam,
     ResponseInputImageParam,
+    ResponseInputItemParam,
     ResponseInputMessageContentListParam,
     ResponseInputTextParam,
 )
 from openai.types.responses.response_input_item_param import Message
 
+from ._openai_continuation import ResponsesContinuation, decode_continuation
 from .models import (
     AssistantMessageItem,
     Attachment,
@@ -35,13 +35,24 @@ from .models import (
 from .turns import ClientToolTurn
 
 
-def client_tool_continuation_input(
-    turn: ClientToolTurn,
-) -> list[TResponseInputItem]:
-    """Prepare model input from a completed browser tool's native continuation.
+class ClientToolRunInput(TypedDict):
+    """Native model input and its optional provider context."""
 
-    A local continuation supplies the whole native input list. A Responses continuation
-    supplies only the missing outputs and requires the matching provider context.
+    input: list[ResponseInputItemParam]
+    previous_response_id: NotRequired[str]
+    conversation_id: NotRequired[str]
+
+
+def prepare_client_tool_run(
+    turn: ClientToolTurn,
+    *,
+    conversation_id: str | None = None,
+) -> ClientToolRunInput:
+    """Prepare a completed client tool's input and matching OpenAI context.
+
+    Pass the result to the runner as keyword arguments. A local continuation
+    replays its native input. An OpenAI-managed continuation sends function
+    outputs with the saved response ID, or the app's authorized conversation ID.
     """
     item = turn.tool_call
     invocation = turn.invocation
@@ -52,7 +63,13 @@ def client_tool_continuation_input(
     if invocation.model_continuation is None:
         raise ValueError("This client tool has no captured native model continuation")
 
-    items = deepcopy(invocation.model_continuation.items)
+    continuation = decode_continuation(invocation.model_continuation)
+    if conversation_id is not None and (
+        not conversation_id or not isinstance(continuation, ResponsesContinuation)
+    ):
+        raise ValueError("A conversation ID requires an OpenAI-managed continuation.")
+
+    items = continuation.items
     matching_outputs = [
         value
         for value in items
@@ -64,7 +81,12 @@ def client_tool_continuation_input(
             "The model continuation must contain exactly one matching output"
         )
     matching_outputs[0]["output"] = json.dumps(item.output, allow_nan=False)
-    return cast(list[TResponseInputItem], items)
+    native_input = cast(list[ResponseInputItemParam], items)
+    if conversation_id is not None:
+        return {"input": native_input, "conversation_id": conversation_id}
+    if isinstance(continuation, ResponsesContinuation):
+        return {"input": native_input, "previous_response_id": continuation.response_id}
+    return {"input": native_input}
 
 
 def _text_message(text: str) -> Message:
@@ -126,7 +148,7 @@ class ThreadItemConverter:
 
     async def generated_image_to_input(
         self, item: GeneratedImageItem
-    ) -> TResponseInputItem | list[TResponseInputItem] | None:
+    ) -> ResponseInputItemParam | list[ResponseInputItemParam] | None:
         """
         Convert a GeneratedImageItem into input item(s) to send to the model.
         Override this method to customize the conversion of generated images, such as when your
@@ -153,7 +175,7 @@ class ThreadItemConverter:
 
     async def hidden_context_to_input(
         self, item: HiddenContextItem
-    ) -> TResponseInputItem | list[TResponseInputItem] | None:
+    ) -> ResponseInputItemParam | list[ResponseInputItemParam] | None:
         """
         Convert a HiddenContextItem into input item(s) to send to the model.
         Required to override when HiddenContextItems with non-string content are used.
@@ -167,7 +189,7 @@ class ThreadItemConverter:
 
     async def sdk_hidden_context_to_input(
         self, item: SDKHiddenContextItem
-    ) -> TResponseInputItem | list[TResponseInputItem] | None:
+    ) -> ResponseInputItemParam | list[ResponseInputItemParam] | None:
         """
         Convert a SDKHiddenContextItem into input item to send to the model.
         This is used by the ChatKit Python SDK for storing additional context
@@ -178,7 +200,7 @@ class ThreadItemConverter:
 
     async def task_to_input(
         self, item: TaskItem
-    ) -> TResponseInputItem | list[TResponseInputItem] | None:
+    ) -> ResponseInputItemParam | list[ResponseInputItemParam] | None:
         """
         Convert a TaskItem into input item(s) to send to the model.
         """
@@ -186,7 +208,7 @@ class ThreadItemConverter:
 
     async def structured_input_to_input(
         self, item: StructuredInputItem
-    ) -> TResponseInputItem | list[TResponseInputItem] | None:
+    ) -> ResponseInputItemParam | list[ResponseInputItemParam] | None:
         """
         Convert a StructuredInputItem into input item(s) to send to the model.
         """
@@ -210,11 +232,11 @@ class ThreadItemConverter:
 
     async def workflow_to_input(
         self, item: WorkflowItem
-    ) -> TResponseInputItem | list[TResponseInputItem] | None:
+    ) -> ResponseInputItemParam | list[ResponseInputItemParam] | None:
         """
         Describe visible custom workflow tasks as model input.
         """
-        messages: list[TResponseInputItem] = []
+        messages: list[ResponseInputItemParam] = []
         for task in item.workflow.tasks:
             message = _task_message(task)
             if message is not None:
@@ -223,7 +245,7 @@ class ThreadItemConverter:
 
     async def widget_to_input(
         self, item: WidgetItem
-    ) -> TResponseInputItem | list[TResponseInputItem] | None:
+    ) -> ResponseInputItemParam | list[ResponseInputItemParam] | None:
         """
         Convert a WidgetItem into input item(s) to send to the model.
         By default, WidgetItems converted to a text description with a JSON representation of the widget.
@@ -235,7 +257,7 @@ class ThreadItemConverter:
 
     async def user_message_to_input(
         self, item: UserMessageItem, is_last_message: bool = True
-    ) -> TResponseInputItem | list[TResponseInputItem] | None:
+    ) -> ResponseInputItemParam | list[ResponseInputItemParam] | None:
         # Build the user text exactly as typed, rendering tags as @key
         message_text_parts: list[str] = []
         # Resolve each displayed tag once, in the order the user mentioned it.
@@ -264,7 +286,7 @@ class ThreadItemConverter:
             ],
         )
 
-        context_items: list[TResponseInputItem] = []
+        context_items: list[ResponseInputItemParam] = []
         if item.quoted_text and is_last_message:
             context_items.append(
                 _text_message(
@@ -298,7 +320,7 @@ class ThreadItemConverter:
 
     async def assistant_message_to_input(
         self, item: AssistantMessageItem
-    ) -> TResponseInputItem | list[TResponseInputItem] | None:
+    ) -> ResponseInputItemParam | list[ResponseInputItemParam] | None:
         message = EasyInputMessageParam(
             type="message",
             content="".join(part.text for part in item.content),
@@ -310,13 +332,13 @@ class ThreadItemConverter:
 
     async def client_tool_call_to_input(
         self, item: ClientToolCallItem
-    ) -> TResponseInputItem | list[TResponseInputItem] | None:
-        """Skip browser tool display records. Use client_tool_continuation_input to resume."""
+    ) -> ResponseInputItemParam | list[ResponseInputItemParam] | None:
+        """Skip browser tool display records. Use prepare_client_tool_run to resume."""
         return None
 
     async def end_of_turn_to_input(
         self, item: EndOfTurnItem
-    ) -> TResponseInputItem | list[TResponseInputItem] | None:
+    ) -> ResponseInputItemParam | list[ResponseInputItemParam] | None:
         # Only used for UI hints - you shouldn't need to override this
         return None
 
@@ -324,7 +346,7 @@ class ThreadItemConverter:
         self,
         item: ThreadItem,
         is_last_message: bool = True,
-    ) -> list[TResponseInputItem]:
+    ) -> list[ResponseInputItemParam]:
         match item:
             case UserMessageItem():
                 converted = await self.user_message_to_input(item, is_last_message)
@@ -358,7 +380,7 @@ class ThreadItemConverter:
     async def to_agent_input(
         self,
         thread_items: Sequence[ThreadItem] | ThreadItem,
-    ) -> list[TResponseInputItem]:
+    ) -> list[ResponseInputItemParam]:
         # Snapshot the sequence before awaiting application converters.
         items = (
             tuple(thread_items)
@@ -366,7 +388,7 @@ class ThreadItemConverter:
             else (thread_items,)
         )
         last_index = len(items) - 1
-        output: list[TResponseInputItem] = []
+        output: list[ResponseInputItemParam] = []
         for index, item in enumerate(items):
             output.extend(
                 await self._thread_item_to_input_item(
@@ -381,6 +403,6 @@ _DEFAULT_CONVERTER = ThreadItemConverter()
 
 async def simple_to_agent_input(
     thread_items: Sequence[ThreadItem] | ThreadItem,
-) -> list[TResponseInputItem]:
+) -> list[ResponseInputItemParam]:
     """Helper that converts thread items using the default ThreadItemConverter."""
     return await _DEFAULT_CONVERTER.to_agent_input(thread_items)

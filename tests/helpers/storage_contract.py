@@ -6,6 +6,11 @@ from datetime import datetime, timedelta
 import pytest
 from pydantic import AnyUrl
 
+from chatkit.attachments import (
+    AttachmentRecordStore,
+    PendingAttachment,
+    ReadyAttachment,
+)
 from chatkit.models import (
     AssistantMessageContent,
     AssistantMessageItem,
@@ -23,13 +28,12 @@ from chatkit.models import (
     WidgetItem,
 )
 from chatkit.store import (
-    AttachmentMetadataStore,
     ClientToolThreadStore,
     ConflictError,
     NotFoundError,
     PendingTurnItem,
 )
-from chatkit.turns import ClientToolInvocation, TurnState
+from chatkit.turns import ClientToolInvocation, TurnOutcome, TurnState
 from chatkit.widgets import Card, Col, Text
 from tests._types import RequestContext
 
@@ -146,11 +150,18 @@ class ThreadStoreContract(ABC):
     def teardown_method(self, method):
         pass
 
+    async def _create_thread(
+        self, thread: ThreadMetadata, context: RequestContext
+    ) -> None:
+        turn_id = f"seed-{thread.id}"
+        await self.store.begin_turn(thread.id, turn_id, context, create_thread=thread)
+        await self.store.finish_turn(thread.id, turn_id, TurnOutcome.CANCELLED, context)
+
     @pytest.mark.asyncio
     async def test_thread_patch_changes_only_selected_fields_and_keys(self):
         thread = make_thread()
         thread.allowed_image_domains = ["example.com"]
-        await self.store.save_thread(thread, DEFAULT_CONTEXT)
+        await self._create_thread(thread, DEFAULT_CONTEXT)
         await self.store.patch_thread(
             thread.id,
             {"title": "Renamed", "status": LockedStatus(), "metadata_set": {"keep": 1}},
@@ -221,21 +232,30 @@ class ThreadStoreContract(ABC):
             await self.store.add_thread_item(
                 thread.id, pending, DEFAULT_CONTEXT, turn_id="original"
             )
-        with pytest.raises(NotFoundError):
+
+        async def claim(
+            replacement: PendingTurnItem, context: RequestContext, next_turn_id: str
+        ) -> ClientToolInvocation | None:
+            if isinstance(replacement, ClientToolCallItem):
+                _, _, invocation = await self.store.claim_client_tool(
+                    thread.id,
+                    pending.id,
+                    replacement.output,
+                    context,
+                    next_turn_id=next_turn_id,
+                )
+                return invocation
+            assert isinstance(pending, StructuredInputItem)
             await self.store.claim_pending_item(
-                thread.id,
-                pending,
-                first,
-                ALTERNATIVE_CONTEXT,
-                next_turn_id="unauthorized",
+                thread.id, pending, replacement, context, next_turn_id=next_turn_id
             )
+            return None
+
+        with pytest.raises(NotFoundError):
+            await claim(first, ALTERNATIVE_CONTEXT, "unauthorized")
         results = await asyncio.gather(
-            self.store.claim_pending_item(
-                thread.id, pending, first, DEFAULT_CONTEXT, next_turn_id="first"
-            ),
-            self.store.claim_pending_item(
-                thread.id, pending, second, DEFAULT_CONTEXT, next_turn_id="second"
-            ),
+            claim(first, DEFAULT_CONTEXT, "first"),
+            claim(second, DEFAULT_CONTEXT, "second"),
             return_exceptions=True,
         )
         assert sum(isinstance(result, ConflictError) for result in results) == 1
@@ -247,9 +267,9 @@ class ThreadStoreContract(ABC):
         winner = (first, second)[index]
         winning_turn = ("first", "second")[index]
         if tool:
-            claim = results[index]
-            assert isinstance(claim, ClientToolInvocation)
-            assert claim.continuation_turn_id == winning_turn
+            invocation = results[index]
+            assert isinstance(invocation, ClientToolInvocation)
+            assert invocation.continuation_turn_id == winning_turn
         else:
             assert results[index] is None
         assert (
@@ -285,9 +305,8 @@ class ThreadStoreContract(ABC):
             DEFAULT_CONTEXT,
             turn_id="original",
         )
-        completed = pending.model_copy(update={"status": "completed", "output": "ok"})
-        await self.store.claim_pending_item(
-            thread.id, pending, completed, DEFAULT_CONTEXT, next_turn_id="next"
+        _, completed, _ = await self.store.claim_client_tool(
+            thread.id, pending.id, "ok", DEFAULT_CONTEXT, next_turn_id="next"
         )
         await self.store.cancel_client_tool_call(thread.id, pending.id, DEFAULT_CONTEXT)
         assert (
@@ -353,12 +372,8 @@ class ThreadStoreContract(ABC):
             thread.id, next_tool, tool_invocation(next_tool, "second"), context
         )
         with pytest.raises(ConflictError):
-            await store.claim_pending_item(
-                thread.id,
-                original,
-                original.model_copy(update={"status": "completed", "output": "late"}),
-                context,
-                next_turn_id="late",
+            await store.claim_client_tool(
+                thread.id, original.id, "late", context, next_turn_id="late"
             )
         await store.cancel_client_tool_call(thread.id, original.id, context)
         assert (
@@ -426,7 +441,7 @@ class ThreadStoreContract(ABC):
     @pytest.mark.asyncio
     async def test_truncate_after_retries_from_user_message_in_stable_order(self):
         thread = make_thread()
-        await self.store.save_thread(thread, DEFAULT_CONTEXT)
+        await self._create_thread(thread, DEFAULT_CONTEXT)
         target = UserMessageItem(
             id="b",
             thread_id=thread.id,
@@ -467,7 +482,7 @@ class ThreadStoreContract(ABC):
     @pytest.mark.asyncio
     async def test_save_and_load_thread_metadata(self):
         thread = make_thread()
-        await self.store.save_thread(thread, DEFAULT_CONTEXT)
+        await self._create_thread(thread, DEFAULT_CONTEXT)
         loaded_meta = await self.store.load_thread(thread.id, DEFAULT_CONTEXT)
         assert loaded_meta.id == thread.id
         assert loaded_meta.title == thread.title
@@ -481,26 +496,17 @@ class ThreadStoreContract(ABC):
             created_at=datetime.now(),
             metadata={"test": "test"},
         )
-        await self.store.save_thread(thread, DEFAULT_CONTEXT)
+        await self._create_thread(thread, DEFAULT_CONTEXT)
         loaded_meta = await self.store.load_thread(thread.id, DEFAULT_CONTEXT)
         assert loaded_meta.id == thread.id
         assert loaded_meta.title is None
         assert loaded_meta.metadata == thread.metadata
 
     @pytest.mark.asyncio
-    async def test_update_thread_metadata(self):
-        thread = make_thread()
-        await self.store.save_thread(thread, DEFAULT_CONTEXT)
-        thread.title = "Updated Title"
-        await self.store.save_thread(thread, DEFAULT_CONTEXT)
-        loaded_meta = await self.store.load_thread(thread.id, DEFAULT_CONTEXT)
-        assert loaded_meta.title == "Updated Title"
-
-    @pytest.mark.asyncio
     async def test_save_and_load_thread_items(self):
         thread = make_thread()
         items = make_thread_items(thread.id)
-        await self.store.save_thread(thread, DEFAULT_CONTEXT)
+        await self._create_thread(thread, DEFAULT_CONTEXT)
         for item in items:
             await self.store.add_thread_item(thread.id, item, DEFAULT_CONTEXT)
         loaded_items = (
@@ -509,15 +515,6 @@ class ThreadStoreContract(ABC):
             )
         ).data
         assert loaded_items == items
-
-    @pytest.mark.asyncio
-    async def test_overwrite_thread_metadata(self):
-        thread = make_thread()
-        await self.store.save_thread(thread, DEFAULT_CONTEXT)
-        thread.title = "Updated Title"
-        await self.store.save_thread(thread, DEFAULT_CONTEXT)
-        loaded_meta = await self.store.load_thread(thread.id, DEFAULT_CONTEXT)
-        assert loaded_meta.title == "Updated Title"
 
     @pytest.mark.asyncio
     async def test_load_threads(self):
@@ -529,9 +526,9 @@ class ThreadStoreContract(ABC):
         thread3 = make_thread(
             thread_id="thread3", created_at=now + timedelta(seconds=2)
         )
-        await self.store.save_thread(thread1, DEFAULT_CONTEXT)
-        await self.store.save_thread(thread2, DEFAULT_CONTEXT)
-        await self.store.save_thread(thread3, DEFAULT_CONTEXT)
+        await self._create_thread(thread1, DEFAULT_CONTEXT)
+        await self._create_thread(thread2, DEFAULT_CONTEXT)
+        await self._create_thread(thread3, DEFAULT_CONTEXT)
 
         page1 = await self.store.load_threads(
             limit=2, after=None, order="asc", context=DEFAULT_CONTEXT
@@ -552,7 +549,7 @@ class ThreadStoreContract(ABC):
         created_at = datetime.now()
         thread_ids = {"thread-a", "thread-b", "thread-c"}
         for thread_id in sorted(thread_ids, reverse=True):
-            await self.store.save_thread(
+            await self._create_thread(
                 make_thread(thread_id, created_at), DEFAULT_CONTEXT
             )
 
@@ -591,7 +588,7 @@ class ThreadStoreContract(ABC):
                 created_at=now + timedelta(seconds=2),
             ),
         ]
-        await self.store.save_thread(thread, DEFAULT_CONTEXT)
+        await self._create_thread(thread, DEFAULT_CONTEXT)
         for item in items:
             await self.store.add_thread_item(thread.id, item, DEFAULT_CONTEXT)
 
@@ -619,7 +616,7 @@ class ThreadStoreContract(ABC):
             )
             for i in range(5)
         ]
-        await self.store.save_thread(thread, DEFAULT_CONTEXT)
+        await self._create_thread(thread, DEFAULT_CONTEXT)
         for item in items:
             await self.store.add_thread_item(thread.id, item, DEFAULT_CONTEXT)
 
@@ -640,7 +637,7 @@ class ThreadStoreContract(ABC):
     @pytest.mark.asyncio
     async def test_load_thread_items_paginates_tied_timestamps(self):
         thread = make_thread()
-        await self.store.save_thread(thread, DEFAULT_CONTEXT)
+        await self._create_thread(thread, DEFAULT_CONTEXT)
         item_ids = {"msg-a", "msg-b", "msg-c"}
         for item_id in sorted(item_ids, reverse=True):
             await self.store.add_thread_item(
@@ -678,7 +675,7 @@ class ThreadStoreContract(ABC):
             created_at=now + timedelta(seconds=1),
             widget=Card(children=[Text(value="Test")]).build(),
         )
-        await self.store.save_thread(thread, DEFAULT_CONTEXT)
+        await self._create_thread(thread, DEFAULT_CONTEXT)
         await self.store.save_item(thread.id, assistant_msg, DEFAULT_CONTEXT)
         assert (
             await self.store.load_item(thread.id, assistant_msg.id, DEFAULT_CONTEXT)
@@ -714,7 +711,7 @@ class ThreadStoreContract(ABC):
     @pytest.mark.asyncio
     async def test_load_nonexistent_item(self):
         thread = make_thread()
-        await self.store.save_thread(thread, DEFAULT_CONTEXT)
+        await self._create_thread(thread, DEFAULT_CONTEXT)
         with pytest.raises(NotFoundError):
             await self.store.load_item(thread.id, "does_not_exist", DEFAULT_CONTEXT)
 
@@ -722,7 +719,7 @@ class ThreadStoreContract(ABC):
     async def test_thread_isolation_by_user(self):
         # Create a thread for DEFAULT_CONTEXT
         thread = make_thread(thread_id="user1_thread")
-        await self.store.save_thread(thread, DEFAULT_CONTEXT)
+        await self._create_thread(thread, DEFAULT_CONTEXT)
 
         # Should be accessible by the same user
         loaded_default = await self.store.load_thread(thread.id, DEFAULT_CONTEXT)
@@ -735,7 +732,7 @@ class ThreadStoreContract(ABC):
     @pytest.mark.asyncio
     async def test_thread_items_isolation_by_user(self):
         thread = make_thread(thread_id="shared_thread")
-        await self.store.save_thread(thread, DEFAULT_CONTEXT)
+        await self._create_thread(thread, DEFAULT_CONTEXT)
 
         # Add items for DEFAULT_CONTEXT
         items_default = make_thread_items(thread.id)
@@ -765,58 +762,81 @@ class ThreadStoreContract(ABC):
             )
 
 
-class AttachmentMetadataStoreContract:
-    """Inherit these tests when the backend implements attachment metadata."""
+class AttachmentRecordStoreContract:
+    """Verify persistence and owner scoping for attachment records."""
 
-    attachment_metadata_store: AttachmentMetadataStore[RequestContext]
-
-    @pytest.mark.asyncio
-    async def test_save_and_load_file(self):
-        file = FileAttachment(
-            id="file_1",
-            type="file",
-            mime_type="text/plain",
-            name="test.txt",
-        )
-        await self.attachment_metadata_store.save_attachment(file, DEFAULT_CONTEXT)
-        loaded = await self.attachment_metadata_store.load_attachment(
-            file.id, DEFAULT_CONTEXT
-        )
-        assert loaded == file
+    attachment_records: AttachmentRecordStore[RequestContext]
 
     @pytest.mark.asyncio
-    async def test_save_and_load_image(self):
-        image = ImageAttachment(
-            id="image_1",
-            type="image",
-            mime_type="image/png",
-            name="test.png",
-            preview_url=AnyUrl("https://example.com/test.png"),
-            metadata={"source": "test"},
+    async def test_round_trip_pending_file_and_ready_image(self):
+        file = PendingAttachment(
+            attachment=FileAttachment(
+                id="file_1",
+                mime_type="text/plain",
+                name="test.txt",
+            )
         )
-        await self.attachment_metadata_store.save_attachment(image, DEFAULT_CONTEXT)
-        loaded = await self.attachment_metadata_store.load_attachment(
-            image.id, DEFAULT_CONTEXT
+        image = ReadyAttachment(
+            attachment=ImageAttachment(
+                id="image_1",
+                mime_type="image/png",
+                name="test.png",
+                preview_url=AnyUrl("https://example.com/test.png"),
+                metadata={"source": "test"},
+            ),
+            file_reference="immutable-image-1",
         )
-        assert loaded == image
+        for record in (file, image):
+            await self.attachment_records.create_attachment_record(
+                record, DEFAULT_CONTEXT
+            )
+            assert (
+                await self.attachment_records.load_attachment_record(
+                    record.attachment.id, DEFAULT_CONTEXT
+                )
+                == record
+            )
 
     @pytest.mark.asyncio
-    async def test_attachment_metadata_is_scoped_and_upserted(self):
-        store = self.attachment_metadata_store
-        file = FileAttachment(
-            id="file_1",
-            type="file",
-            mime_type="text/plain",
-            name="test.txt",
+    async def test_attachment_records_are_owner_scoped_and_reject_reused_ids(self):
+        store = self.attachment_records
+        record = PendingAttachment(
+            attachment=FileAttachment(
+                id="file_1",
+                mime_type="text/plain",
+                name="test.txt",
+            )
         )
-        await store.save_attachment(file, DEFAULT_CONTEXT)
-        file.name = "updated.txt"
-        await store.save_attachment(file, DEFAULT_CONTEXT)
-        await store.delete_attachment(file.id, ALTERNATIVE_CONTEXT)
-        assert await store.load_attachment(file.id, DEFAULT_CONTEXT) == file
+        await store.create_attachment_record(record, DEFAULT_CONTEXT)
+        with pytest.raises(ConflictError):
+            await store.create_attachment_record(record, DEFAULT_CONTEXT)
         with pytest.raises(NotFoundError):
-            await store.load_attachment(file.id, ALTERNATIVE_CONTEXT)
-
-        await store.delete_attachment(file.id, DEFAULT_CONTEXT)
+            await store.load_attachment_record(
+                record.attachment.id, ALTERNATIVE_CONTEXT
+            )
         with pytest.raises(NotFoundError):
-            await store.load_attachment(file.id, DEFAULT_CONTEXT)
+            await store.begin_attachment_deletion(
+                record.attachment.id, ALTERNATIVE_CONTEXT
+            )
+        assert (
+            await store.load_attachment_record(record.attachment.id, DEFAULT_CONTEXT)
+            == record
+        )
+        claim = await store.begin_attachment_deletion(
+            record.attachment.id, DEFAULT_CONTEXT
+        )
+        await store.finish_attachment_deletion(
+            record.attachment.id, claim.claim_id, ALTERNATIVE_CONTEXT
+        )
+        await store.finish_attachment_deletion(
+            record.attachment.id, "unrelated-claim", DEFAULT_CONTEXT
+        )
+        assert (
+            await store.load_attachment_record(record.attachment.id, DEFAULT_CONTEXT)
+            == claim
+        )
+        await store.finish_attachment_deletion(
+            record.attachment.id, claim.claim_id, DEFAULT_CONTEXT
+        )
+        with pytest.raises(NotFoundError):
+            await store.load_attachment_record(record.attachment.id, DEFAULT_CONTEXT)

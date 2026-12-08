@@ -29,6 +29,9 @@ the current conversation.
 
 Set `showDelete: true` only if your app allows deletion and your `ThreadStore`
 implements `delete_thread`. Renaming uses the store's `patch_thread` method.
+The packaged SQLite store removes the thread and its items. Your app manages
+attached files and attachment records separately.
+[Data retention](prepare-your-app-for-production.md#handle-pii-and-data-retention)
 
 When you reopen a thread, `threads.get_by_id` returns its metadata and the
 first page of up to 20 visible items, oldest first. The browser fetches the
@@ -42,7 +45,8 @@ Threads start untitled. Give them short, descriptive titles so the history list 
 
 ### Set a title directly
 
-Call `update_thread` with the active turn ID and yield the returned event.
+Pass the active `Turn` and the title patch to `update_thread`, then yield the
+returned event.
 
 ```python
 from chatkit.server import ChatKitServer
@@ -53,12 +57,7 @@ class MyChatKitServer(ChatKitServer[RequestContext]):
     async def respond(self, turn: Turn[RequestContext]):
         ...
         if not turn.thread.title:
-            yield await self.update_thread(
-                turn.thread.id,
-                {"title": "Order #1234"},
-                turn.context,
-                turn_id=turn.id,
-            )
+            yield await self.update_thread(turn, {"title": "Order #1234"})
 ```
 
 ChatKit applies the patch to the latest stored thread. Yielding the
@@ -88,9 +87,7 @@ class MyChatKitServer(ChatKitServer[RequestContext]):
                 turn.thread.id, after=None, limit=6, order="desc", context=turn.context
             )
             title = await generate_short_title(list(reversed(items.data)))
-            yield await self.update_thread(
-                turn.thread.id, {"title": title}, turn.context, turn_id=turn.id
-            )
+            yield await self.update_thread(turn, {"title": title})
 ```
 
 Use any model call you like for `generate_short_title`: run a tiny Agent, a simple completion, or your own heuristic. Keep titles brief (for example, 3–6 words).
@@ -130,9 +127,8 @@ await store.patch_thread(thread.id, {"status": ActiveStatus()}, context)
 ```
 
 To update the connected client, yield the event returned by
-`await self.update_thread(thread.id, {"status": status}, context, turn_id=turn_id)`.
-Use `turn.id` in `respond` or the supplied `turn_id` in a streaming
-`action`. Calling the store directly only saves the status.
+`await self.update_thread(turn, {"status": status})`.
+The server uses the active turn to scope the write. Calling the store directly only saves the status.
 
 You can also update the thread status from a custom client-facing endpoint that updates the store directly (outside of the ChatKit server request flow). If the user is currently viewing the thread, have the client call `chatkit.fetchUpdates()` after the status is persisted so the UI picks up the latest thread state.
 

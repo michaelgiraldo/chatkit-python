@@ -65,6 +65,7 @@ from chatkit.turns import (
 )
 from chatkit.widgets import Card, Text
 from tests._types import RequestContext
+from tests.helpers.mock_store import seed_thread
 from tests.helpers.server import (
     DEFAULT_CONTEXT,
     make_server,
@@ -145,22 +146,13 @@ async def test_respond_with_tool_call():
         assert events[1].item.type == "assistant_message"
 
 
-class WidgetActionServer(RecordingServer):
-    supports_streaming_actions = True
-
-
 async def test_calls_action(tmp_path: Path):
     async def responder(turn: Turn[RequestContext]) -> AsyncIterator[ThreadStreamEvent]:
         thread = turn.thread
         if isinstance(turn.input, WidgetActionTurn):
             sender = turn.input.sender
             assert sender is not None
-            yield await server.update_thread(
-                thread.id,
-                {"title": "Updated by action"},
-                turn.context,
-                turn_id=turn.id,
-            )
+            yield await server.update_thread(turn, {"title": "Updated by action"})
             yield ThreadItemUpdatedEvent(
                 item_id=sender.id,
                 update=WidgetRootUpdated(
@@ -186,7 +178,7 @@ async def test_calls_action(tmp_path: Path):
             ),
         )
 
-    server = WidgetActionServer(tmp_path, responder)
+    server = RecordingServer(tmp_path, responder, stream_action_names=("create_user",))
     events = await server.consume(
         ThreadsCreateReq(
             params=ThreadCreateParams(
@@ -257,9 +249,11 @@ async def test_widget_action_finalization(tmp_path: Path, outcome: TurnOutcome):
         finally:
             responder_closed.set()
 
-    server = WidgetActionServer(tmp_path, responder)
+    server = RecordingServer(
+        tmp_path, responder, stream_action_names=("synthetic_action",)
+    )
     thread = ThreadMetadata(id="synthetic-action-thread", created_at=datetime.now(UTC))
-    await server.store.save_thread(thread, DEFAULT_CONTEXT)
+    await seed_thread(server.store, thread, DEFAULT_CONTEXT)
     request = ThreadsCustomActionReq(
         params=ThreadCustomActionParams(
             thread_id=thread.id, action=IncomingAction(type="synthetic_action")
@@ -305,7 +299,7 @@ async def test_streaming_widget_actions_require_opt_in():
             )
         )
         with pytest.raises(
-            UnsupportedOperationError, match="Streaming actions are unavailable"
+            UnsupportedOperationError, match="This streaming action is unavailable"
         ):
             await server.process(request, DEFAULT_CONTEXT)
         begin_turn.assert_not_awaited()

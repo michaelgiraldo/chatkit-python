@@ -7,6 +7,10 @@ on:
         description: Full commit SHA to verify
         required: true
         type: string
+      browser:
+        description: Exercise the official ChatKit browser against the release wheel
+        default: false
+        type: boolean
 
 permissions: {}
 
@@ -34,7 +38,11 @@ jobs:
             exit 1
           fi
 
-          merge_base="$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_SHA...main" \
+          api_headers=(
+            --header 'Accept: application/vnd.github+json'
+            --header 'X-GitHub-Api-Version: 2026-03-10'
+          )
+          merge_base="$(gh api "${api_headers[@]}" "repos/$GITHUB_REPOSITORY/compare/$RELEASE_SHA...main" \
             --jq '.merge_base_commit.sha')"
           if [[ "$merge_base" != "$RELEASE_SHA" ]]; then
             echo 'The release commit must be reachable from main.' >&2
@@ -42,7 +50,8 @@ jobs:
           fi
 
           ci_url="$(
-            gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            gh api "${api_headers[@]}" --paginate --method GET \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
               -f branch=main -f head_sha="$RELEASE_SHA" -F per_page=100 \
               --jq '.workflow_runs[]' |
               jq -rs --arg sha "$RELEASE_SHA" '
@@ -69,17 +78,41 @@ jobs:
 
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          # uv-x86_64-unknown-linux-gnu.tar.gz
+          checksum: f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
+          require-checksums: true
 
-      - name: Verify consumer installs and build release notes
+      - name: Install the browser for the optional ChatKit journey
+        if: inputs.browser
+        run: |
+          uv --no-config run --locked --isolated --no-dev --group browser --python 3.14 playwright install --with-deps chromium
+
+      - name: Build and verify the release bundle
         env:
           RELEASE_SHA: ${{ steps.ci.outputs.sha }}
           CI_URL: ${{ steps.ci.outputs.ci_url }}
+          BROWSER_CHECK: ${{ inputs.browser }}
         run: |
-          notes="$RUNNER_TEMP/turnspan-release-notes.md"
+          bundle="$RUNNER_TEMP/turnspan-release"
+          options=()
+          if [[ "$BROWSER_CHECK" == "true" ]]; then
+            options+=(--browser)
+          fi
           uv --no-config run --no-project --isolated --python 3.14 python scripts/check-release.py \
-            --sha "$RELEASE_SHA" --github-archive --ci-url "$CI_URL" > "$notes"
+            --sha "$RELEASE_SHA" --ci-url "$CI_URL" --output-dir "$bundle" "${options[@]}"
+          uv --no-config run --no-project --isolated --python 3.14 python scripts/check-release.py \
+            --bundle "$bundle" --expected-sha "$RELEASE_SHA"
           {
             printf '## Release notes\n\n%s\n' '````markdown'
-            cat "$notes"
+            cat "$bundle/turnspan-release-notes.md"
             printf '%s\n' '````'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the verified wheel, manifest, and notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: turnspan-release-${{ steps.ci.outputs.sha }}
+          path: ${{ runner.temp }}/turnspan-release
+          if-no-files-found: error

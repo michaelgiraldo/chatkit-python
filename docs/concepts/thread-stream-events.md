@@ -44,9 +44,9 @@ See [Trigger client-side effects without blocking](../guides/update-client-durin
 ## Stream options
 
 [`StreamOptionsEvent`](../api/chatkit/events.md#chatkit.events.StreamOptionsEvent)
-sets the options before events from `respond` begin. Thread creation and the
-saved user message can appear first. Override `get_stream_options` to change
-defaults such as `allow_cancel`.
+sets the options before the responder or streaming widget handler emits events.
+Thread creation and the saved user message can appear first. Override
+`get_stream_options` to change defaults such as `allow_cancel`.
 
 ## Closing a stream
 

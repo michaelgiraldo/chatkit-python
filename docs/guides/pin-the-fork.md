@@ -1,17 +1,27 @@
 # Pin an app to the fork
 
-Pin a full GitHub commit SHA to install the same tested Turnspan code whenever
-you build your app. The installed package's source URL identifies the commit.
+For releases with a wheel, use the wheel URL and SHA-256 from the release
+notes. The release manifest identifies the source commit that produced the
+wheel. For development checkouts and older releases, pin the full source
+commit.
 
 ## Lock the fork as an app dependency
 
-Choose a version from the [published releases](https://github.com/michaelgiraldo/chatkit-python/releases)
-and copy the full source commit SHA shown in its release notes. For a
-development build, use the full SHA of the reviewed commit and its matching
-guides. In your app's `pyproject.toml`, keep `openai-chatkit` in
-the `dependencies` list. If you specify an exact version there, use the
-version declared by the chosen commit. Add this uv source, replacing
-`COMMIT_SHA` with the full SHA.
+Choose a version from the [published releases](https://github.com/michaelgiraldo/chatkit-python/releases).
+In your app's `pyproject.toml`, keep `openai-chatkit` in the
+`dependencies` list. If you specify an exact version there, use the
+version declared by the chosen release. Copy the wheel URL from its release
+notes up to the `#sha256` fragment. The `tool.uv.sources` URL uses the address
+without the fragment.
+
+```toml
+[tool.uv.sources]
+openai-chatkit = { url = "VERIFIED_WHEEL_URL" }
+```
+
+For a development build or an older release without a wheel, use the full
+SHA of the reviewed commit and its matching guides. Set the source URL to
+that archive.
 
 ```toml
 [tool.uv.sources]
@@ -19,9 +29,9 @@ openai-chatkit = { url = "https://github.com/michaelgiraldo/chatkit-python/archi
 ```
 
 Choose extras for the pinned version. On the maintained branch, add `agents`
-for `chatkit.agents`, `fastapi` for the FastAPI adapter, and `templates` for
-loading exported `.widget` files. For example, use `openai-chatkit[agents,fastapi]`
-for an Agents integration served by FastAPI.
+for the Agents SDK responder, `openai` for standalone OpenAI input conversion,
+`fastapi` for the HTTP adapter, `sqlite` for the packaged SQLite store, and
+`templates` for loading exported `.widget` files.
 
 Refresh the lock and install it with Python 3.14.
 
@@ -30,7 +40,9 @@ uv lock --python 3.14
 uv sync --locked --python 3.14
 ```
 
-The lockfile records the archive URL and its SHA-256 hash. Commit both
+The lockfile records the source URL and its SHA-256 hash. For a release
+wheel, compare the wheel entry in `uv.lock` with the digest in the release
+manifest before committing the lockfile. Commit both
 `pyproject.toml` and `uv.lock` in the app repository. Use `uv sync --locked` in
 your build so it installs the reviewed dependency graph.
 
@@ -43,8 +55,11 @@ through your app's actual route and store factory.
 
 ## Try a local Turnspan candidate
 
-Run this in your app directory. It installs the app's locked dependencies
-into a temporary environment and replaces only Turnspan with a local checkout.
+If your app uses Turnspan 12, review the
+[Turnspan 13 migration](../release.md#upgrading-from-turnspan-12) before trying
+this checkout. Run the following commands in your app directory. They install
+your locked dependencies into a temporary environment and replace Turnspan
+with the local checkout.
 
 ```sh
 turnspan_checkout=/absolute/path/to/turnspan
@@ -58,8 +73,8 @@ uv pip install --python "$candidate_env/bin/python" --no-deps --reinstall --edit
 Confirm the printed path points to your Turnspan checkout. Use the same
 interpreter for your app's checks to keep the candidate override in use.
 Run `uv pip check --python "$candidate_env/bin/python"` to inspect the candidate's
-dependency requirements. An exact app pin to Turnspan 11 may report a mismatch
-because you deliberately installed a different Turnspan version. Investigate
+dependency requirements. An exact app pin to a released version may report
+a mismatch because the temporary environment uses the candidate. Investigate
 missing packages or incompatible runtime dependencies reported by the check.
 The temporary environment tests the candidate with your existing dependency
 graph. Before adopting a release, update the version and source pin, regenerate
@@ -67,17 +82,17 @@ the lockfile, and verify it with a fresh `uv sync --locked`.
 
 ## Verify the installed build
 
-Replace `COMMIT_SHA` with the SHA you pinned. Use the Python interpreter that
-runs your app. If the app uses a virtual environment, activate it first or
-replace `python` with the full path to that environment's interpreter.
+Use the Python interpreter that runs your app. Replace `EXPECTED_SOURCE_URL`
+with the pinned archive or wheel URL before its hash fragment. The installed
+metadata records the source URL. For a locked uv install, verify the wheel
+digest against `uv.lock` and the manifest.
 
 ```sh
 python - <<'PY'
 import json
 from importlib.metadata import distribution
 
-commit = "COMMIT_SHA"
-expected = f"https://github.com/michaelgiraldo/chatkit-python/archive/{commit}.tar.gz"
+expected = "EXPECTED_SOURCE_URL"
 package = distribution("openai-chatkit")
 metadata = package.read_text("direct_url.json")
 if metadata is None:

@@ -1,10 +1,11 @@
 """Typed inputs and outcomes for a server turn."""
 
+from collections.abc import AsyncIterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field
 
 from .actions import IncomingAction
 from .events import ThreadStreamEvent
@@ -16,6 +17,35 @@ from .models import (
     WidgetItem,
     WorkflowItem,
 )
+from .widget_models import WidgetRoot
+
+
+@dataclass(frozen=True, slots=True)
+class TextReply:
+    """Send a complete reply or stream text from one async iterable."""
+
+    text: str | AsyncIterable[str]
+
+
+class WidgetBuilder(Protocol):
+    """A typed builder capable of producing a canonical widget root."""
+
+    def build(self) -> WidgetRoot: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ShowWidget:
+    """Save and show a new widget in the turn's thread."""
+
+    widget: WidgetRoot | WidgetBuilder
+
+
+@dataclass(frozen=True, slots=True)
+class ReplaceWidget:
+    """Replace a widget already saved in the turn's thread."""
+
+    item: WidgetItem
+    widget: WidgetRoot | WidgetBuilder
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,39 +56,26 @@ class PersistWorkflow:
     replace: bool
 
 
-class ClientToolLocalContinuation(BaseModel):
-    """Native model input to replay after a browser tool returns."""
+class ClientToolContinuation(BaseModel):
+    """Versioned private continuation interpreted by the originating adapter."""
 
-    type: Literal["local"] = "local"
-    items: list[dict[str, JsonValue]]
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
-
-class ClientToolResponsesContinuation(BaseModel):
-    """New function outputs and their predecessor in OpenAI-managed context."""
-
-    type: Literal["responses"] = "responses"
-    response_id: str = Field(min_length=1)
-    items: list[dict[str, JsonValue]]
-
-
-type ClientToolModelContinuation = Annotated[
-    ClientToolLocalContinuation | ClientToolResponsesContinuation,
-    Field(discriminator="type"),
-]
+    adapter: str = Field(min_length=1)
+    version: int = Field(ge=1, strict=True)
+    payload: str = Field(min_length=1, repr=False)
 
 
 class ClientToolInvocation(BaseModel):
     """Private execution record stored separately from the browser item."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
     item_id: str
     thread_id: str
     turn_id: str
     call_id: str = Field(min_length=1)
-    model_continuation: ClientToolModelContinuation | None = Field(
-        default=None, repr=False
-    )
+    model_continuation: ClientToolContinuation | None = Field(default=None, repr=False)
     continuation_turn_id: str | None = None
 
 
@@ -68,9 +85,7 @@ class ClientToolRequest:
 
     item: ClientToolCallItem
     call_id: str
-    model_continuation: ClientToolModelContinuation | None = field(
-        default=None, repr=False
-    )
+    model_continuation: ClientToolContinuation | None = field(default=None, repr=False)
 
 
 class ApprovalCheckpoint(BaseModel):
@@ -91,9 +106,10 @@ class ApprovalRequired:
     checkpoint: ApprovalCheckpoint = field(repr=False)
 
 
-type ResponderEvent = (
+type _ExecutionEvent = (
     ThreadStreamEvent | PersistWorkflow | ClientToolRequest | ApprovalRequired
 )
+type ResponderEvent = _ExecutionEvent | TextReply | ShowWidget | ReplaceWidget
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +135,15 @@ class StructuredInputTurn:
 
 
 @dataclass(frozen=True, slots=True)
+class ApprovalTurn:
+    """A continuation after an authorized reviewer claimed a paused run."""
+
+    parent_turn_id: str
+    checkpoint: ApprovalCheckpoint = field(repr=False)
+    decisions: Mapping[str, bool] = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class RetryTurn:
     """A retry from an existing user message after removing later items."""
 
@@ -137,6 +162,7 @@ type TurnInput = (
     UserMessageTurn
     | ClientToolTurn
     | StructuredInputTurn
+    | ApprovalTurn
     | RetryTurn
     | WidgetActionTurn
 )
