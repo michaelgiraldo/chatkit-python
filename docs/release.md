@@ -76,6 +76,9 @@ SDK version pair.
 
 - Refresh the documentation build to Zensical `0.1.6` and Zensical UI
   `0.0.45`.
+- Pin the CI and release verifier to uv `0.13.13` and verify the download
+  checksum. Allow local checks to select an installed Python through uv's
+  interpreter preference.
 
 ### Upgrading from Turnspan 13
 

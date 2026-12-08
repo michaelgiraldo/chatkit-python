@@ -2,7 +2,9 @@
 
 # Pass the version explicitly because uv --no-config skips .python-version.
 TURNSPAN_PYTHON ?= $(shell cat .python-version)
-UV_ENV := env -i PATH="$(PATH)" HOME="$(HOME)" UV_PYTHON="$(TURNSPAN_PYTHON)" $(if $(UV_CACHE_DIR),UV_CACHE_DIR="$(UV_CACHE_DIR)")
+UV_ENV := env -i PATH="$(PATH)" HOME="$(HOME)" UV_PYTHON="$(TURNSPAN_PYTHON)" \
+	$(if $(UV_CACHE_DIR),UV_CACHE_DIR="$(UV_CACHE_DIR)") \
+	$(if $(UV_PYTHON_PREFERENCE),UV_PYTHON_PREFERENCE="$(UV_PYTHON_PREFERENCE)")
 UV := $(UV_ENV) uv --no-config
 UV_LOCK_ARGS := --locked --default-index https://pypi.org/simple
 UV_RUN := $(UV) run $(UV_LOCK_ARGS) --all-extras

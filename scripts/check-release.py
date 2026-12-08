@@ -128,7 +128,7 @@ def check_consumer(
         tests = (*tests, PACKAGED_APPROVAL_TEST)
     env = {
         name: os.environ[name]
-        for name in ("HOME", "PATH", "TMPDIR", "UV_CACHE_DIR")
+        for name in ("HOME", "PATH", "TMPDIR", "UV_CACHE_DIR", "UV_PYTHON_PREFERENCE")
         if name in os.environ
     }
     env.update(
