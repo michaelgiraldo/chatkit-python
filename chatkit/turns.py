@@ -6,12 +6,14 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from .actions import IncomingAction
 from .events import ThreadStreamEvent
 from .models import (
     ClientToolCallItem,
     StructuredInputItem,
     ThreadMetadata,
     UserMessageItem,
+    WidgetItem,
     WorkflowItem,
 )
 
@@ -123,7 +125,21 @@ class RetryTurn:
     message: UserMessageItem
 
 
-type TurnInput = UserMessageTurn | ClientToolTurn | StructuredInputTurn | RetryTurn
+@dataclass(frozen=True, slots=True)
+class WidgetActionTurn:
+    """A streaming widget action with its sender, when the client supplied one."""
+
+    action: IncomingAction
+    sender: WidgetItem | None
+
+
+type TurnInput = (
+    UserMessageTurn
+    | ClientToolTurn
+    | StructuredInputTurn
+    | RetryTurn
+    | WidgetActionTurn
+)
 
 
 @dataclass(frozen=True, slots=True)

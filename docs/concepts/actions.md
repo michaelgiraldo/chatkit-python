@@ -7,8 +7,10 @@ with no arguments. When constructing a typed `Action` in Python, pass the declar
 payload explicitly, including `None` if the action accepts it.
 
 Use `Action.create()` to build a widget action from one literal string name or
-a type alias for that literal. The factory validates the payload against the
-declared action model before building the browser configuration.
+a type alias for that literal. The factory validates the payload and serializes
+it using the declared action model, including its field serializers and aliases.
+`ActionConfig.payload` contains the resulting JSON-compatible value. Keep the
+original Python payload if you need to reuse it in your application.
 
 ```python
 from typing import Literal
@@ -21,17 +23,22 @@ archive_action = Action[ArchiveName, None].create(None)
 
 ## Widget actions
 
-Widget actions are specified in the widget definition itself (for example, `Button.onClickAction`), so every interaction carries a typed action payload plus the widget item that fired it. By default actions are routed to the server, but you can set `handler: "client"` when you want to intercept the action in the browser first.
+Configure a widget action on a component such as `Button.onClickAction`.
+The server receives the action name, its optional payload, and the sender
+when the client supplies a widget item ID. Actions go to the server by
+default. Set `handler: "client"` to handle an action in the browser.
 
 ### Server-handled actions
 
-If you leave the handler unset, a streaming action goes to
-`ChatKitServer.action(thread, action, sender, context, *, turn_id)`. The
-`sender` is the widget item when one is available. Use `turn_id` for direct
-store writes so the store can verify that the action still owns the thread.
-The handler can stream widget or message updates and start an agent response.
-Validate and authorize `action.payload` before persisting it. Save important
-interactions as hidden context if the model needs them on the next turn.
+Set `supports_streaming_actions = True` on your server subclass and handle
+`WidgetActionTurn` in `respond(turn)`. Read the incoming action and optional
+widget from `turn.input.action` and `turn.input.sender`. The FastAPI adapter
+returns HTTP 422 for streaming widget actions if the server has left them
+disabled. Use `turn.id` for
+direct store writes so the store can verify that the action still owns the
+thread. The handler can stream widget or message updates and start an agent
+response. Validate and authorize the payload before persisting it. Save
+important interactions as hidden context if the model needs them on the next turn.
 
 ### Client-handled actions
 
@@ -51,8 +58,8 @@ Turnspan filters it and sends the same empty JSON response (`{}`).
 
 Your client integration can also initiate actions directly with
 `chatkit.sendCustomAction(action, itemId?)`, optionally tied to a widget item.
-Streaming calls use `ChatKitServer.action` and can yield widgets, messages, or
-client effects. Use this when a flow starts outside a widget or after a
+Streaming calls reach `respond` as a `WidgetActionTurn` and can yield widgets,
+messages, or client effects. Use this when a flow starts outside a widget or after a
 client-handled action.
 
 ## Related guides

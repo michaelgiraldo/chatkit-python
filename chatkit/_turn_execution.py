@@ -1,7 +1,7 @@
 """Run a turn and record its durable outcome."""
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from ._stream import _closing_stream
@@ -14,9 +14,9 @@ from .events import (
     ThreadStreamEvent,
 )
 from .logger import logger
-from .models import ClientToolCallItem, StructuredInputItem, ThreadMetadata
+from .models import ClientToolCallItem, StructuredInputItem
 from .store import NotFoundError, ThreadStore, TurnSupersededError
-from .turns import ApprovalRequired, ResponderEvent, Turn, TurnOutcome, TurnState
+from .turns import ApprovalRequired, Turn, TurnOutcome, TurnState
 
 if TYPE_CHECKING:
     from .server import ChatKitServer
@@ -38,18 +38,16 @@ async def finish_turn[TContext](
 
 async def run_turn[TContext](
     server: ChatKitServer[TContext],
-    thread: ThreadMetadata,
-    turn_id: str,
-    context: TContext,
-    stream: Callable[[], AsyncIterator[ResponderEvent]],
+    turn: Turn[TContext],
     *,
-    turn: Turn[TContext] | None,
+    settle: Callable[[TurnOutcome], Awaitable[TurnState | None]],
     initial_events: list[ThreadStreamEvent] | None,
     form_update: ThreadItemReplacedEvent | None,
 ) -> AsyncIterator[ThreadStreamEvent]:
     outcome = TurnOutcome.COMPLETED
     pending_inputs: set[str] = set()
     started = False
+    thread, turn_id, context = turn.thread, turn.id, turn.context
     try:
         await server.store.start_turn(thread.id, turn_id, context)
         started = True
@@ -58,7 +56,12 @@ async def run_turn[TContext](
             yield event
         async with _closing_stream(
             deliver_turn_events(
-                server, thread, turn_id, context, stream, form_update=form_update
+                server,
+                thread,
+                turn_id,
+                context,
+                lambda: server.respond(turn),
+                form_update=form_update,
             )
         ) as events:
             async for event in events:
@@ -94,8 +97,8 @@ async def run_turn[TContext](
         outcome = TurnOutcome.FAILED
         raise
     finally:
-        state = await finish_turn(server.store, thread.id, turn_id, outcome, context)
-        if started and turn is not None:
+        state = await settle(outcome)
+        if started:
             if state is None or state is TurnState.SUPERSEDED:
                 outcome = TurnOutcome.SUPERSEDED
             elif state is TurnState.WAITING:

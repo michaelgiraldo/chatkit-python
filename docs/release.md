@@ -9,14 +9,18 @@ The `openai-chatkit` package on PyPI is published by the
 ## Verify and publish a release
 
 1. Review [new upstream changes](upstream-status.md#review-new-upstream-changes).
-   Set the version in `pyproject.toml`, regenerate `uv.lock`, and add a matching
-   changelog section with migration instructions. Run `make check`,
-   `make wheel-check`, and `make candidate-check` on the local changes.
-   Commit the candidate and run `make release-check`. The release check
-   installs the committed `HEAD`
-   on Python 3.14 and 3.15 in isolated environments. It exercises the
-   quickstart, FastAPI, mocked model calls, and saved tool approvals with
-   synthetic inputs.
+   Bump the fork suffix in `pyproject.toml`, regenerate `uv.lock` with
+   `uv lock`, and move the release notes into a changelog section for the
+   exact package version. Include migration instructions for apps.
+   Run `make check`, `make wheel-check`, and `make candidate-check`.
+   The candidate check tests a wheel built from the working tree.
+   Commit the candidate and run `make release-check` to install the
+   committed `HEAD` from a local source archive. Both checks exercise
+   fresh installs on Python 3.14 and 3.15 with synthetic inputs for the
+   quickstart, FastAPI, mocked model calls, and saved tool approvals.
+   The loopback Uvicorn smoke test also covers partial replies, follow-up
+   turns, and completion and cancellation for streaming widget actions.
+   The installed-package tests also exercise two-phase attachment support.
 2. Open a pull request to `main` and wait for PR CI to pass before merging.
    Wait for CI on the resulting commit on `main`, then run the
    **Verify Turnspan release** workflow with that full commit SHA. It checks
@@ -29,17 +33,18 @@ The `openai-chatkit` package on PyPI is published by the
    gh workflow run turnspan-release.yml --ref main -f sha=COMMIT_SHA
    ```
 
-3. Copy the release notes from the workflow summary. Create the GitHub release
-   manually with the indicated tag and exact commit. If the tag already exists,
-   verify its target. After publishing, confirm the tag resolves to the tested
-   commit and open a separate PR to update the shared install section in the
-   README. Run
+3. Wait for verification to pass, then copy the Markdown release notes from
+   the workflow summary. Create the GitHub release manually with the
+   indicated tag and exact commit. If the tag already exists, verify its
+   target. After publishing, confirm the tag resolves to the tested commit
+   and open a separate PR to update the shared install section in the README.
+   Run
    `make stable-install-check EXPECTED_SHA=COMMIT_SHA` to verify that the
    published tag, install URL, and pinned docs all point to that commit. The
    docs landing page renders the same section.
 
-The workflow only verifies and produces notes. The notes include the commit,
-install command, tested dependency versions, and links to docs at that commit.
+The verified notes include the commit, install command, tested dependency
+versions, and links to docs at that commit.
 
 When changing the Agents SDK range, test the supported minimum and the newest
 supported release before publishing. CI tests the versions in `uv.lock` and
@@ -47,18 +52,74 @@ the declared SDK minimums. Use `make sdk-check AGENTS_VERSION=VERSION` to test
 a different supported version.
 The source-archive check verifies what a fresh consumer install resolves.
 
+## Turnspan 13 (`1.6.6+turnspan.13`)
+
+### Upgrading from Turnspan 12
+
+- **Breaking attachment access.** Replace reads of `server.attachments` with
+  references to the file and metadata adapters held by your app. Pass them
+  into the server with `attachments=AttachmentStores(files=..., metadata=...)`.
+  [Attachment setup](guides/accept-rich-user-input.md#configure-an-upload-strategy)
+- **Breaking two-phase upload capability.** Have file adapters that support
+  `attachments.create` subclass `TwoPhaseAttachmentStore` and implement
+  `create_attachment`. Direct upload adapters use `AttachmentStore`. A
+  two-phase request sent to a direct-only adapter returns HTTP 422.
+  [Attachment guide](guides/accept-rich-user-input.md#two-phase-upload)
+- **Breaking streaming widget actions.** Move `action()` handling into
+  `respond(turn)` and set `supports_streaming_actions = True` on the server
+  subclass. For a `WidgetActionTurn`, read the action and optional widget
+  from `turn.input.action` and `turn.input.sender`. Started widget turns call
+  `on_turn_finished` after persistence or cleanup. Review finish hooks that
+  branch on the input type and keep immediate actions in `sync_action`.
+  [Widget actions](concepts/actions.md#server-handled-actions)
+- **Breaking FastAPI response customization.** Remove `streaming_response=`
+  from calls to `process_request` and `process_operation`. Both helpers own
+  SSE delivery and disconnect cleanup. Custom routes can call
+  `server.process` and return a `ChatKitStreamingResponse` subclass. Move
+  overrides of `_stream_frames` to `stream_events` and yield typed events.
+  [Custom HTTP delivery](guides/prepare-your-app-for-production.md#own-custom-http-delivery)
+- **Stream ownership and persisted state.** Use `async with result` in a
+  custom transport. Read `result.final_state` after the iterator ends or
+  closes. Cancel and await an active read before closing from another task.
+  [Closing a stream](concepts/thread-stream-events.md#closing-a-stream)
+- **Optional thread store operations.** Stores can use the default unsupported
+  handlers when structured input, retry, or thread deletion is unavailable.
+  Use the corresponding flags on `check_thread_store` to run conformance
+  checks for the supported operations against a disposable database.
+  [Thread store guide](guides/respond-to-user-message.md#check-your-apps-store)
+- **Typed widget action serialization.** `Action.create` stores the serialized
+  JSON value in `ActionConfig.payload` using the declared action schema and
+  serializers. Keep the typed model separately if your app needs to use it
+  in Python. Check action handlers that depend on fields outside the declared
+  payload type.
+  [Widget actions](concepts/actions.md)
+
+### Release checks
+
+- Exercise real HTTP disconnects on Python 3.14 and 3.15 for user messages
+  and streaming widget actions. Verify SQLite persistence and follow-up turns
+  through the signed FastAPI route.
+- Test attachments against the installed package on both Python versions.
+  Verify that a two-phase create stores metadata in the configured metadata
+  adapter and that a direct-only adapter returns HTTP 422 for that request.
+
 ## Turnspan 12 (`1.6.6+turnspan.12`)
 
 ### Upgrading from Turnspan 11
 
-- **Attachment setup.** Replace the `attachment_store` and
-  `attachment_metadata_store` constructor keywords with
+- **Breaking attachment setup.** Turnspan 12 removed the `attachment_store`
+  and `attachment_metadata_store` server attributes and constructor keywords,
+  including the second positional argument for the file store. Configure
+  attachments with
   `attachments=AttachmentStores(files=file_store, metadata=metadata_store)`.
-  Import `AttachmentStores` from `chatkit.store`. Apps that access the old
-  server attributes should use `server.attachments.files` and
-  `server.attachments.metadata` after checking that attachments are configured,
-  or keep typed references to the stores in the app. Pass the same authenticated
-  request context to both stores. [Attachment guide](guides/accept-rich-user-input.md#enable-attachments-in-the-client)
+  Import `AttachmentStores` from `chatkit.store` and supply adapters
+  implementing `AttachmentStore` and `AttachmentMetadataStore`.
+  Apps with a metadata-only configuration need to supply the file adapter too.
+  In Turnspan 12, an app can read `server.attachments.files` and
+  `server.attachments.metadata` after checking that attachments are configured.
+  Keeping references in the app also works. Use the authenticated request
+  context in app-owned upload and preview routes.
+  [Turnspan 12 attachment guide](https://github.com/michaelgiraldo/chatkit-python/blob/0fa1d4181b1ade8a07420e6b4516f9179fb7abfc/docs/guides/accept-rich-user-input.md#enable-attachments-in-the-client)
 - **Browser tool callbacks.** Change callback-capable stores to subclass
   `ClientToolThreadStore` from `chatkit.store` and implement
   `register_client_tool_call`, `load_client_tool_invocation`,
@@ -66,18 +127,19 @@ The source-archive check verifies what a fresh consumer install resolves.
   and continuation turn creation atomic in `claim_pending_item`. Run
   `check_client_tool_store` after migrating. Text and structured input use
   `ThreadStore` and its core store checks.
-  [Callback lifecycle](guides/respond-to-user-message.md#implement-the-client-tool-lifecycle)
+  [Callback lifecycle](https://github.com/michaelgiraldo/chatkit-python/blob/0fa1d4181b1ade8a07420e6b4516f9179fb7abfc/docs/guides/respond-to-user-message.md#implement-the-client-tool-lifecycle)
 - **Typed widget actions.** `Action.create` validates outbound payloads against
   the declared type and uses the validated values in the browser configuration.
   Fix calls that raise Pydantic `ValidationError` and check handlers that depend
   on the previous payload shape. The factory accepts named aliases for a single
-  string literal. [Action guide](concepts/actions.md)
+  string literal.
+  [Turnspan 12 action guide](https://github.com/michaelgiraldo/chatkit-python/blob/0fa1d4181b1ade8a07420e6b4516f9179fb7abfc/docs/concepts/actions.md)
 - **Custom FastAPI endpoints.** Use `ChatKitStreamingResponse.stream_events`
   to inspect or buffer typed events if your subclass previously overrode
   `_stream_frames`. Turnspan encodes those events as SSE. A custom response
   factory still owns stream cleanup. For endpoints that parse a request and
   apply their own policy, pass the resulting operation to `process_operation`.
-  [Custom request handling](guides/prepare-your-app-for-production.md#apply-app-request-policy-before-processing)
+  [Turnspan 12 request handling](https://github.com/michaelgiraldo/chatkit-python/blob/0fa1d4181b1ade8a07420e6b4516f9179fb7abfc/docs/guides/prepare-your-app-for-production.md#apply-app-request-policy-before-processing)
 
 The minimum Python version is 3.14. Apps can reuse their existing thread and
 attachment data and typed tool approval checkpoints. The `agents` extra

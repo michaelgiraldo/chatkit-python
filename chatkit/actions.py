@@ -33,7 +33,7 @@ class Action[TType: str, TPayload](BaseModel):
         loading_behavior: LoadingBehavior = DEFAULT_LOADING_BEHAVIOR,
         streaming: bool = True,
     ) -> ActionConfig:
-        """Build an outbound config after validating the declared action payload."""
+        """Validate the declared payload and serialize it for the browser configuration."""
         annotation = cls.model_fields["type"].annotation
         seen_aliases: set[TypeAliasType] = set()
         while isinstance(annotation, TypeAliasType) and annotation not in seen_aliases:
@@ -49,9 +49,18 @@ class Action[TType: str, TPayload](BaseModel):
         action = cls.model_validate(
             {"type": names[0], "payload": payload}, by_name=True
         )
+        # Use the declared serializer before passing the value to ActionConfig's Any field.
+        serialized = action.model_dump(
+            mode="json",
+            include={"payload"},
+            by_alias=True,
+            exclude_none=True,
+            context={"exclude_metadata": True, "browser_wire": True},
+        )
+        alias = cls.model_fields["payload"].serialization_alias
         return ActionConfig(
             type=action.type,
-            payload=action.payload,
+            payload=serialized.get("payload" if alias is None else alias),
             handler=handler,
             loadingBehavior=loading_behavior,
             streaming=streaming,

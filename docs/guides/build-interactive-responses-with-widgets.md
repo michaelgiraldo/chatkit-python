@@ -131,10 +131,11 @@ from chatkit.widget_models import WidgetRoot
 
 @function_tool
 async def draft_message_to_harry(ctx: RunContextWrapper[AgentContext]):
-    # message_generator is your model/tool function that streams text
-    message_result = Runner.run_streamed(message_generator, "Draft a message to Harry.")
-
     async def widget_generator() -> AsyncGenerator[WidgetRoot, None]:
+        # message_generator is an Agents SDK Agent configured to draft messages.
+        message_result = Runner.run_streamed(
+            message_generator, "Draft a message to Harry."
+        )
         message = ""
         try:
             async for event in message_result.stream_events():
@@ -182,7 +183,11 @@ Configure actions as part of the widget definition while you design it in <https
 
 ### Choose client vs server handling
 
-Actions are handled on the server by default and flow into `ChatKitServer.action`. Set `handler: "client"` in the action to route it to your frontend’s `widgets.onAction` instead. Use the server when you need to update thread state or stream widgets; use the client for immediate UI work or to chain into a follow-up `sendCustomAction` after local logic completes.
+Actions are handled on the server by default. An enabled server receives a
+streaming action in `respond` as a `WidgetActionTurn`. Set `handler: "client"`
+in the action to route it to your frontend’s `widgets.onAction`. Use the server
+to update thread state or stream widgets. Use the client for immediate UI work
+or a follow-up `sendCustomAction` after local logic completes.
 
 Example widget definition with a client action handler:
 
@@ -199,24 +204,33 @@ Example widget definition with a client action handler:
 
 ### Handle actions on the server
 
-Implement `ChatKitServer.action` to process incoming actions. The `sender`
-argument is the triggering widget, when available. Use the supplied
-`turn_id` for direct store writes from the action.
+Set `supports_streaming_actions = True` on the server subclass and add a
+`WidgetActionTurn` branch to `respond`. The input includes the incoming action
+and the triggering widget when one is available. Use `turn.id` for direct
+store writes. The turn uses the same completion and cancellation hooks as
+a user message.
 
 ```python
 from contextlib import aclosing
-from datetime import datetime
+from datetime import UTC, datetime
 
 from chatkit.errors import CustomStreamError
-from chatkit.server import ChatKitServer
-from chatkit.widget_stream import stream_widget
 from chatkit.models import HiddenContextItem
+from chatkit.server import ChatKitServer
+from chatkit.turns import Turn, WidgetActionTurn
+from chatkit.widget_stream import stream_widget
 
 
 class MyChatKitServer(ChatKitServer[RequestContext]):
-    async def action(self, thread, action, sender, context, *, turn_id):
-        if action.type == "send_message":
-            payload = action.payload
+    supports_streaming_actions = True
+
+    async def respond(self, turn: Turn[RequestContext]):
+        if (
+            isinstance(turn.input, WidgetActionTurn)
+            and turn.input.action.type == "send_message"
+        ):
+            thread, context = turn.thread, turn.context
+            payload = turn.input.action.payload
             if not isinstance(payload, dict) or not isinstance(
                 text := payload.get("text"), str
             ):
@@ -227,11 +241,11 @@ class MyChatKitServer(ChatKitServer[RequestContext]):
             hidden = HiddenContextItem(
                 id=self.store.generate_item_id("message", thread, context),
                 thread_id=thread.id,
-                created_at=datetime.now(),
+                created_at=datetime.now(UTC),
                 content=f"User sent message: {text}",
             )
             await self.store.add_thread_item(
-                thread.id, hidden, context, turn_id=turn_id
+                thread.id, hidden, context, turn_id=turn.id
             )
 
             # Stream an updated widget back to the client.
@@ -253,7 +267,10 @@ Treat action payloads as untrusted input from the client.
 
 ### Handle actions on the client
 
-Provide [`widgets.onAction`](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/widgetsoption) when creating ChatKit on the client; you can still forward follow-up actions to the server from your `onAction` callback with the `sendCustomAction()` command if needed.
+Provide `widgets.onAction` when creating ChatKit on the client. Use
+`sendCustomAction()` to follow local work with a server action. In this
+example `saveProfile` is an app helper that validates the submitted fields
+and returns a JSON object. [ChatKit.js widget options](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/widgetsoption/)
 
 ```ts
 const chatkit = useChatKit({
@@ -261,13 +278,13 @@ const chatkit = useChatKit({
   widgets: {
     onAction: async (action, widgetItem) => {
       if (action.type === "save_profile") {
-        const result = await saveProfile(action.payload);
+        const result = await saveProfile(action.payload ?? {});
 
         // Optionally invoke a server action after client-side work completes.
         await chatkit.sendCustomAction(
           {
             type: "save_profile_complete",
-            payload: {...result, user_id: action.payload.user_id},
+            payload: result,
           },
           widgetItem.id,
         );
@@ -277,7 +294,9 @@ const chatkit = useChatKit({
 });
 ```
 
-On the server, handle the follow-up action (`save_profile_complete`) in the `action` method to stream refreshed widgets or messages.
+On the server, handle the `save_profile_complete` action in the
+`WidgetActionTurn` branch of `respond` to stream refreshed widgets or messages.
+Use the authenticated `turn.context` for the visitor's identity.
 
 ### Control loading behavior
 
@@ -336,35 +355,32 @@ Wrap widgets that collect user input in a `Form` to have their values automatica
 </Form>
 ```
 
-On the server, read and validate the form values from the action payload.
-Use an app helper to update the todo for the authenticated user, then build
-its updated widget and yield a replacement event.
+In the server's `WidgetActionTurn` branch, read and validate the form values
+from the action payload. Use an app helper to update the todo for the
+authenticated user, then build its updated widget and yield a replacement event.
 
 ```python
 from collections.abc import AsyncIterator
-from typing import Any
 
-from chatkit.actions import Action
 from chatkit.errors import CustomStreamError
 from chatkit.events import ThreadItemReplacedEvent, ThreadStreamEvent
-from chatkit.models import ThreadMetadata, WidgetItem
 from chatkit.server import ChatKitServer
+from chatkit.turns import Turn, WidgetActionTurn
 
 
 class MyChatKitServer(ChatKitServer[RequestContext]):
-    async def action(
-        self,
-        thread: ThreadMetadata,
-        action: Action[str, Any],
-        sender: WidgetItem | None,
-        context: RequestContext,
-        *,
-        turn_id: str,
+    supports_streaming_actions = True
+
+    async def respond(
+        self, turn: Turn[RequestContext]
     ) -> AsyncIterator[ThreadStreamEvent]:
-        if action.type != "update_todo":
+        if (
+            not isinstance(turn.input, WidgetActionTurn)
+            or turn.input.action.type != "update_todo"
+        ):
             return
 
-        payload = action.payload
+        payload, sender = turn.input.action.payload, turn.input.sender
         if sender is None or not isinstance(payload, dict):
             raise CustomStreamError("Expected a todo form.")
 
@@ -379,7 +395,7 @@ class MyChatKitServer(ChatKitServer[RequestContext]):
         ):
             raise CustomStreamError("Expected a todo ID, title, and description.")
 
-        todo = await update_todo(todo_id, title, description, context)
+        todo = await update_todo(todo_id, title, description, turn.context)
         yield ThreadItemReplacedEvent(
             item=sender.model_copy(update={"widget": build_todo_widget(todo)})
         )
@@ -391,7 +407,9 @@ class MyChatKitServer(ChatKitServer[RequestContext]):
 
 `Form` uses basic native form validation; it enforces `required` and `pattern` on configured fields and blocks submission when any field is invalid.
 
-We may add new validation modes with better UX, more expressive validation, and custom error display. Until then, widgets are not a great medium for complex forms with tricky validation. If you need this, a better pattern is to use client-side action handling to trigger a modal, show a custom form there, then pass the result back into ChatKit with `sendCustomAction`.
+For custom validation or inline errors, open an application form from a
+client-side action and submit its result with `sendCustomAction`. Validate the
+submitted payload on the server.
 
 ### Treating `Card` as a `Form`
 

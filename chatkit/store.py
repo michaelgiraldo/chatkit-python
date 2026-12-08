@@ -3,6 +3,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, Literal, TypedDict
 
+from .errors import UnsupportedOperationError
 from .models import (
     Attachment,
     ClientToolCallItem,
@@ -136,7 +137,7 @@ def validate_client_tool_registration(
 
 
 class AttachmentStore[TContext = Any](ABC):
-    """Handle attachment uploads and delete the associated file data."""
+    """Manage file data for direct or two-phase attachments."""
 
     @abstractmethod
     async def delete_attachment(self, attachment_id: str, context: TContext) -> None:
@@ -147,18 +148,21 @@ class AttachmentStore[TContext = Any](ABC):
         """
         pass
 
-    async def create_attachment(
-        self, input: AttachmentCreateParams, context: TContext
-    ) -> Attachment:
-        """Create an attachment record from upload metadata."""
-        raise NotImplementedError(
-            f"{type(self).__name__} must override create_attachment() to support two-phase file upload"
-        )
-
     def generate_attachment_id(self, mime_type: str, context: TContext) -> str:
         """Return a new identifier for a file. Override this method to customize file ID generation."""
 
         return default_generate_id("attachment")
+
+
+class TwoPhaseAttachmentStore[TContext = Any](AttachmentStore[TContext]):
+    """Prepare client uploads in addition to managing attachment file data."""
+
+    @abstractmethod
+    async def create_attachment(
+        self, input: AttachmentCreateParams, context: TContext
+    ) -> Attachment:
+        """Return an attachment with upload instructions for the browser."""
+        pass
 
 
 class ThreadStore[TContext = Any](ABC):
@@ -327,7 +331,6 @@ class ThreadStore[TContext = Any](ABC):
         """
         pass
 
-    @abstractmethod
     async def claim_pending_item(
         self,
         thread_id: str,
@@ -350,10 +353,10 @@ class ThreadStore[TContext = Any](ABC):
 
         Raise `ConflictError` on stale or closed state and `NotFoundError` for
         an unavailable item or thread. Commit the claim before starting inference.
+        Stores that accept ordinary messages can leave this operation unsupported.
         """
-        pass
+        raise UnsupportedOperationError("Pending input is unavailable.")
 
-    @abstractmethod
     async def truncate_after(
         self,
         thread_id: str,
@@ -373,8 +376,9 @@ class ThreadStore[TContext = Any](ABC):
 
         Raise `NotFoundError` for an unavailable target and `ConflictError`
         when the target is not a user message.
+        Stores with no retry support can leave this operation unsupported.
         """
-        pass
+        raise UnsupportedOperationError("Retry is unavailable.")
 
     @abstractmethod
     async def load_item(
@@ -383,10 +387,9 @@ class ThreadStore[TContext = Any](ABC):
         """Load an item in the given thread or raise `NotFoundError`."""
         pass
 
-    @abstractmethod
     async def delete_thread(self, thread_id: str, context: TContext) -> None:
-        """Delete a thread and its associated item, callback, and turn records."""
-        pass
+        """Delete a thread and its records, if caller-initiated deletion is supported."""
+        raise UnsupportedOperationError("Thread deletion is unavailable.")
 
     @abstractmethod
     async def delete_thread_item(
@@ -406,6 +409,19 @@ class ThreadStore[TContext = Any](ABC):
 
 class ClientToolThreadStore[TContext = Any](ThreadStore[TContext]):
     """Thread store that owns browser tool callbacks and their private state."""
+
+    @abstractmethod
+    async def claim_pending_item(
+        self,
+        thread_id: str,
+        expected: PendingTurnItem,
+        replacement: PendingTurnItem,
+        context: TContext,
+        *,
+        next_turn_id: str | None = None,
+    ) -> ClientToolInvocation | None:
+        """Atomically claim a pending item and its continuation as specified by ThreadStore."""
+        pass
 
     @abstractmethod
     async def register_client_tool_call(

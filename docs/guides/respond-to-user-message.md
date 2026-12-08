@@ -73,7 +73,7 @@ class MyChatKitServer(ChatKitServer[MyRequestContext]):
         )
 ```
 
-`Turn.input` distinguishes the four ways ChatKit starts or continues a response.
+`Turn.input` identifies what started or continued the response.
 
 | Input | Payload |
 | --- | --- |
@@ -81,6 +81,7 @@ class MyChatKitServer(ChatKitServer[MyRequestContext]):
 | `ClientToolTurn` | The saved display item in `.tool_call` and its private `.invocation`. |
 | `StructuredInputTurn` | The answered or skipped structured input `.item`. |
 | `RetryTurn` | The existing user `.message` that starts the retry. |
+| `WidgetActionTurn` | The incoming `.action` and optional widget `.sender`. Enable it with `supports_streaming_actions = True`. |
 
 ### Prepare new messages before saving them
 
@@ -117,7 +118,11 @@ and [structured results](#save-structured-tool-results-after-a-turn).
 [Turn types](../api/chatkit/turns.md)
 
 Use `store.load_turn_state(thread_id, turn_id, context)` to inspect the
-persisted milestones. A saved trigger or callback first records `ACCEPTED`.
+persisted milestones. If you own a `StreamingResult`, read
+`result.final_state` after consuming or closing it to get the state from
+finalization without another store read. It remains `None` if no turn was
+accepted or the turn record was deleted. A saved trigger or callback first
+records `ACCEPTED`.
 The server records `RUNNING` when it starts processing the stream. Closing
 it before that transition records `ABANDONED`, and the hook runs only for
 started turns. The browser can disconnect after a message or callback is
@@ -162,11 +167,12 @@ original turn still owns the thread and is waiting, then claim the checkpoint
 once.
 
 For example, route the approval through an authenticated application endpoint
-and pass the claimed checkpoint and validated decisions to a streaming
-`ChatKitServer.action` through your server-built request context. Perform the
+and pass the claimed checkpoint and validated decisions through your
+server-built request context. Enable streaming widget actions and handle a
+`WidgetActionTurn` in `respond` to resume the agent. Perform the
 check and claim before dispatching the action, since an accepted streaming
 action starts a new turn. Use a shared transaction or serialize both steps
-with other requests for the thread. In your action handler, use the matching
+with other requests for the thread. In your widget action branch, use the matching
 agent and tool definitions and rebuild the `AgentContext` with the current
 store and request context. Save any additional application data that tools
 need alongside the checkpoint. Yield the resumed events through ChatKit's
@@ -199,10 +205,13 @@ checkpoints with the same or a newer compatible Agents SDK.
 
 Expose a single `/chatkit` endpoint. Install the `fastapi` extra to use the
 adapter with your `MyChatKitServer` instance. Construct the request context
-in your app and pass it into the adapter.
+in your app and pass it into the adapter. Supply your application's store and
+an authentication dependency that returns the verified user ID.
 
 ```python
-from fastapi import FastAPI, Request, Response
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Request, Response
 
 from chatkit.fastapi import process_request
 
@@ -212,36 +221,26 @@ server = MyChatKitServer(store)
 
 
 @app.post("/chatkit")
-async def chatkit_endpoint(request: Request) -> Response:
-    # Build a per-request context from the incoming HTTP request.
-    context = MyRequestContext(user_id="abc123")
-
+async def chatkit_endpoint(
+    request: Request,
+    user_id: Annotated[str, Depends(get_current_user_id)],
+) -> Response:
+    context = MyRequestContext(user_id=user_id)
     return await process_request(server, request, context)
 ```
 
 The adapter serves JSON or an SSE stream. It returns HTTP 400 for malformed
 JSON, HTTP 422 for an invalid or unsupported operation, HTTP 404 for a
 missing resource, and HTTP 409 for a conflict with the current thread state.
-Once streaming starts, ChatKit sends error events in the SSE response.
+During a stream, ChatKit can report responder errors as SSE error events.
 [FastAPI adapter reference](../api/chatkit/fastapi.md)
 
-For custom buffering or send deadlines, pass
-`streaming_response=your_response_factory`. ChatKit validates and prepares
-the typed request before calling the factory with a `StreamingResult`,
-including committing any pending-item claim or retry truncation.
-Immediate results and HTTP errors use the adapter's regular responses.
-For logging, read `result.thread_id` and `result.turn_id`. Both are
-available before the first event of an accepted turn.
-
-Subclass `ChatKitStreamingResponse` and override `stream_events` for custom
-event handling with the SDK's SSE encoding and disconnect cleanup.
-[Custom stream delivery](prepare-your-app-for-production.md#apply-app-request-policy-before-processing)
-
-A separate streaming response implementation owns the result.
-Use `encode_sse` for each event and await `result.aclose()` when the response
-ends, fails, or disconnects. Stop and await any active reader before closing
-the result. Protect cleanup from cancellation so pending store writes can
-finish.
+For custom HTTP delivery, call `server.process(operation, context)` directly
+and handle the result in your endpoint. For an accepted turn,
+`StreamingResult.thread_id` and `StreamingResult.turn_id` are available before
+the first event. You can return a `ChatKitStreamingResponse` subclass for custom
+event handling with Turnspan's SSE encoding and disconnect cleanup.
+[Custom HTTP delivery](prepare-your-app-for-production.md#own-custom-http-delivery)
 
 ### How request context flows into ChatKit
 
@@ -253,7 +252,7 @@ store methods.
 ```python
 from chatkit.protocol import parse_request
 
-context = MyRequestContext(user_id="abc123")
+context = MyRequestContext(user_id=authenticated_user_id)
 result = await server.process(parse_request(await request.body()), context)
 ```
 
@@ -276,9 +275,10 @@ the browser's `{item_id, output}` inside `params.result`.
 
 Implement `ThreadStore` to persist threads, turn state, and transcript items.
 The [in-memory example](../examples/in_memory_thread_store.py) implements all
-thread and item methods. Implement `claim_pending_item`, `patch_thread`, and
-`truncate_after` as short atomic operations in your database. Use
-`patch_thread` to edit saved fields, and yield the result of
+thread and item methods. Override `claim_pending_item` for structured input
+or browser callbacks, `truncate_after` for retries, and `delete_thread` for
+caller-initiated thread deletion. The base methods reject unsupported operations.
+Keep supported operations atomic. Use `patch_thread` to edit saved fields and yield the result of
 `ChatKitServer.update_thread` when a connected client should see an edit.
 For `load_thread_items(..., include_hidden=False)`, filter the model-only items
 before computing the page and its cursor. Turnspan rejects a store result
@@ -321,7 +321,9 @@ operation and reclaim inactive records separately under your retention
 policy. Test retrying a history larger than a single write batch.
 
 To support uploads, pass `AttachmentStores` with an `AttachmentMetadataStore`
-for records and an `AttachmentStore` for file operations.
+for records. Use an `AttachmentStore` for direct uploads or a
+`TwoPhaseAttachmentStore` when ChatKit registers an upload before the client
+sends its bytes.
 [Attachment setup](accept-rich-user-input.md#configure-an-upload-strategy)
 
 ### Implement the client tool lifecycle
@@ -369,6 +371,8 @@ model-history access and retention rules to that record.
 
 Store implementations can use the [in-memory](../examples/in_memory_thread_store.py)
 and [SQLite](../examples/sqlite_thread_store.py) examples as references.
+The in-memory store shares its history across contexts for single-user demos.
+The SQLite example scopes history and callbacks by authenticated owner.
 Test concurrent claims and verify that cancellation and completion remain
 effective after reopening durable storage. Treat the returned tool output
 as client input before using it in any application decision.
@@ -429,14 +433,19 @@ pages and retries that cross the boundary between legacy and newer items.
 ### Check your app's store
 
 Run `check_thread_store` for every thread store, including text-only apps. It
-checks user isolation, turn ownership, concurrent patches, form claims, and
-retry truncation. It follows history cursors in both directions through
+checks user isolation, turn ownership, and concurrent patches. It follows
+history cursors in both directions through
 interleaved visible items and app and SDK context notes. Each visible item
 must appear exactly once, and a browser cursor must never expose a private
-item ID. If the store also supports
-browser tools, run `check_client_tool_store` to verify private invocations,
-exact callback claims, cancellation, and visible history. Each check creates
-and deletes its own synthetic thread in a disposable database.
+item ID. Set `check_structured_input=False`, `check_retry=False`, or
+`check_thread_deletion=False` for features your app leaves disabled.
+
+For browser tools, also run `check_client_tool_store` to verify private
+invocations, exact callback claims, cancellation, and visible history. It
+accepts the same flags for retry and thread deletion.
+
+Run these checks against a disposable database. Each creates a synthetic thread.
+When `check_thread_deletion=False`, dispose of the database to remove it.
 
 If your request context holds mutable state, pass a `context_factory` to each
 check. It receives the visitor's template and returns a new context with the
@@ -743,7 +752,7 @@ async with aclosing(
 ```
 
 The visitor receives one completed assistant item containing the exact string
-that passed review. A successful empty answer leaves the transcript unchanged.
+that passed review. A successful empty answer adds no assistant item.
 If a check rejects, raises an error, or is cancelled, the candidate stays out
 of the ChatKit response and transcript. The adapter requires a successful
 output guardrail result for the final text. A run without one fails.

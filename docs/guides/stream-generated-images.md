@@ -21,18 +21,23 @@ from agents.tool import ImageGenerationTool
 agent = Agent(
     name="designer",
     instructions="Generate images when asked.",
-    tools=[ImageGenerationTool(tool_config={"type": "image_generation"})],
+    tools=[
+        ImageGenerationTool(
+            tool_config={"type": "image_generation", "output_format": "png"}
+        )
+    ],
 )
 ```
 
-Once enabled, `stream_agent_response` will translate image generation output into ChatKit thread items:
-
-- A `GeneratedImageItem` is added when an image generation call starts.
-- It is updated (for partial images) and finalized when the result arrives.
+With the default streaming delivery, `stream_agent_response` adds a
+`GeneratedImageItem` when an image generation call starts. It streams partial
+previews as they arrive and finalizes the item when the result arrives.
 
 ## Avoid storing raw base64 in your datastore
 
-By default, ChatKit stores generated images as a data URL (for example, `data:image/png;base64,...`) by using `ResponseStreamConverter.base64_image_to_url`.
+By default, `ResponseStreamConverter.base64_image_to_url` creates a PNG data
+URL. The examples select PNG to match that behavior. If you choose a different
+output format, have your converter use the matching MIME type.
 
 That's convenient for demos, but it can bloat your persisted thread items. In production, you'll usually want to:
 
@@ -75,7 +80,7 @@ class MyResponseStreamConverter(ResponseStreamConverter):
         )
         # Replace `upload_blob(...)` with your app's storage call (S3, GCS, filesystem, etc).
         # It should return a URL that your client can load later.
-        url = upload_blob(
+        url = await upload_blob(
             blob_id,
             base64.b64decode(base64_image),
             "image/png",
@@ -98,7 +103,7 @@ from agents import Runner
 from chatkit.agents import AgentContext, stream_agent_response
 
 agent_context = AgentContext(
-    thread=thread, store=self.store, request_context=context, resume_from=None
+    thread=turn.thread, store=self.store, request_context=turn.context, resume_from=None
 )
 result = Runner.run_streamed(agent, input_items, context=agent_context)
 
@@ -140,18 +145,18 @@ from chatkit.models import GeneratedImageItem
 
 
 class MyThreadItemConverter(ThreadItemConverter):
+    def __init__(self, context: RequestContext):
+        self.context = context
+
     async def generated_image_to_input(self, item: GeneratedImageItem):
         if not item.image:
             return None
 
         # Option A: rehydrate to a data URL (works when you can fetch bytes yourself).
         # Replace `download_blob(...)` with your app's storage call to fetch the image bytes.
-        image_bytes = download_blob(item.image.id)
+        image_bytes = await download_blob(item.image.id, self.context)
         b64 = base64.b64encode(image_bytes).decode("utf-8")
         image_url = f"data:image/png;base64,{b64}"
-
-        # Option B: generate a temporary public URL instead:
-        # image_url = create_signed_url(item.image.id, expires_in_seconds=60)
 
         return Message(
             type="message",
@@ -173,7 +178,7 @@ class MyThreadItemConverter(ThreadItemConverter):
 When building your model input, use your custom converter instead of `simple_to_agent_input`:
 
 ```python
-input_items = await MyThreadItemConverter().to_agent_input(items)
+input_items = await MyThreadItemConverter(turn.context).to_agent_input(items)
 ```
 
 ## Stream partial images (progressive previews)
@@ -188,7 +193,11 @@ Set `partial_images` in the tool config:
 from agents.tool import ImageGenerationTool
 
 image_tool = ImageGenerationTool(
-    tool_config={"type": "image_generation", "partial_images": 3},
+    tool_config={
+        "type": "image_generation",
+        "output_format": "png",
+        "partial_images": 3,
+    },
 )
 ```
 

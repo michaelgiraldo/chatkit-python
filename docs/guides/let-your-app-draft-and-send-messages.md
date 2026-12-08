@@ -29,7 +29,9 @@ export function Inbox({backendUrl, domainKey}: {backendUrl: string; domainKey: s
 }
 ```
 
-The commands are safe to call as long as ChatKit is not currently loading a thread or streaming a response; combine them with the loading/response state from [**Keep your app in sync with ChatKit**](keep-your-app-in-sync-with-chatkit.md) when you need to guard calls.
+Wait until ChatKit is ready and idle before calling the commands. Both commands
+return promises. Handle a rejected call and use the
+[lifecycle events](keep-your-app-in-sync-with-chatkit.md) to disable app controls while ChatKit is busy.
 
 ## Draft messages with `setComposerValue`
 
@@ -42,15 +44,17 @@ Use `setComposerValue` to pre-fill or update the composer text from your own UI:
 ```tsx
 function QuickReplies({
   setComposerValue,
+  onCommandError,
 }: {
   setComposerValue: (params: {text: string}) => Promise<void>;
+  onCommandError: (error: unknown) => void;
 }) {
   return (
     <div className="quick-replies">
-      <button onClick={() => setComposerValue({text: "Can you summarize this thread?"})}>
+      <button onClick={() => void setComposerValue({text: "Can you summarize this thread?"}).catch(onCommandError)}>
         Summarize this thread
       </button>
-      <button onClick={() => setComposerValue({text: "Explain this like I'm five."})}>
+      <button onClick={() => void setComposerValue({text: "Explain this like I'm five."}).catch(onCommandError)}>
         Explain like I'm five
       </button>
     </div>
@@ -58,14 +62,22 @@ function QuickReplies({
 }
 ```
 
-`setComposerValue` only changes the draft text; the user can still edit it before sending, or you can pair it with `sendUserMessage` to fire immediately.
+This call updates the draft. The user can edit it before sending.
 
 ## Send messages with `sendUserMessage`
 
 Use `sendUserMessage` when your app needs to initiate a turn directly—for example, from a custom toolbar button or a widget action handled on the client.
 
 ```tsx
-export function Inbox({backendUrl, domainKey}: {backendUrl: string; domainKey: string}) {
+export function Inbox({
+  backendUrl,
+  domainKey,
+  onCommandError,
+}: {
+  backendUrl: string;
+  domainKey: string;
+  onCommandError: (error: unknown) => void;
+}) {
   const {
     control,
     sendUserMessage,
@@ -75,7 +87,8 @@ export function Inbox({backendUrl, domainKey}: {backendUrl: string; domainKey: s
 
   const handleHelpClick = () => {
     // Send a canned message from a fresh thread
-    sendUserMessage({text: "I need help with my billing.", newThread: true});
+    void sendUserMessage({text: "I need help with my billing.", newThread: true})
+      .catch(onCommandError);
   };
 
   return (

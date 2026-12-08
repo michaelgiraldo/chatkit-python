@@ -29,7 +29,7 @@ from chatkit.models import (
     ThreadMetadata,
     WidgetItem,
 )
-from chatkit.protocol import encode_sse, parse_request
+from chatkit.protocol import encode_message, encode_sse, parse_request
 from chatkit.server import ChatKitServer, StreamingResult
 from chatkit.turns import TurnOutcome, TurnState
 from chatkit.widgets import Card, Text
@@ -198,32 +198,24 @@ async def test_sync_widget_reply_visibility(reply: str):
         assert response.json() == {}
 
 
-@pytest.mark.parametrize("parse_in_app", [False, True])
-def test_app_response_factory_runs_for_streaming_only(parse_in_app: bool):
+def test_app_can_use_chatkit_streaming_response_with_direct_server_processing():
     app = FastAPI()
-
-    def streaming_response(result: StreamingResult) -> Response:
-        response = ChatKitStreamingResponse(result)
-        response.headers["cache-control"] = "no-store"
-        return response
 
     with make_server() as server:
 
         @app.post("/chatkit")
         async def chatkit(request: Request) -> Response:
-            if parse_in_app:
-                try:
-                    operation = parse_request(await request.body())
-                except InvalidRequestError as error:
-                    return invalid_request_response(error)
-                return await process_operation(
-                    server,
-                    operation,
-                    DEFAULT_CONTEXT,
-                    streaming_response=streaming_response,
-                )
-            return await process_request(
-                server, request, DEFAULT_CONTEXT, streaming_response=streaming_response
+            try:
+                operation = parse_request(await request.body())
+            except InvalidRequestError as error:
+                return invalid_request_response(error)
+            result = await server.process(operation, DEFAULT_CONTEXT)
+            if isinstance(result, StreamingResult):
+                response = ChatKitStreamingResponse(result)
+                response.headers["cache-control"] = "no-store"
+                return response
+            return Response(
+                content=encode_message(result), media_type="application/json"
             )
 
         with TestClient(app) as client:

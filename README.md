@@ -16,7 +16,8 @@ in [Install Turnspan in an app](#install-turnspan-in-an-app).
 ## Try the demo
 
 With Git, `uv`, and `make` installed, clone the fork and run the demo.
-If you already have the checkout you want to try, run `make demo` there.
+The demo runs the code from your checkout. If you already have the checkout
+you want to try, run `make demo` there.
 
 ```sh
 git clone https://github.com/michaelgiraldo/chatkit-python.git turnspan-demo
@@ -61,7 +62,11 @@ paused runs. The [app migration checklist](https://michaelgiraldo.github.io/chat
 covers the affected integrations. The ChatKit browser component can stay on
 its current version for this upgrade.
 
-To install a local development checkout, run this from its repository root.
+## Install a development checkout
+
+Run this from the root of the checkout whose code you want to test. Use its
+guides and `docs/release.md` to check for API differences before adopting
+a candidate.
 
 ```sh
 python -m pip install '.[agents,fastapi]'
@@ -102,7 +107,9 @@ It builds a fresh package and checks the installed core, FastAPI, Agents, and
 template imports in isolated environments. CI runs the same command.
 Run `make candidate-check` to build a wheel from the working tree and exercise
 it on Python 3.14 and 3.15. The smoke tests use synthetic provider traffic and
-include a signed app request backed by SQLite. See the
+include a signed Uvicorn app backed by SQLite. The check closes a live HTTP
+stream and verifies that the app can reload a partial reply or continue after
+a cancelled widget action. See the
 [local candidate guide](docs/guides/pin-the-fork.md) to test your own app.
 
 To check the locked dependencies and test suite with the GIL disabled, run the

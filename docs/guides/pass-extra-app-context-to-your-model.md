@@ -17,7 +17,8 @@ Use a custom `fetch` (or equivalent) when configuring `useChatKit` to attach app
 ```tsx
 const chatkit = useChatKit({
   api: {
-    // ...
+    url: backendUrl,
+    domainKey,
     fetch: (input, init) => {
       const request = new Request(input, init);
       request.headers.set("X-Org-Id", currentOrgId);
@@ -34,15 +35,26 @@ verified values in your request context.
 ```python
 from dataclasses import dataclass
 
+from fastapi import Request, Response
+
+from chatkit.fastapi import process_request
+
 
 @dataclass
 class RequestContext:
     user_id: str
     org_id: str
     plan: str
+
+
+@app.post("/chatkit")
+async def chatkit_endpoint(request: Request) -> Response:
+    context = await resolve_request_context(request, request.headers.get("X-Org-Id"))
+    return await process_request(server, request, context)
 ```
 
-Pass the authenticated `RequestContext` to the server. Inside `respond`,
+Implement `resolve_request_context` to authenticate the caller and check
+membership in the requested organization. Inside `respond`,
 use `AgentContext(thread=turn.thread, store=self.store, request_context=turn.context, resume_from=None)`.
 A tool can then read `ctx.context.request_context.org_id`. For data that belongs
 to one agent run, declare a typed field on an `AgentContext` subclass.
@@ -119,8 +131,9 @@ const chatkit = useChatKit({
 ```
 
 Configure the agent to [stop at the client tool](update-client-during-response.md#define-a-client-tool-in-your-agent).
-ChatKit sends the echoed item ID and result back to the server. After the
-server claims that exact call, use `client_tool_continuation_input` to
+Use a `ClientToolThreadStore` so the server can claim the callback atomically.
+ChatKit sends the echoed item ID and result back to the server. In the
+`ClientToolTurn` branch of `respond`, use `client_tool_continuation_input` to
 provide the selected nodes in the next agent run.
 [Build the next model request](update-client-during-response.md#build-the-next-model-request)
 

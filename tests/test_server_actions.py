@@ -1,9 +1,19 @@
+import asyncio
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
+from unittest.mock import patch
+
+import pytest
 
 from chatkit.actions import Action, IncomingAction
+from chatkit.errors import ErrorCode, StreamError, UnsupportedOperationError
 from chatkit.events import (
+    ErrorEvent,
+    ProgressUpdateEvent,
+    StreamOptionsEvent,
     SyncCustomActionResponse,
     ThreadCreatedEvent,
     ThreadItemDoneEvent,
@@ -48,7 +58,10 @@ from chatkit.turns import (
     ResponderEvent,
     StructuredInputTurn,
     Turn,
+    TurnOutcome,
+    TurnState,
     UserMessageTurn,
+    WidgetActionTurn,
 )
 from chatkit.widgets import Card, Text
 from tests._types import RequestContext
@@ -56,6 +69,7 @@ from tests.helpers.server import (
     DEFAULT_CONTEXT,
     make_server,
 )
+from tests.helpers.turn_server import RecordingServer
 
 
 async def test_respond_with_tool_call():
@@ -131,11 +145,30 @@ async def test_respond_with_tool_call():
         assert events[1].item.type == "assistant_message"
 
 
-async def test_calls_action():
-    actions = []
+class WidgetActionServer(RecordingServer):
+    supports_streaming_actions = True
 
+
+async def test_calls_action(tmp_path: Path):
     async def responder(turn: Turn[RequestContext]) -> AsyncIterator[ThreadStreamEvent]:
         thread = turn.thread
+        if isinstance(turn.input, WidgetActionTurn):
+            sender = turn.input.sender
+            assert sender is not None
+            yield await server.update_thread(
+                thread.id,
+                {"title": "Updated by action"},
+                turn.context,
+                turn_id=turn.id,
+            )
+            yield ThreadItemUpdatedEvent(
+                item_id=sender.id,
+                update=WidgetRootUpdated(
+                    widget=Card(children=[Text(value="Email sent!")]).build()
+                ),
+            )
+            return
+
         yield ThreadItemDoneEvent(
             item=WidgetItem(
                 id="widget_1",
@@ -153,81 +186,129 @@ async def test_calls_action():
             ),
         )
 
-    async def action(
-        thread: ThreadMetadata,
-        action: Action[str, Any],
-        sender: WidgetItem | None,
-        context: Any,
-        turn_id: str,
-    ) -> AsyncIterator[ThreadStreamEvent]:
-        actions.append((action, sender))
-        assert sender
-        yield await server.update_thread(
-            thread.id, {"title": "Updated by action"}, context, turn_id=turn_id
-        )
-
-        yield ThreadItemUpdatedEvent(
-            item_id=sender.id,
-            update=WidgetRootUpdated(
-                widget=Card(
-                    children=[
-                        Text(value="Email sent!"),
-                    ]
-                ).build(),
-            ),
-        )
-
-    with make_server(responder, action_callback=action) as server:
-        events = await server.process_streaming(
-            ThreadsCreateReq(
-                params=ThreadCreateParams(
-                    input=UserMessageInput(
-                        content=[UserMessageTextContent(text="Show widget")],
-                        attachments=[],
-                        inference_options=InferenceOptions(),
-                    )
+    server = WidgetActionServer(tmp_path, responder)
+    events = await server.consume(
+        ThreadsCreateReq(
+            params=ThreadCreateParams(
+                input=UserMessageInput(
+                    content=[UserMessageTextContent(text="Show widget")],
+                    attachments=[],
+                    inference_options=InferenceOptions(),
                 )
             )
         )
-        thread = next(
-            event.thread for event in events if event.type == "thread.created"
-        )
-        widget_item = next(
-            event.item
-            for event in events
-            if isinstance(event, ThreadItemDoneEvent)
-            and isinstance(event.item, WidgetItem)
-        )
+    )
+    thread = next(event.thread for event in events if event.type == "thread.created")
+    widget_item = next(
+        event.item
+        for event in events
+        if isinstance(event, ThreadItemDoneEvent) and isinstance(event.item, WidgetItem)
+    )
 
-        events = await server.process_streaming(
-            ThreadsCustomActionReq(
-                params=ThreadCustomActionParams(
-                    thread_id=thread.id,
-                    item_id=widget_item.id,
-                    action=IncomingAction(
-                        type="create_user", payload={"user_id": "123"}
-                    ),
-                )
+    action = IncomingAction(type="create_user", payload={"user_id": "123"})
+    stream = await server.open_stream(
+        ThreadsCustomActionReq(
+            params=ThreadCustomActionParams(
+                thread_id=thread.id, item_id=widget_item.id, action=action
             )
         )
+    )
+    events = [event async for event in stream]
 
-        assert actions
-        assert actions[0] == (
-            IncomingAction(type="create_user", payload={"user_id": "123"}),
-            widget_item,
-        )
+    assert len(server.finished) == 2
+    action_turn, outcome, _ = server.finished[-1]
+    assert action_turn == server.received[-1]
+    assert action_turn.input == WidgetActionTurn(action=action, sender=widget_item)
+    assert action_turn.id == stream.turn_id
+    assert action_turn.thread.id == thread.id
+    assert outcome is TurnOutcome.COMPLETED
+    assert stream.final_state is TurnState.COMPLETED
+    assert (
+        await server.store.load_turn_state(thread.id, action_turn.id, DEFAULT_CONTEXT)
+        is TurnState.COMPLETED
+    )
 
-        assert len(events) == 3
-        assert events[0].type == "stream_options"
-        assert events[1].type == "thread.updated"
-        assert events[1].thread.title == "Updated by action"
-        assert events[2].type == "thread.item.updated"
-        assert isinstance(events[2], ThreadItemUpdatedEvent)
-        assert events[2].update.type == "widget.root.updated"
-        assert (
-            events[2].update.widget
-            == Card(children=[Text(value="Email sent!")]).build()
+    stream_options, thread_updated, widget_updated = events
+    assert isinstance(stream_options, StreamOptionsEvent)
+    assert thread_updated.type == "thread.updated"
+    assert thread_updated.thread.title == "Updated by action"
+    assert isinstance(widget_updated, ThreadItemUpdatedEvent)
+    assert widget_updated.update.type == "widget.root.updated"
+    assert (
+        widget_updated.update.widget
+        == Card(children=[Text(value="Email sent!")]).build()
+    )
+
+
+@pytest.mark.parametrize("outcome", [TurnOutcome.FAILED, TurnOutcome.CANCELLED])
+async def test_widget_action_finalization(tmp_path: Path, outcome: TurnOutcome):
+    paused = asyncio.Event()
+    responder_closed = asyncio.Event()
+
+    async def responder(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+        assert isinstance(turn.input, WidgetActionTurn)
+        assert turn.input.sender is None
+        try:
+            if outcome is TurnOutcome.FAILED:
+                raise StreamError(ErrorCode.STREAM_ERROR)
+            yield ProgressUpdateEvent(text="Waiting")
+            paused.set()
+            await asyncio.Future()
+        finally:
+            responder_closed.set()
+
+    server = WidgetActionServer(tmp_path, responder)
+    thread = ThreadMetadata(id="synthetic-action-thread", created_at=datetime.now(UTC))
+    await server.store.save_thread(thread, DEFAULT_CONTEXT)
+    request = ThreadsCustomActionReq(
+        params=ThreadCustomActionParams(
+            thread_id=thread.id, action=IncomingAction(type="synthetic_action")
         )
+    )
+    stream = await server.open_stream(request)
+
+    if outcome is TurnOutcome.CANCELLED:
+        assert isinstance(await anext(stream), StreamOptionsEvent)
+        assert isinstance(await anext(stream), ProgressUpdateEvent)
+        reader = asyncio.create_task(anext(stream))
+        try:
+            async with asyncio.timeout(5):
+                await paused.wait()
+        finally:
+            reader.cancel()
+            with suppress(asyncio.CancelledError):
+                await reader
+        assert reader.cancelled()
+    else:
+        _, error_event = [event async for event in stream]
+        assert isinstance(error_event, ErrorEvent)
+        assert error_event.code == ErrorCode.STREAM_ERROR
+
+    await stream.aclose()
+    assert responder_closed.is_set()
+    ((turn, recorded_outcome, _),) = server.finished
+    assert recorded_outcome is outcome
+    assert stream.final_state is TurnState(outcome.value)
+    assert await server.store.load_turn_state(
+        thread.id, turn.id, DEFAULT_CONTEXT
+    ) is TurnState(outcome.value)
+
+
+async def test_streaming_widget_actions_require_opt_in():
+    with (
+        make_server() as server,
+        patch.object(server.store, "begin_turn") as begin_turn,
+    ):
+        request = ThreadsCustomActionReq(
+            params=ThreadCustomActionParams(
+                thread_id="synthetic-thread", action=IncomingAction(type="update")
+            )
+        )
+        with pytest.raises(
+            UnsupportedOperationError, match="Streaming actions are unavailable"
+        ):
+            await server.process(request, DEFAULT_CONTEXT)
+        begin_turn.assert_not_awaited()
 
 
 async def test_add_structured_input_replaces_item_with_custom_answer_and_resumes_response():

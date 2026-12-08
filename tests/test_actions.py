@@ -1,9 +1,23 @@
+import json
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 import pytest
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    FieldSerializationInfo,
+    ValidationError,
+    field_serializer,
+    field_validator,
+)
 
 from chatkit.actions import Action, IncomingAction
+from chatkit.events import ThreadItemDoneEvent
+from chatkit.models import WidgetItem
+from chatkit.protocol import encode_message
+from chatkit.widgets import Button, Card
 
 type SaveName = Literal["save"]
 type AliasedSaveName = SaveName
@@ -11,6 +25,11 @@ type AliasedSaveName = SaveName
 
 class SavePayload(BaseModel):
     count: int = Field(gt=0, serialization_alias="itemCount")
+    note: str | None = None
+
+
+class InternalSavePayload(SavePayload):
+    internal_note: str
 
 
 class SaveAction(Action[AliasedSaveName, SavePayload]):
@@ -22,6 +41,19 @@ class SaveAction(Action[AliasedSaveName, SavePayload]):
         if payload.count > 10:
             raise ValueError("Save at most ten items")
         return payload
+
+
+class SerializedSaveAction(SaveAction):
+    payload: SavePayload = Field(serialization_alias="browserArguments")
+
+    @field_serializer("payload", when_used="json")
+    def serialize_payload(
+        self, payload: SavePayload, info: FieldSerializationInfo
+    ) -> dict[str, int | str]:
+        context = info.context or {}
+        if context.get("browser_wire") and context.get("exclude_metadata"):
+            return {"label": f"{payload.count} items"}
+        return {"count": payload.count}
 
 
 @pytest.mark.parametrize(
@@ -54,7 +86,7 @@ def test_create_validates_and_preserves_payload_serialization():
         payload, handler="client", loading_behavior="none", streaming=False
     )
 
-    assert config.payload == SavePayload(count=2)
+    assert config.payload == {"itemCount": 2}
     assert config.model_dump(mode="json", by_alias=True) == {
         "type": "save",
         "payload": {"itemCount": 2},
@@ -62,6 +94,35 @@ def test_create_validates_and_preserves_payload_serialization():
         "loadingBehavior": "none",
         "streaming": False,
     }
+
+
+@pytest.mark.parametrize(
+    ("action", "payload", "expected"),
+    [
+        (
+            SaveAction,
+            InternalSavePayload(count=2, internal_note="example"),
+            {"itemCount": 2},
+        ),
+        (SerializedSaveAction, SavePayload(count=2), {"label": "2 items"}),
+    ],
+)
+def test_create_embeds_the_declared_browser_payload_in_widget_events(
+    action, payload, expected
+):
+    config = action.create(payload)
+    event = ThreadItemDoneEvent(
+        item=WidgetItem(
+            id="widget",
+            thread_id="thread",
+            created_at=datetime(2026, 12, 8, tzinfo=UTC),
+            widget=Card(children=[Button(label="Save", onClickAction=config)]).build(),
+        )
+    )
+
+    (button,) = json.loads(encode_message(event))["item"]["widget"]["children"]
+    assert button["onClickAction"]["payload"] == expected
+    assert config.payload == expected
 
 
 @pytest.mark.parametrize(

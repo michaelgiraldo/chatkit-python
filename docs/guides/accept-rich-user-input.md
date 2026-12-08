@@ -37,10 +37,11 @@ Set [`ChatKitOptions.api.uploadStrategy`](https://openai.github.io/chatkit-js/ap
 - **Direct** uploads send the bytes to your backend, which saves the attachment record and returns it.
 - **Two-phase** uploads first register an attachment with ChatKit. The returned record contains an `upload_descriptor` that tells the client where to upload the bytes.
 
-For either strategy, pass separate file and metadata stores together as
-`attachments` when constructing the server. `AttachmentStore` prepares uploads
-and deletes files. `AttachmentMetadataStore` saves, loads, and deletes attachment
-records. Your thread store can also implement `AttachmentMetadataStore`.
+For either strategy, pass two distinct adapters together as `attachments`
+when constructing the server. Subclass `AttachmentStore` for direct uploads
+or `TwoPhaseAttachmentStore` for two-phase uploads. The metadata adapter
+subclasses `AttachmentMetadataStore` and saves, loads, and deletes attachment
+records. Your thread store can also serve as the metadata adapter.
 
 ```python
 from chatkit.store import AttachmentStores
@@ -54,6 +55,9 @@ server = MyChatKitServer(
 ```
 
 Omit `attachments` to disable attachment operations.
+
+Keep the concrete adapter references in your app for custom upload and preview
+routes or checks such as whether an upload is ready to use.
 
 ### Enforce attachment access control
 
@@ -81,13 +85,16 @@ Add the upload endpoint referenced in `uploadStrategy`. It must:
 Implement `AttachmentStore.delete_attachment` to delete the stored bytes.
 ChatKit then removes the corresponding record from the metadata store.
 
-Example client configuration:
+Set `api.uploadStrategy` when creating your ChatKit controller.
 
 ```js
-{
-  type: "direct",
-  uploadUrl: "/files",
-}
+const chatkit = useChatKit({
+  api: {
+    url: backendUrl,
+    domainKey,
+    uploadStrategy: { type: "direct", uploadUrl: "/files" },
+  },
+});
 ```
 
 Example FastAPI direct upload endpoint:
@@ -118,41 +125,47 @@ server-side size and MIME type limits in `upload_to_blob_store`.
 
 ### Two-phase upload
 
-Implement `AttachmentStore.create_attachment` to return an attachment with an
-upload descriptor. ChatKit saves the returned record in the metadata store.
-The client then uploads the bytes using the descriptor.
+Implement `TwoPhaseAttachmentStore.create_attachment` to return an attachment
+with an upload descriptor. ChatKit saves the returned record in the metadata
+store. The client then uploads the bytes using the descriptor. A two-phase
+request to a direct-only adapter returns HTTP 422 in the FastAPI integration.
 
-Client configuration:
+Set `api.uploadStrategy` to use two-phase uploads.
 
 ```js
-{
-  type: "two_phase",
-}
+const chatkit = useChatKit({
+  api: {
+    url: backendUrl,
+    domainKey,
+    uploadStrategy: { type: "two_phase" },
+  },
+});
 ```
 
-Example two-phase store issuing a multipart upload URL:
+This two-phase store issues a signed `PUT` URL.
 
 ```python
 from pydantic import AnyUrl
 
-from chatkit.store import AttachmentStore
 from chatkit.models import Attachment, AttachmentUploadDescriptor, FileAttachment
 from chatkit.requests import AttachmentCreateParams
+from chatkit.store import TwoPhaseAttachmentStore
 
 
-class BlobAttachmentStore(AttachmentStore[RequestContext]):
+class BlobAttachmentStore(TwoPhaseAttachmentStore[RequestContext]):
     async def create_attachment(
         self, input: AttachmentCreateParams, context: RequestContext
     ) -> Attachment:
         att_id = self.generate_attachment_id(input.mime_type, context)
-        upload_url = await issue_multipart_upload_url(att_id, input.mime_type, context)
+        upload_url = await issue_upload_url(att_id, input, context)
         return FileAttachment(
             id=att_id,
             mime_type=input.mime_type,
             name=input.name,
             upload_descriptor=AttachmentUploadDescriptor(
                 url=AnyUrl(upload_url),
-                method="POST",
+                method="PUT",
+                headers={"Content-Type": input.mime_type},
             ),
         )
 
@@ -161,6 +174,9 @@ class BlobAttachmentStore(AttachmentStore[RequestContext]):
     ) -> None:
         await delete_blob(attachment_id, context)
 ```
+
+Implement `issue_upload_url` to enforce the file type and size limits for the
+caller and sign the upload with the headers the descriptor returns.
 
 ### Convert attachments to model input
 
@@ -242,13 +258,10 @@ This maps to `ChatKitOptions.composer.dictation`.
 
 When dictation is enabled, the client records audio and sends it to your backend for transcription. Implement `ChatKitServer.transcribe` to accept audio input and return a transcription result.
 
-The client sends one of:
-
-- `"audio/webm;codecs=opus"` (preferred for Chrome/Firefox/Safari 18.4+)
-- `"audio/mp4"` (fallback for older Safari/iOS)
-- `"audio/ogg;codecs=opus"` (alternative for some environments)
-
-The raw value is available as `audio_input.mime_type`. Use `audio_input.media_type` when you only need the base media type (`"audio/webm"`, `"audio/ogg"`, or `"audio/mp4"`).
+The recording format depends on the browser. The raw MIME type is available as
+`audio_input.mime_type`, for example `"audio/webm;codecs=opus"`. Use
+`audio_input.media_type` to match base types such as `"audio/webm"`,
+`"audio/ogg"`, and `"audio/mp4"` to formats your transcription provider accepts.
 
 Example transcription method using the OpenAI Audio API:
 
@@ -289,10 +302,12 @@ The server streams a [`StructuredInputItem`](../api/chatkit/models.md#chatkit.mo
 
 ### Stream a structured input item
 
-Yield a `StructuredInputItem` from `respond` when you need the user to answer before continuing.
+Yield the `StructuredInputItem` in a `ThreadItemDoneEvent` when the assistant
+needs an answer before continuing. Enable structured input in your store by
+implementing [`claim_pending_item`](respond-to-user-message.md#implement-your-chatkit-data-store).
 
 ```python
-from datetime import datetime
+from datetime import UTC, datetime
 
 from chatkit.events import ThreadItemDoneEvent
 from chatkit.models import (
@@ -305,9 +320,9 @@ from chatkit.models import (
 
 yield ThreadItemDoneEvent(
     item=StructuredInputItem(
-        id=self.store.generate_item_id("message", thread, context),
-        thread_id=thread.id,
-        created_at=datetime.now(),
+        id=self.store.generate_item_id("task", turn.thread, turn.context),
+        thread_id=turn.thread.id,
+        created_at=datetime.now(UTC),
         inputs=[
             StructuredInputMultipleChoice(
                 id="priority",
@@ -331,7 +346,9 @@ return
 
 Use [`StructuredInputMultipleChoice`](../api/chatkit/models.md#chatkit.models.StructuredInputMultipleChoice) for choice prompts and [`StructuredInputFreeform`](../api/chatkit/models.md#chatkit.models.StructuredInputFreeform) for short text answers. Set `multiple=True` on multiple-choice input when the user may submit more than one value.
 
-After the user submits or skips, ChatKit records the result on the structured input item.
+After the user submits or skips, ChatKit records the result on the same item
+and calls `respond` with a `StructuredInputTurn`. Read the completed item from
+`turn.input.item` in that branch.
 
 ### Convert structured input submissions into model input
 
@@ -356,7 +373,7 @@ const chatkit = useChatKit({
   // ...
   entities: {
     onTagSearch: async (query: string) => {
-      return [
+      const articles = [
         {
           id: "article_123",
           title: "The Future of AI",
@@ -371,7 +388,11 @@ const chatkit = useChatKit({
           icon: "globe",
           data: { type: "article" }
         },
-      ]
+      ];
+      const normalizedQuery = query.trim().toLowerCase();
+      return articles.filter((article) =>
+        article.title.toLowerCase().includes(normalizedQuery),
+      );
     },
     // Optional: show the "@" button in the composer for added discoverability.
     showComposerMenu: true,
@@ -469,15 +490,18 @@ Combined with the converter above, the model receives explicit, disambiguated en
 Clicks and hover previews apply to the tagged entities shown in past user messages. Mark an entity as interactive when you return it from `onTagSearch` so the client knows to wire these callbacks:
 
 ```ts
-{
+const interactiveArticle = {
   id: "article_123",
   title: "The Future of AI",
   group: "Trending",
   icon: "globe",
   interactive: true, // clickable/previewable
   data: { type: "article" }
-}
+};
 ```
 
 - `entities.onClick` fires when a user clicks a tag in the transcript. Handle navigation or open a detail view. See the [onClick option](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/entitiesoption/#onclick).
-- `entities.onRequestPreview` runs when the user hovers or taps a tag that has `interactive: true`. Return a `Basic` widget. For server-built previews, render a `Basic` template with `WidgetTemplate.build()` and return its JSON. [onRequestPreview option](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/entitiesoption/#onrequestpreview)
+- `entities.onRequestPreview` runs when the user hovers or taps an interactive
+  tag. Return `{ preview: widget }` with a `Basic` widget, or `{ preview: null }`.
+  For server-built previews, render a `Basic` template with
+  `WidgetTemplate.build()` and place its JSON in `preview`. [onRequestPreview option](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/entitiesoption/#onrequestpreview)

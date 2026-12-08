@@ -1,6 +1,8 @@
 # Thread stream events
 
-[`ThreadStreamEvent`](../api/chatkit/events.md#chatkit.events.ThreadStreamEvent)s are the Server-Sent Event (SSE) payloads streamed by ChatKitServer while responding to a user message or action. They keep the client UI in sync with server-side processing and drive persistence in your store.
+[`ThreadStreamEvent`](../api/chatkit/events.md#chatkit.events.ThreadStreamEvent)
+objects describe updates during a streaming turn. The HTTP adapter encodes
+them as Server-Sent Events (SSE) for the browser.
 
 ## Thread metadata updates
 
@@ -11,7 +13,8 @@ ChatKitServer emits a creation event when it saves a new thread. To save metadat
 
 ## Thread item events
 
-Thread item events drive the conversation state. ChatKitServer processes these events to persist conversation state before streaming them back to the client.
+Thread item events update the conversation view. Completion, replacement, and
+removal update the store before reaching the browser.
 
 - [`ThreadItemAddedEvent`](../api/chatkit/events.md#chatkit.events.ThreadItemAddedEvent): introduce a new item (message, tool call, workflow, widget, etc).
 - [`ThreadItemUpdatedEvent`](../api/chatkit/events.md#chatkit.events.ThreadItemUpdatedEvent): mutate a pending item (e.g., stream text deltas, workflow task updates).
@@ -19,7 +22,8 @@ Thread item events drive the conversation state. ChatKitServer processes these e
 - [`ThreadItemRemovedEvent`](../api/chatkit/events.md#chatkit.events.ThreadItemRemovedEvent): delete an item by id.
 - [`ThreadItemReplacedEvent`](../api/chatkit/events.md#chatkit.events.ThreadItemReplacedEvent): swap an item in place.
 
-The server tracks additions and deltas in memory while the item streams. A done event inserts the completed item, a replacement event saves the new value, and a removal event deletes it. On cancellation, the default handler saves pending assistant messages with content.
+The server tracks pending items in memory while they stream. On cancellation,
+the default handler saves pending assistant messages that contain text.
 
 ## Errors
 
@@ -39,19 +43,28 @@ See [Trigger client-side effects without blocking](../guides/update-client-durin
 
 ## Stream options
 
-[`StreamOptionsEvent`](../api/chatkit/events.md#chatkit.events.StreamOptionsEvent) configures stream behavior before response events begin. `ChatKitServer` gets these options from `get_stream_options`. Override that method to change defaults such as `allow_cancel`.
+[`StreamOptionsEvent`](../api/chatkit/events.md#chatkit.events.StreamOptionsEvent)
+sets the options before events from `respond` begin. Thread creation and the
+saved user message can appear first. Override `get_stream_options` to change
+defaults such as `allow_cancel`.
 
 ## Closing a stream
 
 Close the ChatKit iterator when the HTTP response exits. A client can disconnect
 while the transport is sending an event, between reads from the ChatKit stream.
 `StreamingResult` is an async iterator of typed events. For a custom transport,
-own it with `async with aclosing(result)` and encode each event with
+own it with `async with result` and encode each event with
 `chatkit.protocol.encode_sse`. Closing an active stream releases the responder
 and saves partial assistant replies by default. If the stream closes before
 it finishes a client tool handoff, ChatKit cancels the exact pending call
 it opened. A completed handoff leaves the call pending for the browser.
 [Client tool lifecycle](../guides/update-client-during-response.md#know-when-a-callback-can-complete)
+
+If the transport reads from the stream in a separate task, cancel and await
+that task before closing the stream. After the iterator ends or closes,
+`result.final_state` gives the state returned by the store. It is `None` until
+finalization, and stays `None` if the request never accepted a turn or the turn
+record was deleted. An item completion event can arrive before the turn settles.
 
 For FastAPI or Starlette, use `chatkit.fastapi.process_request`. Its default
 streaming response listens for `http.disconnect` while it waits for the next
@@ -60,9 +73,9 @@ advertising ASGI HTTP spec 2.4 or later, a failed write can also signal that
 the connection closed. [ASGI HTTP specification](https://asgi.readthedocs.io/en/stable/specs/www.html#disconnected-client-send-exception)
 · [FastAPI adapter reference](../api/chatkit/fastapi.md)
 
-When your own `respond` or `action` generator forwards another async generator,
-wrap the inner generator in `contextlib.aclosing`. This carries early closure
-through the forwarding generator, including when it is suspended at a `yield`.
+When your `respond` generator forwards another async generator, wrap the
+inner generator in `contextlib.aclosing`. This carries early closure through
+the forwarding generator, including when it is suspended at a `yield`.
 
 ## Related guides
 - [Respond to a user message](../guides/respond-to-user-message.md)

@@ -110,6 +110,8 @@ Use the tool and model choices to branch into different agents, prompts, or tool
 For example, use the composer’s tool id to decide which agent (or tool set) to run:
 
 ```python
+from agents import RunConfig, Runner
+
 if tool_choice == "summarize":
     agent = summarization_agent
 elif tool_choice == "search_tickets":
@@ -117,7 +119,9 @@ elif tool_choice == "search_tickets":
 else:
     agent = default_agent
 
-result = Runner.run_streamed(agent, input_items, context=agent_context)
+result = Runner.run_streamed(
+    agent, input_items, context=agent_context, run_config=RunConfig(model=model)
+)
 ```
 
 You control which tools each agent exposes; the composer’s tool menu just lets the user express intent up front instead of relying purely on model heuristics.
@@ -129,8 +133,7 @@ Use the selected model id to pick an underlying model or configuration when you 
 ```python
 response = await client.responses.create(
     model=model,
-    input=...,
-    # other options
+    input=input_items,
 )
 ```
 

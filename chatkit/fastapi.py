@@ -1,7 +1,7 @@
 """HTTP responses for FastAPI apps using ChatKit."""
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncGenerator, AsyncIterator, Coroutine
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
@@ -39,11 +39,11 @@ async def _closing_task(
 
 
 class ChatKitStreamingResponse(StreamingResponse):
-    """Close the ChatKit stream when the HTTP response exits."""
+    """Send a ChatKit result as SSE and close it when the HTTP response exits."""
 
     def __init__(self, result: StreamingResult) -> None:
         self._result = result
-        self._frames = self._stream_frames()
+        self._frames = _encode_sse_frames(self, result)
         super().__init__(self._frames, media_type="text/event-stream")
 
     async def stream_events(
@@ -52,11 +52,6 @@ class ChatKitStreamingResponse(StreamingResponse):
         """Yield events for SSE encoding. Override to observe or buffer events."""
         async for event in result:
             yield event
-
-    async def _stream_frames(self) -> AsyncGenerator[bytes]:
-        async with _closing_stream(aiter(self.stream_events(self._result))) as events:
-            async for event in events:
-                yield encode_sse(event)
 
     async def stream_response(self, send: Send) -> None:
         async with _closing_task(
@@ -99,6 +94,14 @@ class ChatKitStreamingResponse(StreamingResponse):
                     await self._result.aclose()
 
 
+async def _encode_sse_frames(
+    response: ChatKitStreamingResponse, result: StreamingResult
+) -> AsyncGenerator[bytes]:
+    async with _closing_stream(aiter(response.stream_events(result))) as events:
+        async for event in events:
+            yield encode_sse(event)
+
+
 def invalid_request_response(error: InvalidRequestError) -> JSONResponse:
     """Render parse errors without disclosing submitted values."""
     errors = error.validation_error.errors(
@@ -139,42 +142,28 @@ async def process_request[TContext](
     server: ChatKitServer[TContext],
     request: Request,
     context: TContext,
-    *,
-    streaming_response: Callable[
-        [StreamingResult], Response
-    ] = ChatKitStreamingResponse,
 ) -> Response:
     """Process a ChatKit endpoint request with context supplied by the app.
 
     Return 400 for malformed JSON, 404 for a missing resource, 409 for a
     thread-state conflict, and 422 for an invalid or unsupported request.
     Close the event stream on disconnect.
-
-    An app-supplied streaming response takes ownership of its result. It must
-    await `result.aclose()` when the response ends or the client disconnects.
     """
     try:
         operation = parse_request(await request.body())
     except InvalidRequestError as error:
         return invalid_request_response(error)
-    return await process_operation(
-        server, operation, context, streaming_response=streaming_response
-    )
+    return await process_operation(server, operation, context)
 
 
 async def process_operation[TContext](
     server: ChatKitServer[TContext],
     operation: ChatKitReq,
     context: TContext,
-    *,
-    streaming_response: Callable[
-        [StreamingResult], Response
-    ] = ChatKitStreamingResponse,
 ) -> Response:
     """Run a validated operation after the app has applied its request policy.
 
     Return the same JSON or streaming HTTP response as `process_request`.
-    A custom streaming response owns the result and must close it.
     """
     try:
         result = await server.process(operation, context)
@@ -192,7 +181,7 @@ async def process_operation[TContext](
 
     if isinstance(result, StreamingResult):
         try:
-            return streaming_response(result)
+            return ChatKitStreamingResponse(result)
         except BaseException:
             await result.aclose()
             raise

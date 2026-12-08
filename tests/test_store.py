@@ -367,6 +367,70 @@ async def test_core_store_check_works_without_browser_tools(tmp_path: Path):
     assert not (await peer.load_threads(10, None, "asc", DEFAULT_CONTEXT)).data
 
 
+@pytest.mark.parametrize("supports_retry", [False, True])
+async def test_core_store_check_skips_unsupported_operations(
+    tmp_path: Path, supports_retry: bool
+):
+    class TextStore(SQLiteThreadStore[RequestContext]):
+        claim_pending_item = ThreadStore.claim_pending_item
+        truncate_after = (
+            SQLiteThreadStore.truncate_after
+            if supports_retry
+            else ThreadStore.truncate_after
+        )
+        delete_thread = ThreadStore.delete_thread
+
+    path = tmp_path / "text-operations.sqlite3"
+    store = TextStore(path)
+    peer = TextStore(path)
+    await check_thread_store(
+        store,
+        DEFAULT_CONTEXT,
+        other_context=ALTERNATIVE_CONTEXT,
+        peer=peer,
+        check_structured_input=False,
+        check_retry=supports_retry,
+        check_thread_deletion=False,
+    )
+
+    (thread,) = (await peer.load_threads(10, None, "asc", DEFAULT_CONTEXT)).data
+    items = await peer.load_thread_items(thread.id, None, 10, "asc", DEFAULT_CONTEXT)
+    assert len(items.data) == (1 if supports_retry else 6)
+
+
+async def test_client_tool_store_check_works_without_retry_or_thread_deletion(
+    tmp_path: Path,
+):
+    class CallbackStore(SQLiteThreadStore[RequestContext]):
+        truncate_after = ThreadStore.truncate_after
+        delete_thread = ThreadStore.delete_thread
+
+    path = tmp_path / "callback-operations.sqlite3"
+    await check_client_tool_store(
+        CallbackStore(path),
+        DEFAULT_CONTEXT,
+        other_context=ALTERNATIVE_CONTEXT,
+        peer=CallbackStore(path),
+        check_retry=False,
+        check_thread_deletion=False,
+    )
+
+
+async def test_core_store_check_verifies_thread_deletion(tmp_path: Path):
+    class RetainingStore(SQLiteThreadStore[RequestContext]):
+        async def delete_thread(self, thread_id: str, context: RequestContext) -> None:
+            pass
+
+    path = tmp_path / "retained-thread.sqlite3"
+    with pytest.raises(AssertionError, match="A deleted thread must be unavailable"):
+        await check_thread_store(
+            RetainingStore(path),
+            DEFAULT_CONTEXT,
+            other_context=ALTERNATIVE_CONTEXT,
+            peer=RetainingStore(path),
+        )
+
+
 @pytest.mark.parametrize("broken_order", ["asc", "desc"])
 async def test_core_store_check_detects_repeated_visible_page(
     tmp_path: Path, broken_order: str

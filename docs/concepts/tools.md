@@ -4,7 +4,8 @@ Tools let the assistant call into your application logic during a turn—for exa
 
 At a high level:
 
-- **Server tools** run on your backend. The assistant calls them through your inference pipeline, and you stream their results back into the conversation.
+- **Server tools** run on your backend. The inference pipeline returns their
+  results to the model. A tool can also emit progress or widgets for the browser.
 - **Client tools** run in the browser or host app. ChatKit surfaces the call as a streamed thread item. The tool’s output becomes input for a new agent run.
 
 ## Server tools
@@ -24,7 +25,7 @@ From the model’s perspective, tools are structured, named capabilities it can 
 Some operations can only run on the client—for example:
 
 - Reading the current selection in a canvas or document.
-- Inspecting local application state that never leaves the browser.
+- Reading selected local application state your backend cannot access directly.
 - Calling into the host app (for example, a design tool or IDE) via its own APIs.
 
 Client tools let the model request that kind of data mid-turn:

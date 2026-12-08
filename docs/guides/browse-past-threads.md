@@ -22,10 +22,13 @@ With `history.enabled: true`, ChatKit.js will:
 - Fetch threads from your ChatKit server.
 - Show them in a history list using `thread.title` when available.
 - Let users click a past thread to load its items and continue the conversation.
-- Let users delete and rename threads.
+- Let users delete and rename threads when the corresponding controls are enabled.
 
 Set `history.enabled: false` to hide the history UI. Your store still persists
 the current conversation.
+
+Set `showDelete: true` only if your app allows deletion and your `ThreadStore`
+implements `delete_thread`. Renaming uses the store's `patch_thread` method.
 
 When you reopen a thread, `threads.get_by_id` returns its metadata and the
 first page of up to 20 visible items, oldest first. The browser fetches the
@@ -110,7 +113,7 @@ conversation is finished.
 
 
 ```python
-from chatkit.models import ActiveStatus, LockedStatus, ClosedStatus
+from chatkit.models import ActiveStatus, ClosedStatus, LockedStatus
 
 # lock (temporary pause)
 await store.patch_thread(

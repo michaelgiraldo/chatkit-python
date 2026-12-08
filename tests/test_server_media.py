@@ -1,5 +1,6 @@
 import base64
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -31,17 +32,16 @@ from chatkit.requests import (
     ThreadsAddUserMessageReq,
     ThreadsCreateReq,
 )
-from chatkit.store import (
-    AttachmentStore,
-)
+from chatkit.store import AttachmentStores, TwoPhaseAttachmentStore
 from tests._types import RequestContext
+from tests.helpers.mock_store import SQLiteStore
 from tests.helpers.server import (
     DEFAULT_CONTEXT,
     make_server,
 )
 
 
-class InMemoryFileStore(AttachmentStore):
+class InMemoryFileStore(TwoPhaseAttachmentStore):
     def __init__(self):
         self.files = {}
 
@@ -83,12 +83,19 @@ class InMemoryFileStore(AttachmentStore):
         return attachment
 
 
-async def test_create_file():
+@pytest.fixture
+def metadata_store(tmp_path: Path) -> SQLiteStore:
+    return SQLiteStore(tmp_path / "attachments.sqlite")
+
+
+async def test_create_file(metadata_store: SQLiteStore):
     store = InMemoryFileStore()
     file_name = "test-file-name"
     file_content_type = "text/plain"
 
-    with make_server(attachment_store=store) as server:
+    with make_server(
+        attachments=AttachmentStores(files=store, metadata=metadata_store)
+    ) as server:
         attachment = await server.process_non_streaming(
             AttachmentsCreateReq(
                 params=AttachmentCreateParams(
@@ -116,12 +123,14 @@ async def test_create_file():
         assert store.files[attachment.id].metadata == {"source": "test"}
 
 
-async def test_create_image_file():
+async def test_create_image_file(metadata_store: SQLiteStore):
     store = InMemoryFileStore()
     file_name = "test-file-name"
     file_content_type = "image/png"
 
-    with make_server(attachment_store=store) as server:
+    with make_server(
+        attachments=AttachmentStores(files=store, metadata=metadata_store)
+    ) as server:
         attachment = await server.process_non_streaming(
             AttachmentsCreateReq(
                 params=AttachmentCreateParams(
@@ -150,7 +159,9 @@ async def test_create_image_file():
         assert attachment.id in store.files
 
 
-async def test_user_message_attachment_metadata_not_serialized():
+async def test_user_message_attachment_metadata_not_serialized(
+    metadata_store: SQLiteStore,
+):
     attachment = FileAttachment(
         id="file_with_metadata",
         type="file",
@@ -159,9 +170,9 @@ async def test_user_message_attachment_metadata_not_serialized():
         metadata={"source": "test"},
     )
 
-    with make_server(attachment_store=InMemoryFileStore()) as server:
-        assert server.attachments is not None
-        metadata_store = server.attachments.metadata
+    with make_server(
+        attachments=AttachmentStores(files=InMemoryFileStore(), metadata=metadata_store)
+    ) as server:
         await metadata_store.save_attachment(attachment, DEFAULT_CONTEXT)
         events = await server.process_streaming(
             ThreadsCreateReq(
@@ -188,7 +199,9 @@ async def test_user_message_attachment_metadata_not_serialized():
         assert all("metadata" not in attachment for attachment in attachments)
 
 
-async def test_user_message_attachment_thread_id_persisted_on_thread_create():
+async def test_user_message_attachment_thread_id_persisted_on_thread_create(
+    metadata_store: SQLiteStore,
+):
     attachment = FileAttachment(
         id="file_thread_id_on_create",
         type="file",
@@ -197,10 +210,10 @@ async def test_user_message_attachment_thread_id_persisted_on_thread_create():
         thread_id=None,
     )
 
-    with make_server(attachment_store=InMemoryFileStore()) as server:
+    with make_server(
+        attachments=AttachmentStores(files=InMemoryFileStore(), metadata=metadata_store)
+    ) as server:
         # Attachment exists before a thread exists, so it may not have a thread_id yet.
-        assert server.attachments is not None
-        metadata_store = server.attachments.metadata
         await metadata_store.save_attachment(attachment, DEFAULT_CONTEXT)
 
         events = await server.process_streaming(
@@ -222,8 +235,12 @@ async def test_user_message_attachment_thread_id_persisted_on_thread_create():
         assert stored.thread_id == thread.id
 
 
-async def test_user_message_attachment_thread_id_persisted_on_add_user_message():
-    with make_server(attachment_store=InMemoryFileStore()) as server:
+async def test_user_message_attachment_thread_id_persisted_on_add_user_message(
+    metadata_store: SQLiteStore,
+):
+    with make_server(
+        attachments=AttachmentStores(files=InMemoryFileStore(), metadata=metadata_store)
+    ) as server:
         # Create a thread first.
         events = await server.process_streaming(
             ThreadsCreateReq(
@@ -245,8 +262,6 @@ async def test_user_message_attachment_thread_id_persisted_on_add_user_message()
             name="test.txt",
             thread_id=None,
         )
-        assert server.attachments is not None
-        metadata_store = server.attachments.metadata
         await metadata_store.save_attachment(attachment, DEFAULT_CONTEXT)
 
         # Attach the pre-created attachment to a message in an existing thread.
@@ -281,9 +296,11 @@ async def test_create_file_without_filestore():
             )
 
 
-async def test_delete_file():
+async def test_delete_file(metadata_store: SQLiteStore):
     store = InMemoryFileStore()
-    with make_server(attachment_store=store) as server:
+    with make_server(
+        attachments=AttachmentStores(files=store, metadata=metadata_store)
+    ) as server:
         attachment = await server.process_non_streaming(
             AttachmentsCreateReq(
                 params=AttachmentCreateParams(

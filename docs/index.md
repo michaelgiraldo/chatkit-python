@@ -5,7 +5,8 @@
 ## Documentation
 
 These guides and API reference describe the checkout that built this site. For
-a stable install, use the matching source docs linked above.
+a stable install, use the matching source docs linked above. If you are testing
+a local candidate, read the guides from that checkout.
 
 - [Try the demo and connect a model](quickstart.md)
 - [Core concepts](concepts/threads.md)

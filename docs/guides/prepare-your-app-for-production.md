@@ -260,11 +260,60 @@ async def chatkit_endpoint(
     return await process_operation(server, operation, context)
 ```
 
-For custom stream delivery, pass a `ChatKitStreamingResponse` subclass as the
-response factory via `streaming_response=YourResponse` on either processing
-helper. Override `stream_events(self, result)` to observe typed events or delay
-a terminal event until app cleanup finishes. The response encodes SSE and
-closes the original result and the custom iterator on disconnect.
+### Own custom HTTP delivery
+
+The FastAPI processing helpers return Turnspan's SSE response for streaming
+operations. If your endpoint needs custom buffering or send deadlines, call
+`server.process(operation, context)` directly after applying its request policy.
+The endpoint is responsible for mapping operation errors to HTTP responses
+and encoding immediate results with `encode_message`.
+
+To observe or buffer typed events while keeping Turnspan's SSE framing and
+disconnect cleanup, subclass `ChatKitStreamingResponse`, override
+`stream_events(self, result)`, and return your subclass instance from the
+route when the server returns a `StreamingResult`. This example calls an
+app-supplied `observe_event` function for each event.
+
+```python
+from collections.abc import AsyncIterator
+
+from fastapi import Response
+
+from chatkit.events import ThreadStreamEvent
+from chatkit.fastapi import ChatKitStreamingResponse
+from chatkit.protocol import encode_message
+from chatkit.requests import ChatKitReq
+from chatkit.server import StreamingResult
+
+
+class ObservedResponse(ChatKitStreamingResponse):
+    async def stream_events(
+        self, result: StreamingResult
+    ) -> AsyncIterator[ThreadStreamEvent]:
+        async for event in result:
+            observe_event(event)
+            yield event
+
+
+async def custom_response(operation: ChatKitReq, context: RequestContext) -> Response:
+    result = await server.process(operation, context)
+    if isinstance(result, StreamingResult):
+        try:
+            return ObservedResponse(result)
+        except BaseException:
+            await result.aclose()
+            raise
+    return Response(content=encode_message(result), media_type="application/json")
+```
+
+When the response runs, it closes both the event iterator and the result.
+Close the result yourself if the endpoint exits before handing it to the
+response. If you implement the HTTP response yourself, consume the stream inside
+`async with result` and encode each event with `encode_sse`. Before closing
+from another task, cancel and await the active reader. Protect cleanup from
+cancellation so pending store writes can finish. After the stream ends or
+closes, `result.final_state` reports the state returned by turn persistence.
+[Closing a stream](../concepts/thread-stream-events.md#closing-a-stream)
 
 ### Check thread history with a signed visitor session
 
@@ -272,12 +321,14 @@ Run the [local signed smoke example](../examples/installed_app_smoke.py) from
 the Turnspan checkout before testing your deployed endpoint.
 
 ```sh
-uv run --locked --isolated --no-dev --extra fastapi python -m docs.examples.installed_app_smoke
+uv run --locked --isolated --no-dev --extra fastapi --with httpx2 python -m docs.examples.installed_app_smoke
 ```
 
-It runs a real FastAPI route and SQLite store with temporary signed test
-identities. It lists history, interrupts a synthetic reply, reloads the
-partial result, and checks that a second visitor cannot read the thread.
+It runs a FastAPI route and SQLite store under Uvicorn on a loopback port,
+with temporary signed test identities. The client closes an HTTP stream
+mid-reply. The smoke test reloads the partial reply, verifies owner isolation,
+and sends a follow-up message. It also exercises a cancelled widget action and
+a subsequent action that completes.
 Use the same checks with your application's store factory and session flow.
 
 After deploying, list threads through the same HTTPS endpoint the browser uses.
