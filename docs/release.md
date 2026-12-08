@@ -38,6 +38,14 @@ supported release before publishing. CI tests the version in `uv.lock`; use
 `make sdk-check AGENTS_VERSION=VERSION` to test a different supported version.
 The source-archive check verifies what a fresh consumer install resolves.
 
+## Unreleased
+
+- **Dependency lock.** Update OpenAI Python to `3.66.0`, FastAPI to `0.165.2`,
+  Uvicorn to `0.56.0`, HTTPX2 and HTTPCore2 to `2.18.1`, cryptography to
+  `51.0.1`, idna to `3.21`, OpenTelemetry API to `1.46.1`, and Zensical to
+  `0.1.5`.
+- **CI and releases.** Update the `setup-uv` action to `10.4.2`.
+
 ## Turnspan 11 (`1.6.6+turnspan.11`)
 
 - **Attachment deletion.** Turnspan resolves the attachment in the caller's
