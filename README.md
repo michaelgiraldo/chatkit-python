@@ -5,14 +5,14 @@ Turnspan is a maintained fork of [OpenAI's ChatKit Python SDK](https://github.co
 for self-hosted ChatKit applications. It connects the official ChatKit browser
 component to a Python backend you control.
 
-Coming from OpenAI's repository? Install `openai-chatkit` from this fork
-and import its modules through `chatkit`. Turnspan requires Python 3.14 or
-newer. In this checkout, pass a callback with `responder=` or override
-`respond(self, turn: Turn)` on a server subclass. The `sqlite` extra provides
-a conversation store for local and single-host apps. Use `agents` for the
-packaged `AgentResponder`, `openai` for standalone input conversion, and
-`fastapi` for the HTTP adapter. For a stable release, follow the matching
-source docs in [Install Turnspan in an app](#install-turnspan-in-an-app).
+This development checkout uses Python 3.14 or newer and Agents SDK 0.27.
+Create `turnspan.Server(agent, store=store)` and point your ChatKit browser at
+the application's authenticated endpoint. The server persists native model
+history and the browser transcript separately. The `fastapi`, `sqlite` and
+`templates` extras add HTTP integration, storage and widget file support.
+
+The stable Turnspan 14 wheel below uses the earlier Python API. Use the
+matching source docs when installing that wheel.
 
 ## Try the demo
 
@@ -83,14 +83,14 @@ guides and `docs/release.md` for migration instructions. This command installs
 the extras used by the model-backed quickstart.
 
 ```sh
-python -m pip install '.[agents,fastapi,sqlite]'
+python -m pip install '.[fastapi,sqlite]'
 ```
 <!-- --8<-- [end:start-here] -->
 
 ## Documentation
 
 The [rendered guides](https://michaelgiraldo.github.io/chatkit-python/) and
-[API reference](https://michaelgiraldo.github.io/chatkit-python/api/chatkit/)
+[API reference](https://michaelgiraldo.github.io/chatkit-python/api/turnspan/)
 follow `main` and may describe unreleased changes.
 Use the [release notes](https://github.com/michaelgiraldo/chatkit-python/releases)
 and their pinned source links for version-specific instructions.
@@ -118,8 +118,7 @@ Run `make sdk-min-check` to test the versions at the lower bounds in
 `pyproject.toml`.
 
 When changing modules, imports, or optional dependencies, run `make wheel-check`.
-It builds a fresh package and checks the installed core, FastAPI, SQLite,
-standalone OpenAI, Agents, and template imports in isolated environments.
+It checks imports and typing against a freshly installed core wheel, then tests the FastAPI, SQLite, and template extras together in another environment.
 CI runs the same command.
 Run `make candidate-check` to build a wheel from the working tree and exercise
 it on Python 3.14 and 3.15. The smoke tests use synthetic provider traffic and
@@ -142,7 +141,7 @@ with `run_canary` enabled. It uses CPython 3.14t and checks whether dependencies
 enable the GIL during imports or tests.
 
 Run `make serve-docs` to preview the Zensical site and `make docs-check` to
-build it into `site/`. Zensical generates the API reference from `chatkit/`.
+build it into `site/`. Zensical generates the API reference from `turnspan/`.
 Add new public modules to the API navigation in [zensical.toml](zensical.toml).
 
 ### Where to start a fix
@@ -159,12 +158,13 @@ read the two event sources.
 
 | Symptom | Code to read first | Regression to run |
 | --- | --- | --- |
-| A reply is doubled or missing after a disconnect | [Partial-item assembly](chatkit/_pending_items.py) builds the text. [Server cancellation](chatkit/server.py) decides what to save. | [Partial replies](tests/test_stream_lifecycle.py) and [disconnect, reload, and next turn](tests/test_http_disconnect.py) |
-| A private item appears in chat or a thread reopens with missing messages | [Browser output](chatkit/_browser_output.py) checks visibility. [Request handling](chatkit/server.py) reads the first page and handles continuation requests. | [Browser history requests](tests/test_fastapi.py), especially `test_browser_reopens_thread_and_continues_from_first_page_cursor` |
-| A provider citation, image preview, or reply ID is wrong | [Agent output conversion](chatkit/_agent_output.py) turns provider events into ChatKit items. | [Output conversion](tests/test_agent_output.py) and [both SDK model paths](tests/test_openai_sdk_stream.py) |
-| A custom store skips or repeats items across pages | [ThreadStore](chatkit/store.py) defines cursor behavior. [Store checks](chatkit/store_checks.py) exercise the app’s implementation. | [Store regressions](tests/test_store.py), especially `test_core_store_check_detects_repeated_visible_page` |
-| A turn finishes with the wrong state or releases an event too early | [Turn execution](chatkit/_turn_execution.py) records the outcome. [Event delivery](chatkit/_turn_events.py) applies the persistence and visibility rules. | [Turn outcomes](tests/test_turns.py) and [reviewed delivery](tests/test_reviewed_delivery.py) |
-| An approval fails after restoring its saved state | [Agents checkpoints](chatkit/_agent_checkpoints.py) encode and restore SDK state. | [Approval pause and resume](tests/test_agent_approvals.py) |
+| A reply is doubled or missing after a disconnect | [Partial-item assembly](turnspan/_pending_items.py) builds the text. [Server cancellation](turnspan/server.py) decides what to save. | [Partial replies](tests/test_stream_lifecycle.py) and [disconnect, reload, and next turn](tests/test_http_disconnect.py) |
+| A private item appears in chat or a thread reopens with missing messages | [Browser output](turnspan/_browser_output.py) checks visibility. [Request handling](turnspan/server.py) reads the first page and handles continuation requests. | [Browser history requests](tests/test_fastapi.py), especially `test_browser_reopens_thread_and_continues_from_first_page_cursor` |
+| A later question loses a tool result or a retry uses the discarded branch | [Agent runtime](turnspan/_agent_runtime.py) selects the model input. [Model history](turnspan/memory.py) records the replay boundary. | [Native history](tests/test_native_history.py) and [filtered handoffs](tests/test_model_handoffs.py) |
+| A provider citation, image preview, or reply ID is wrong | [Agent output conversion](turnspan/_agent_output.py) turns provider events into ChatKit items. | [Output conversion](tests/test_agent_output.py) and [both SDK model paths](tests/test_openai_sdk_stream.py) |
+| A custom store skips or repeats items across pages | [ThreadStore](turnspan/store.py) defines cursor behavior. [Store checks](turnspan/store_checks.py) exercise the app’s implementation. | [Store regressions](tests/test_store.py), especially `test_core_store_check_detects_repeated_visible_page` |
+| A turn finishes with the wrong state or releases an event too early | [Turn execution](turnspan/_turn_execution.py) records the outcome. [Event delivery](turnspan/_turn_events.py) applies the persistence and visibility rules. | [Turn outcomes](tests/test_turns.py) and [reviewed delivery](tests/test_reviewed_delivery.py) |
+| An approval fails after restoring its saved state | [Agents checkpoints](turnspan/_agent_checkpoints.py) encode and restore SDK state. | [Approval pause and resume](tests/test_agent_approvals.py) |
 
 ## License
 This project is licensed under the [Apache License 2.0](LICENSE).

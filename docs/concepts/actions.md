@@ -15,7 +15,7 @@ original Python payload if you need to reuse it in your application.
 ```python
 from typing import Literal
 
-from chatkit.actions import Action
+from turnspan.actions import Action
 
 type ArchiveName = Literal["archive"]
 archive_action = Action[ArchiveName, None].create(None)
@@ -30,14 +30,19 @@ default. Set `handler: "client"` to handle an action in the browser.
 
 ### Server-handled actions
 
-Register the handler by name in `ChatKitServer(stream_actions={name: handler}, ...)`.
+Register the handler by name in `Server(agent, store=store, stream_actions={name: handler})`.
 The handler takes the current turn. Read the incoming action and optional
 widget from `turn.input.action` and `turn.input.sender`. The FastAPI adapter
 returns HTTP 422 for unregistered streaming actions. Use `turn.id` for
 direct store writes so the store can verify that the action still owns the
-thread. The handler can stream widget or message updates and start an agent
-response. Validate and authorize the payload before persisting it. Save
-important interactions as hidden context if the model needs them on the next turn.
+thread. Validate and authorize the payload before acting on it. A streaming handler yields `ActionResult` values.
+
+- Yield `TextReply(text)`, `ShowWidget(widget)`, or `ShowForm(inputs)` to publish a message, widget, or structured form. Turnspan allocates the item ID and saves it.
+- Yield `ReplaceWidget(sender, widget)` to edit the action’s sender. Turnspan checks the revision it read for this action.
+- Yield `RunAgent(text)` to run the configured agent with an authorized prompt and the thread's private model history. Each action can request one run.
+- Yield `ProgressUpdateEvent` or `ClientEffectEvent` for transient UI work. To save and publish a thread metadata change, yield the result of `await server.update_thread(turn, patch)`.
+
+Turnspan translates these results into the ChatKit browser protocol.
 
 ### Client-handled actions
 
@@ -47,11 +52,37 @@ When you set `handler: "client"`, the action flows into the client SDK’s `widg
 
 To run a widget action while a response is streaming, set `"streaming": false` in JSON or `streaming=False` in Python. Register a handler in `sync_actions`. The handler receives `(thread, action, sender, context)` and returns one response.
 
-Return a [`SyncCustomActionResponse`](../api/chatkit/events.md#chatkit.events.SyncCustomActionResponse) with `updated_item` to replace the item in the browser. Call `await store.save_item(thread.id, updated_item, context)` if the replacement should survive a reload.
+A sync handler can return three outcomes.
 
-Return `SyncCustomActionResponse()` when the action has no visible update.
-If `updated_item` contains a `HiddenContextItem` or `SDKHiddenContextItem`,
-Turnspan filters it and sends the same empty JSON response (`{}`).
+| Handler result | Browser and storage behavior |
+| --- | --- |
+| `ReplaceWidget(sender, widget)` | Turnspan checks the sender’s stored revision, saves the replacement, then sends the updated widget. Reloading shows the saved value. |
+| `PreviewWidget(sender, widget)` | Show a temporary change in the calling browser. Reloading restores the stored value. |
+| `None` | Acknowledge the action with an empty JSON object. |
+
+```python
+from turnspan.turns import ReplaceWidget
+from turnspan.widgets import Card, Text
+
+
+async def mark_done(thread, action, sender, context):
+    if sender is None:
+        return None
+    return ReplaceWidget(sender, Card(children=[Text(value="Done")]))
+```
+
+If two handlers read the same revision, only one durable edit can succeed.
+The other receives a conflict. Reload the widget before deciding whether to
+submit another action. Turnspan runs each handler once per request. An app
+that performs an external action owns the idempotency of that operation.
+
+Custom stores serving widget senders implement `load_widget_for_action`
+and `replace_widget_if_current`. Read the item and revision together.
+Compare the revision, check the optional active turn, and write the new
+widget and a fresh revision in a single transaction. A replacement updates
+only the widget root. The existing item ID and creation time survive.
+Run `turnspan.store_checks.check_widget_store` on a disposable store to test
+user scoping and two writers attempting the same revision.
 
 ## Client-sent actions using the chatkit.sendCustomAction() command
 

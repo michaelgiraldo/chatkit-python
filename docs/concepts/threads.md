@@ -21,7 +21,7 @@ Thread items are the individual records that make up a thread. Each item represe
 - A user message
 - An assistant response
 - A widget rendered by the assistant
-- A non-visible signal used only for model input
+- An app-owned record excluded from browser history
 
 ChatKit maintains the order of items, streams new ones as they are produced, and paginates them when history is loaded.
 
@@ -35,7 +35,7 @@ A typical thread lifecycle looks like this:
 - **Appending items**. ChatKit persists completed thread items as the server
   streams them. Transient updates can reach the browser while an item is still
   in progress.
-- **Updating metadata**. Apply a [`ThreadPatch`](../api/chatkit/store.md#chatkit.store.ThreadPatch) to the saved thread. In a responder, yield `await self.update_thread(turn, {"title": "New title"})` to save the change and update the browser. Use `store.patch_thread` when the change needs no stream event.
+- **Updating metadata**. Apply a [`ThreadPatch`](../api/turnspan/store.md#turnspan.store.ThreadPatch) to the saved thread. In a streaming widget action, yield `await server.update_thread(turn, {"title": "New title"})` to save the change and update the browser. Use `store.patch_thread` when the change needs no stream event.
 - **Loading history**: When history is enabled client-side, ChatKit retrieves past threads and their items. Users can continue an existing thread by default.
 - **Closing or locking**. Set the thread status to `closed` or `locked` to update the client's input UI. Enforce any write restrictions in your server. Delete a thread when it should be removed from history.
 
@@ -46,7 +46,7 @@ Thread items serve two primary purposes in ChatKit:
 
 ### Model input
 
-Your server's [`respond`](../api/chatkit/server.md#chatkit.server.ChatKitServer.respond) can load thread items and choose the history to include in model input. The same stored history is available when a user resumes a conversation.
+The browser reloads visible thread items. The agent continues from [private model history](model-memory.md).
 
 See [Respond to a user message](../guides/respond-to-user-message.md) for a full walkthrough.
 
@@ -58,7 +58,7 @@ On the client, ChatKit.js renders items incrementally as they stream in for the 
 
 ### User messages
 
-[`UserMessageItem`](../api/chatkit/models.md#chatkit.models.UserMessageItem)s represent end-user input. They may include:
+[`UserMessageItem`](../api/turnspan/models.md#turnspan.models.UserMessageItem)s represent end-user input. They may include:
 
 - Plain text entered by the user
 - Optional `quoted_text` for reply-style UIs
@@ -70,7 +70,7 @@ User text is not Markdown-rendered, but it may contain [@-mentions](../guides/ac
 
 ### Assistant messages
 
-[`AssistantMessageItem`](../api/chatkit/models.md#chatkit.models.AssistantMessageItem) holds assistant text and [inline annotations](../guides/add-annotations.md). Widgets, client tool calls, and structured inputs are separate thread items.
+[`AssistantMessageItem`](../api/turnspan/models.md#turnspan.models.AssistantMessageItem) holds assistant text and [inline annotations](../guides/add-annotations.md). Widgets, client tool calls, and structured inputs are separate thread items.
 
 Assistant text supports rich Markdown and is rendered progressively as it streams.
 
@@ -88,13 +88,9 @@ Assistant messages support:
 
 ### Hidden context items
 
-Hidden context items stay on the server. Your responder can include them in model input so the model can react to activity in the interface.
+Hidden context items stay on the server. They are separate from native model history. Return a function result or use the agent's request-scoped instructions to provide facts to the model.
 
-Typical use cases include recording widget actions, selection state, or system signals.
-
-- **[`HiddenContextItem`](../api/chatkit/models.md#chatkit.models.HiddenContextItem)**. Application-defined context. The default converter handles strings. Override `hidden_context_to_input` to pass structured content.
-
-- **[`SDKHiddenContextItem`](../api/chatkit/models.md#chatkit.models.SDKHiddenContextItem)**: Hidden context inserted by the ChatKit Python SDK for its own internal operations. Most applications do not need to modify this unless overriding conversion behavior.
+Use [`HiddenContextItem`](../api/turnspan/models.md#turnspan.models.HiddenContextItem) for an app's private record of an action or selection. Turnspan reserves [`SDKHiddenContextItem`](../api/turnspan/models.md#turnspan.models.SDKHiddenContextItem) for internal records. Both are excluded from browser pagination.
 
 ## Thread item actions
 
@@ -102,17 +98,9 @@ Thread item actions are quick action buttons associated with an assistant turn. 
 
 Actions are configured client-side using the [threadItemActions option](https://openai.github.io/chatkit-js/api/openai/chatkit-react/type-aliases/threaditemactionsoption/).
 
-## Converting items to model input
+## Converting new input
 
-[`ThreadItemConverter`](../api/chatkit/agent_input.md#chatkit.agent_input.ThreadItemConverter) translates stored thread items into model-ready input items. The default converter understands common ChatKit item types such as messages, widgets, workflows, and tasks.
-
-You can override the converter when you need custom behavior. For example:
-
-- Formatting attachments for the model
-- Translating tags or mentions into structured input
-- Summarizing rich widgets into text the model can consume
-
-Custom conversion is typically paired with prompting so the model receives a coherent representation of the conversation.
+[`InputConverter`](../api/turnspan/agent_input.md#turnspan.agent_input.InputConverter) converts the current user message or submitted form into native agent input. Supply a factory to the server when your app needs to resolve tagged entities or verified attachments using the caller's permissions. A retry converts the selected message again and restores its original predecessor. For subsequent turns, Turnspan reads prior native exchanges from [model memory](model-memory.md).
 
 ## Related guides
 - [Respond to a user message](../guides/respond-to-user-message.md)

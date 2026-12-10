@@ -44,18 +44,17 @@ python -m uvicorn docs.examples.quickstart:app --host 127.0.0.1 --port 8000
 ## How the demo works
 
 The [runnable backend](examples/quickstart.py) receives every ChatKit
-request at `/chatkit`. Its responder yields `TextReply` or `ShowWidget` using the context and
-trigger on a `Turn`. The widget button has its own registered action
+request at `/chatkit`. A deterministic native agent can call tools to display a widget or look up a private code. Send `remember`, reload the thread, and send `recall` to exercise tool memory. The widget button has its own registered action
 handler, which yields `ReplaceWidget`. The
 [shared app factory](examples/demo_app.py) handles the HTTP route and passes
-the parsed request and app context to `chatkit.fastapi.process_operation`. The adapter
+the parsed request and app context to `turnspan.fastapi.process_operation`. The adapter
 closes streams on disconnect and returns JSON errors for invalid requests,
 missing resources, and conflicting thread state.
 [Server integration guide](guides/respond-to-user-message.md)
 
 ## Store chat data
 
-The demos use the [packaged SQLite store](api/chatkit/sqlite.md) for threads
+The demos use the [packaged SQLite store](api/turnspan/sqlite.md) for threads
 and items. The canned demo saves to `chatkit-demo.db` and the model demo
 to `chatkit-model.db` in the checkout by default. They each use one demo owner. Supply the authenticated
 user ID in the request context when integrating your own application.
@@ -82,7 +81,7 @@ curl --no-buffer --fail-with-body http://127.0.0.1:8000/chatkit \
 ```
 
 Look for a `thread.item.done` event with `item.type` set to `assistant_message`
-and the text `Hello, world!`. The sample responder runs without an API key.
+and the text `Hello, world!`. The deterministic model runs without an API key.
 
 Run `make browser-install` once to install Playwright's Chromium, then run
 `make browser-check` to build a wheel and exercise the official ChatKit
@@ -97,12 +96,11 @@ The example defaults to `gpt-6.2-sol`. To use a different model available to you
 project, pass its ID to `create_app`.
 
 ```sh
-uv run --locked --isolated --no-dev --group demo --extra fastapi --extra agents uvicorn docs.examples.model_quickstart:app --host 127.0.0.1 --port 8000
+uv run --locked --isolated --no-dev --group demo --extra fastapi uvicorn docs.examples.model_quickstart:app --host 127.0.0.1 --port 8000
 ```
 
 Open [the model demo](http://127.0.0.1:8000/) and send a message, then a
-follow-up. The app streams model responses and gives the model recent saved
-messages in chronological order. It stores local conversations in
+follow-up. The app streams model responses and stores completed native exchanges apart from the visible transcript. It stores local conversations in
 `chatkit-model.db`. Pass a separate `database` path to `create_app` for a
 different database.
 
@@ -110,7 +108,4 @@ different database.
 --8<-- "docs/examples/model_quickstart.py"
 ```
 
-`AgentResponder` reads model history from the bound store and converts agent
-events into ChatKit responses. It also closes the run when the client stops
-the response. See [Respond to a user message](guides/respond-to-user-message.md)
-for model input customization and continuations.
+Turnspan starts the agent and closes the run when the client disconnects. See [Model memory](concepts/model-memory.md) and [Respond to a user message](guides/respond-to-user-message.md).

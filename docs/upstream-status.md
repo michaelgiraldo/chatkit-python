@@ -11,7 +11,7 @@ record whether Turnspan can take the upstream patch directly.
 | --- | --- | --- |
 | Browser requests, events, widgets, and templates | Transport delivery, public event projection, and typed Python widget construction. | Compare the upstream browser contract first. Adapt the parser, encoder, or widget model where that contract changed. |
 | Turns and storage | Turn ownership, durable interactions, attachment binding, and the packaged SQLite store. | Apply server changes at the affected transition. Exercise the SQLite transaction and installed consumer paths. |
-| Providers | OpenAI and Agents adapters, including the stored continuation format. | Scope provider API changes to the adapters. Check the supported SDK ranges and the behavior of saved runs. |
+| Providers | Agents SDK execution, normalized native exchanges, provider response IDs, and stored SDK checkpoints. | Exercise replay, retry, and restored approvals against the SDK. Check the supported SDK ranges and the behavior of saved runs. |
 | Packaging and releases | Python 3.14 and newer, optional extras, and verified GitHub release artifacts. | Review relevant dependency and build changes against Turnspan's install paths. |
 
 Start a general upstream contribution from `upstream/main` and keep it to
@@ -33,7 +33,7 @@ changes to guardrail timing. The SDK restores its own run state. Turnspan
 provides app-side message preparation before persistence and review IDs
 that distinguish approvals even when provider call IDs repeat.
 [Agents SDK 0.27.0](https://github.com/openai/openai-agents-python/releases/tag/v0.27.0) ·
-[Turnspan input and approval guide](guides/respond-to-user-message.md)
+[Turnspan input and approval guide](https://github.com/michaelgiraldo/chatkit-python/blob/2da166e6c7d1390d88765b5fe3e9eab1d93977ea/docs/guides/respond-to-user-message.md)
 
 ## December 7, 2026 follow-up
 
@@ -111,7 +111,7 @@ changes that fully address the reported need.
 | Equal workflow tasks get distinct positions | Appending a task uses its new position even when an earlier task has the same title and content. Tests cover equal and different tasks. [PR #135](https://github.com/openai/chatkit-python/pull/135) · [Fix and tests](https://github.com/michaelgiraldo/chatkit-python/commit/b328f9b) |
 | Agents SDK header overrides | Removing automatic User-Agent tagging eliminated Turnspan's temporary override. Tests checked the SDK default header on Responses and an app-configured header on Chat Completions. [PR #136](https://github.com/openai/chatkit-python/pull/136) · [Removal and tests](https://github.com/michaelgiraldo/chatkit-python/commit/58f57af) |
 | Quickstart backend verification | The quickstart now includes a curl smoke test. We ran its request against the documented FastAPI backend without an API key and got a completed event containing `Hello, world!`. [PR #118](https://github.com/openai/chatkit-python/pull/118) · [Quickstart smoke test](quickstart.md#verify-your-backend) · [Docs change](https://github.com/michaelgiraldo/chatkit-python/commit/1c0b0a2) |
-| Structured output persistence | The guide shows how to save structured tool results after a successful stream, with an upsert keyed to the thread and user message. A scripted Agents SDK run exercised a successful save and verified that a failed turn skips it. [Issue #120](https://github.com/openai/chatkit-python/issues/120) · [Persistence example](guides/respond-to-user-message.md#save-structured-tool-results-after-a-turn) |
+| Structured output persistence | The guide shows how to save structured tool results after a successful stream, with an upsert keyed to the thread and user message. A scripted Agents SDK run exercised a successful save and verified that a failed turn skips it. [Issue #120](https://github.com/openai/chatkit-python/issues/120) · [Persistence example](https://github.com/michaelgiraldo/chatkit-python/blob/4c7ba491e885fedf5c8cb97aa0546770e0f64e15/docs/guides/respond-to-user-message.md#save-structured-tool-results-after-a-turn) |
 | GitHub Actions setup-uv update | The PR proposes setup-uv v7. Turnspan 2 pinned v10.3.3 by commit and passed CI. The maintained branch builds and publishes docs from the CI workflow. [PR #84](https://github.com/openai/chatkit-python/pull/84) · [Workflow pins](https://github.com/michaelgiraldo/chatkit-python/commit/59aff6e) |
 
 ## Resolved after Turnspan 2

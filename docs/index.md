@@ -12,7 +12,7 @@ a local candidate, read the guides from that checkout.
 - [Core concepts](concepts/threads.md)
 - [Respond to a user message](guides/respond-to-user-message.md)
 - [Prepare your app for production](guides/prepare-your-app-for-production.md)
-- [API reference](api/chatkit/index.md)
+- [API reference](api/turnspan/index.md)
 - [Upgrade from Turnspan 13 to 14](https://github.com/michaelgiraldo/chatkit-python/blob/2da166e6c7d1390d88765b5fe3e9eab1d93977ea/docs/release.md#upgrading-from-turnspan-13)
 - [ChatKit JS docs](https://openai.github.io/chatkit-js/)
 - [Changelog](release.md)
@@ -24,8 +24,7 @@ Turnspan connects the ChatKit browser component to an application-owned
 Python backend. It handles ChatKit requests, thread and widget events,
 stream cleanup, and the lifecycle of browser tools. It supplies a SQLite store
 for local and single-host applications and defines the contract for custom stores.
-The optional Agents SDK adapter translates model streams into ChatKit
-events and carries native model context across browser tool callbacks.
+The server runs an Agents SDK agent and keeps private model history across turns, retries and approved continuations. See [Model memory](concepts/model-memory.md).
 
 Each application defines its responses, authentication, models, and
 provider configuration. Prompts, lead routing, other business rules, and

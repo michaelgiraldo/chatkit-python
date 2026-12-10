@@ -18,8 +18,8 @@ const chatkit = useChatKit({
 Pass an async callback as `feedback=handler` when creating the server. The request supplies the thread and item IDs. Resolve them with the authenticated request context before recording feedback.
 
 ```python
-from chatkit.models import AssistantMessageItem, FeedbackKind
-from chatkit.server import ChatKitServer
+from turnspan.models import AssistantMessageItem, FeedbackKind
+from turnspan.server import Server
 
 
 async def add_feedback(
@@ -41,7 +41,7 @@ async def add_feedback(
     )
 
 
-server = ChatKitServer(store, responder=respond, feedback=add_feedback)
+server = Server(agent, store=store, feedback=add_feedback)
 ```
 
 This example records feedback on assistant messages. Change the allowed item types to match the feedback your app collects.

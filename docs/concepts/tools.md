@@ -31,11 +31,11 @@ Some operations can only run on the client—for example:
 Client tools let the model request that kind of data mid-turn:
 
 - On the server, you configure the Agents SDK to end the current run at the client tool with `StopAtTools`. Turnspan accepts one browser invocation per run and preserves the outputs of server tools executed in the same response.
-- Your responder yields a server-only `ClientToolRequest`. Turnspan uses a
+- An agent tool calls `ctx.context.request_client_tool(...)`. Turnspan uses a
   `ClientToolThreadStore` to save the pending `ClientToolCallItem` and private
   invocation together, then streams the browser item.
 - The client calls `onClientTool` with the tool name and `{item_id, input}`. The callback echoes that ID in `{item_id, output}`.
-- The server claims the exact pending call in the authorized thread, saves the output, and calls `respond` with a [`ClientToolTurn`](../api/chatkit/turns.md#chatkit.turns.ClientToolTurn). For OpenAI models, use `prepare_client_tool_run` to get the input and matching provider context for the next run.
+- The server claims the exact pending call in the authorized thread, saves the output, and resumes the agent with the result matched to the original native function call. Turnspan also restores any sibling tool results from that exchange.
 
 A call can complete once. When a customer sends a new message or retries the
 turn, the store cancels the pending invocation. Any late callback for that

@@ -6,6 +6,31 @@ Turnspan keeps the OpenAI ChatKit base version and increments the
 The `openai-chatkit` package on PyPI is published by the
 [original OpenAI project](https://github.com/openai/chatkit-python/releases).
 
+## Unreleased
+
+### Upgrading from Turnspan 14
+
+- Install the candidate wheel in a fresh environment. Application imports move
+  from `chatkit` to `turnspan`. Instantiate `Server(agent, store=store)`.
+  Remove responder subclasses, manually composed runners and `AgentResponder.bind`.
+  Agents SDK 0.27 is a runtime dependency. Set the agent's tools, handoffs and
+  guardrails directly. Register widget actions, admission checks, and a turn
+  completion callback on the server. An agent tool uses `context.emit` for
+  progress or client effects, and the widget and workflow helpers for UI items.
+- Private native exchanges now determine model input. ChatKit still reloads
+  the visible transcript. Existing transcripts cannot reconstruct earlier private tool
+  outputs. Start native history at cutover. Finish or expire pending reviews,
+  callbacks and forms before replacing old workers. Back up SQLite and test an
+  upgrade against a copy. Update custom stores for branch selection, ownership,
+  callback receipts, widget revisions and scoped deletion.
+- Update application code that equated provider message IDs with public item
+  IDs. Return a typed durable widget replacement to save and publish it.
+  Resubmitting the same accepted callback or form can recover its successor.
+  A retry starts from the original message's parent.
+- Read the [agent server guide](guides/respond-to-user-message.md) and
+  [model memory guide](concepts/model-memory.md) for delivery and retention.
+  These changes apply to development builds. The README links to the published Turnspan 14 wheel.
+
 ## Verify and publish a release
 
 1. Review [new upstream changes](upstream-status.md#review-new-upstream-changes).
@@ -23,8 +48,7 @@ The `openai-chatkit` package on PyPI is published by the
    the main-branch CI result, builds one wheel from that commit, and verifies
    its import profiles and installed behavior on both supported Python
    versions. The synthetic checks exercise the app routes, attachments,
-   browser-tool continuations, and saved approvals. Set `browser=true` to
-   also run the official ChatKit browser journey against that same wheel.
+   browser-tool continuations, and saved approvals. For development builds the release workflow runs the official ChatKit browser against that same wheel, including restart and retry.
    If the release tag already points to a different commit, bump the version
    before verifying.
 
@@ -88,7 +112,7 @@ constructor and gives each pending tool approval its own review ID.
    binding attachments, or starting inference. Use this callback for
    policy decisions that should keep rejected messages out of subsequent
    model history. Existing messages, retries, and continuations use stored
-   input. [Pre-save message checks](guides/respond-to-user-message.md#prepare-new-messages-before-saving-them)
+   input. [Pre-save message checks](https://github.com/michaelgiraldo/chatkit-python/blob/2da166e6c7d1390d88765b5fe3e9eab1d93977ea/docs/guides/respond-to-user-message.md#prepare-new-messages-before-saving-them)
 2. **Submit decisions by review ID.** Read IDs with
    `store.load_pending_approval(thread_id, turn_id, context)`. Pass one
    boolean for each returned ID to `server.approve` or
@@ -97,7 +121,7 @@ constructor and gives each pending tool approval its own review ID.
    order. The checkpoint's SDK payload and binding belong in private
    storage. Complete or expire pending reviews on Turnspan 13 before
    upgrading. Existing review records use the earlier call-ID format.
-   [Tool approval flow](guides/respond-to-user-message.md#pause-for-tool-approval)
+   [Tool approval flow](https://github.com/michaelgiraldo/chatkit-python/blob/2da166e6c7d1390d88765b5fe3e9eab1d93977ea/docs/guides/respond-to-user-message.md#pause-for-tool-approval)
 3. **Refresh your app's lockfile.** The `agents` extra requires
    `openai-agents>=0.27.0,<0.28`. Update any 0.26 application pin, install
    the verified Turnspan wheel, and re-lock the app. Run a pause and resume
@@ -131,8 +155,8 @@ requests, replies, and SSE events.
    Review `on_turn_finished` hooks for widget turns. Register callbacks with
    `feedback=` and `transcriber=` for those optional features. Pass the
    active `Turn` directly to `server.update_thread(turn, patch)`.
-   [Server setup](guides/respond-to-user-message.md#build-and-run-your-chatkit-server) ·
-   [Widget actions](concepts/actions.md#server-handled-actions)
+   [Server setup](https://github.com/michaelgiraldo/chatkit-python/blob/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs/guides/respond-to-user-message.md#build-and-run-your-chatkit-server) ·
+   [Widget actions](https://github.com/michaelgiraldo/chatkit-python/blob/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs/concepts/actions.md#server-handled-actions)
 2. **Upgrade conversation storage.** Install the `sqlite` extra to use
    `SQLiteThreadStore` from `chatkit.sqlite`. For an existing database, back it
    up and check the migration against a copy. Initialization upgrades the
@@ -147,9 +171,9 @@ requests, replies, and SSE events.
    callbacks in the older continuation format before upgrading. The store
    uses saved pending input to decide whether a finishing turn stays waiting
    and must reject writes from a turn that has lost ownership.
-   [Packaged SQLite](guides/respond-to-user-message.md#use-the-packaged-sqlite-store) ·
-   [Store checks](guides/respond-to-user-message.md#check-your-apps-store) ·
-   [Browser-tool storage](guides/respond-to-user-message.md#implement-the-client-tool-lifecycle)
+   [Packaged SQLite](https://github.com/michaelgiraldo/chatkit-python/blob/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs/guides/respond-to-user-message.md#use-the-packaged-sqlite-store) ·
+   [Store checks](https://github.com/michaelgiraldo/chatkit-python/blob/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs/guides/respond-to-user-message.md#check-your-apps-store) ·
+   [Browser-tool storage](https://github.com/michaelgiraldo/chatkit-python/blob/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs/guides/respond-to-user-message.md#implement-the-client-tool-lifecycle)
 3. **Migrate attachments if enabled.** Replace `AttachmentStores` and its
    separate metadata adapter with `AttachmentService(files=...)` and
    `AttachmentRecordStore` on the conversation store. Keep the app's own
@@ -162,7 +186,7 @@ requests, replies, and SSE events.
    configuration receives a two-phase create request. The runtime verifies
    uploaded bytes and admits the message and its attachment bindings in one
    store transaction.
-   [Attachment setup](guides/accept-rich-user-input.md#configure-an-upload-strategy)
+   [Attachment setup](https://github.com/michaelgiraldo/chatkit-python/blob/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs/guides/accept-rich-user-input.md#configure-an-upload-strategy)
 4. **Update continuations and outputs.** For reviewed approvals, call
    `approve` to save the decisions and create a successor. Repeated identical
    reviews return the same successor ID and its current state. Open the
@@ -180,8 +204,8 @@ requests, replies, and SSE events.
    models for JSON trees with extension fields. Exported `.widget` templates
    remain supported. `Action.create` stores the JSON value produced by the
    declared payload schema and its serializers.
-   [Reviewed approvals](guides/respond-to-user-message.md#pause-for-tool-approval) ·
-   [Widget builders](guides/build-interactive-responses-with-widgets.md)
+   [Reviewed approvals](https://github.com/michaelgiraldo/chatkit-python/blob/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs/guides/respond-to-user-message.md#pause-for-tool-approval) ·
+   [Widget builders](https://github.com/michaelgiraldo/chatkit-python/blob/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs/guides/build-interactive-responses-with-widgets.md)
 5. **Update HTTP integration.** The FastAPI helpers `process_request` and
    `process_operation` own SSE delivery and disconnect cleanup. Remove
    `streaming_response=` from their calls. Custom routes can call
@@ -195,8 +219,8 @@ requests, replies, and SSE events.
    `EmptyResult`, `encode_message`, and `encode_sse` from `chatkit.protocol`.
    Python callers can call `server.execute(operation, context)` to submit
    typed operations. Install Uvicorn in the app that serves HTTP.
-   [Custom HTTP delivery](guides/prepare-your-app-for-production.md#own-custom-http-delivery) ·
-   [Closing a stream](concepts/thread-stream-events.md#closing-a-stream)
+   [Custom HTTP delivery](https://github.com/michaelgiraldo/chatkit-python/blob/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs/guides/prepare-your-app-for-production.md#own-custom-http-delivery) ·
+   [Closing a stream](https://github.com/michaelgiraldo/chatkit-python/blob/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs/concepts/thread-stream-events.md#closing-a-stream)
 
 ### Dependencies and examples
 
@@ -208,7 +232,7 @@ requests, replies, and SSE events.
 - Update quickstart guidance for ChatKit JS `1.9.0` and ChatKit React `1.6.1`.
   Show GPT-Image 2.6 Flare in the app's Responses image-generation example.
   [Browser quickstart](quickstart.md) ·
-  [Image generation](guides/stream-generated-images.md)
+  [Image generation](https://github.com/michaelgiraldo/chatkit-python/blob/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs/guides/stream-generated-images.md)
 
 ### Release checks
 
@@ -280,7 +304,7 @@ continues to accept OpenAI Python `>=3.57.0,<4` and Agents SDK
 - **Model examples.** The Agents quickstart configures GPT-6.2 Sol. The model
   picker example shows how an app can offer GPT-6.2 Sol and default to
   GPT-6 Luna. The app sets the available models and its default.
-  [Model picker guide](guides/let-users-pick-tools-and-models.md#configure-the-model-picker-in-the-composer)
+  [Model picker guide](https://github.com/michaelgiraldo/chatkit-python/blob/0fa1d4181b1ade8a07420e6b4516f9179fb7abfc/docs/guides/let-users-pick-tools-and-models.md#configure-the-model-picker-in-the-composer)
 
 ### Dependencies and verification
 
@@ -296,7 +320,7 @@ continues to accept OpenAI Python `>=3.57.0,<4` and Agents SDK
   `make candidate-check`. Run a signed app smoke test using SQLite and
   exercise the model-backed quickstart with mocked provider traffic.
   `make wheel-check` also works in a fresh checkout and checks the installed
-  package's types. [Candidate install guide](guides/pin-the-fork.md)
+  package's types. [Candidate install guide](https://github.com/michaelgiraldo/chatkit-python/blob/0fa1d4181b1ade8a07420e6b4516f9179fb7abfc/docs/guides/pin-the-fork.md)
 
 ## Turnspan 11 (`1.6.6+turnspan.11`)
 
@@ -323,7 +347,7 @@ continues to accept OpenAI Python `>=3.57.0,<4` and Agents SDK
   `resume_agent_response` to apply decisions and stream the reply. Resumed
   runs inherit the original streaming or reviewed delivery mode. Resolve or
   expire pending approvals saved as raw Agents SDK state before deploying.
-  [Approval migration](guides/respond-to-user-message.md#pause-for-tool-approval)
+  [Approval migration](https://github.com/michaelgiraldo/chatkit-python/blob/505b91b35bf76cf2d6a9350c213a4dd50d95bfe8/docs/guides/respond-to-user-message.md#pause-for-tool-approval)
 - Lock Agents SDK to `0.26.1` within the supported range `>=0.26.0,<0.27`.
 - Lock Uvicorn to `0.55.0` and HTTPX2 and HTTPCore2 to `2.17.0`.
 
@@ -366,7 +390,7 @@ browser protocol, and thread-store contracts are unchanged from Turnspan 8.
 - `check_thread_store` and `check_client_tool_store` accept a `context_factory`
   for stores with mutable request context. Each simulated request can get fresh
   state for the same authenticated visitor. Existing callers can omit it.
-- The [production guide](guides/prepare-your-app-for-production.md) covers
+- The [production guide](https://github.com/michaelgiraldo/chatkit-python/blob/1c4a4a1df2077436a797800401dd2a3155e94302/docs/guides/prepare-your-app-for-production.md) covers
   signed thread-list smoke tests and delayed and repeated retention events.
 
 ## Turnspan 7 (`1.6.5+turnspan.7`)
@@ -379,11 +403,11 @@ Check the rows that apply to your backend.
 
 | If your app uses… | What to change or verify |
 | --- | --- |
-| A custom thread store | For browser reads (`include_hidden=False`), filter server-only items and ineligible pending browser tools **before** applying the cursor and limit. Compute `after` and `has_more` from visible items. Turnspan now rejects a page containing either hidden context type. Apply the same rule if your responder supplies paginated thread snapshots. [Store guide](guides/respond-to-user-message.md#implement-your-chatkit-data-store) |
+| A custom thread store | For browser reads (`include_hidden=False`), filter server-only items and ineligible pending browser tools **before** applying the cursor and limit. Compute `after` and `has_more` from visible items. Turnspan now rejects a page containing either hidden context type. Apply the same rule if your responder supplies paginated thread snapshots. [Store guide](https://github.com/michaelgiraldo/chatkit-python/blob/1680fed58b24021581622edd5c75073eb0194ca7/docs/guides/respond-to-user-message.md#implement-your-chatkit-data-store) |
 | Forms | Record which turn issued the form. In the same transaction that claims it, raise `ConflictError` and leave it pending if a different turn is `ACCEPTED` or `RUNNING`. This prevents an old form submission from interrupting a newer reply. [SQLite example](https://github.com/michaelgiraldo/chatkit-python/blob/c07c756cfcc7ad2b8a17ebf088f0e86657149daf/docs/examples/sqlite_thread_store.py) |
-| Extra fields on `AgentContext` | Unknown constructor keywords now raise a validation error. Move request-scoped values into `request_context` or declare typed fields on a subclass. [App context guide](guides/pass-extra-app-context-to-your-model.md#send-app-context-with-each-request) |
-| Agents SDK tools that pause for human approval | Implement `ChatKitServer.save_approval_checkpoint(thread, turn_id, checkpoint, context)`. Save the serialized run privately under the authenticated owner, thread, and turn. Forward `ApprovalRequired` if your responder filters events. A successful save puts the turn in `WAITING`. A missing hook or failed save produces `FAILED`. [Approval example](guides/respond-to-user-message.md#pause-for-tool-approval) |
-| Store tests for browser tools | Run both `check_thread_store` and `check_client_tool_store`. The first now covers core storage and browser history. The second exercises browser tool callbacks. [Store test example](guides/respond-to-user-message.md#check-your-apps-store) |
+| Extra fields on `AgentContext` | Unknown constructor keywords now raise a validation error. Move request-scoped values into `request_context` or declare typed fields on a subclass. [App context guide](https://github.com/michaelgiraldo/chatkit-python/blob/1680fed58b24021581622edd5c75073eb0194ca7/docs/guides/pass-extra-app-context-to-your-model.md#send-app-context-with-each-request) |
+| Agents SDK tools that pause for human approval | Implement `ChatKitServer.save_approval_checkpoint(thread, turn_id, checkpoint, context)`. Save the serialized run privately under the authenticated owner, thread, and turn. Forward `ApprovalRequired` if your responder filters events. A successful save puts the turn in `WAITING`. A missing hook or failed save produces `FAILED`. [Approval example](https://github.com/michaelgiraldo/chatkit-python/blob/1680fed58b24021581622edd5c75073eb0194ca7/docs/guides/respond-to-user-message.md#pause-for-tool-approval) |
+| Store tests for browser tools | Run both `check_thread_store` and `check_client_tool_store`. The first now covers core storage and browser history. The second exercises browser tool callbacks. [Store test example](https://github.com/michaelgiraldo/chatkit-python/blob/1680fed58b24021581622edd5c75073eb0194ca7/docs/guides/respond-to-user-message.md#check-your-apps-store) |
 | An import of `chatkit.widgets.MinMax` | Remove the import. If your app used this removed annotation for its own data, define the bounds type in your app. Chart JSON schemas are unchanged. |
 | The `agents` extra | Allow `openai>=3.57.0,<4` in your app lock. The Agents SDK requirement remains `openai-agents>=0.25.0,<0.26`. Zensical 0.1.3 is a documentation build dependency. |
 
@@ -411,7 +435,7 @@ SDK output guardrail and pass `delivery="reviewed_text"` to
 message. A rejection or disconnect during review keeps the candidate out of
 the ChatKit transcript. Ordinary streaming remains the default for apps that
 show intermediate events or use interactive browser tools.
-[Reviewed delivery guide](guides/respond-to-user-message.md#deliver-reviewed-text)
+[Reviewed delivery guide](https://github.com/michaelgiraldo/chatkit-python/blob/1680fed58b24021581622edd5c75073eb0194ca7/docs/guides/respond-to-user-message.md#deliver-reviewed-text)
 
 ## Turnspan 6 (`1.6.5+turnspan.6`)
 
@@ -436,7 +460,7 @@ show intermediate events or use interactive browser tools.
 - The Agents SDK adapter preserves the original model call and any sibling tool
   results. Choose local replay or OpenAI-managed Responses context when
   registering the tool.
-- The [browser tool guide](guides/update-client-during-response.md#call-client-tools-mid-inference)
+- The [browser tool guide](https://github.com/michaelgiraldo/chatkit-python/blob/0d916c03ef8e48d4d77ddcc461431e1d6f7b8718/docs/guides/update-client-during-response.md#call-client-tools-mid-inference)
   documents the current callback, continuation, and storage contracts.
 
 ## Turnspan 5 (`1.6.5+turnspan.5`)
@@ -463,7 +487,7 @@ show intermediate events or use interactive browser tools.
 - Fixed nested [ListView widgets](https://github.com/openai/chatkit-python/pull/137)
   and preserved distinct [Chat Completions message IDs](https://github.com/openai/chatkit-python/pull/128)
   across streaming and reload.
-- Added a [structured feedback example](guides/respond-to-user-message.md#save-structured-tool-results-after-a-turn)
+- Added a [structured feedback example](https://github.com/michaelgiraldo/chatkit-python/blob/4c7ba491e885fedf5c8cb97aa0546770e0f64e15/docs/guides/respond-to-user-message.md#save-structured-tool-results-after-a-turn)
   following an [upstream persistence question](https://github.com/openai/chatkit-python/issues/120).
 
 ## Turnspan 1 (`1.6.5+turnspan.1`)

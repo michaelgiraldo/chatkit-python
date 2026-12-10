@@ -37,16 +37,19 @@ Set [`ChatKitOptions.api.uploadStrategy`](https://openai.github.io/chatkit-js/ap
 - **Direct** uploads send bytes to an endpoint in your app. Register the verified file with Turnspan and return its attachment metadata.
 - **Two-phase** uploads start with an `attachments.create` request. Turnspan records a pending attachment and returns an `upload_descriptor`. The browser uploads the bytes to that target.
 
-Pass an [`AttachmentService`](../api/chatkit/attachments.md#chatkit.attachments.AttachmentService)
+Pass an [`AttachmentService`](../api/turnspan/attachments.md#turnspan.attachments.AttachmentService)
 when constructing the server. Its `files` adapter implements
 `AttachmentFileStore`. The same conversation store you pass as `store` must
 implement `AttachmentRecordStore` so it can bind records in the transaction
 that accepts the message.
 
 ```python
-from chatkit.attachments import AttachmentService
+from turnspan.attachments import AttachmentService
 
-server = MyChatKitServer(
+from turnspan import Server
+
+server = Server(
+    agent,
     store=conversation_store,
     attachments=AttachmentService(files=file_store),
 )
@@ -69,9 +72,9 @@ before admitting the message. A missing upload returns HTTP 409 with the
 FastAPI adapter. For a ready record, Turnspan uses its stored file reference.
 In `begin_turn`, reload each owner-scoped record inside the admission
 transaction and use
-[`bind_attachment`](../api/chatkit/attachments.md#chatkit.attachments.bind_attachment)
+[`bind_attachment`](../api/turnspan/attachments.md#turnspan.attachments.bind_attachment)
 to verify it still matches. Save the bound record, message, and turn in that
-transaction. The [SQLite store](../api/chatkit/sqlite.md) shows the
+transaction. The [SQLite store](../api/turnspan/sqlite.md) shows the
 record and message writes together. A rejected message does not consume the
 upload.
 
@@ -120,8 +123,8 @@ Example FastAPI direct upload endpoint:
 from fastapi import HTTPException, Request, Response
 from starlette.datastructures import UploadFile
 
-from chatkit.protocol import encode_message
-from chatkit.store import ConflictError
+from turnspan.protocol import encode_message
+from turnspan.store import ConflictError
 
 
 @app.post("/files")
@@ -175,14 +178,14 @@ This callback issues a signed `PUT` URL and gives images a separate preview URL.
 ```python
 from pydantic import AnyUrl
 
-from chatkit.attachments import AttachmentService, PreparedUpload, UploadRequest
-from chatkit.models import (
+from turnspan.attachments import AttachmentService, PreparedUpload, UploadRequest
+from turnspan.models import (
     Attachment,
     AttachmentUploadDescriptor,
     FileAttachment,
     ImageAttachment,
 )
-from chatkit.store import default_generate_id
+from turnspan.store import default_generate_id
 
 
 async def prepare_upload(
@@ -231,10 +234,7 @@ configure cleanup for bytes that arrive through the target before it expires.
 
 ### Convert attachments to model input
 
-The message in a `UserMessageTurn` or `RetryTurn` exposes attachments at
-`turn.input.message.attachments`. Subclass `ThreadItemConverter` and implement
-`attachment_to_message_content` to convert attachments from the thread history
-into model input before calling `Runner.run_streamed`.
+When Turnspan starts or retries a user message, it converts that message’s attachments into native agent input. Subclass `InputConverter` and implement `attachment_to_message_content`. Prior completed exchanges already contain their native input.
 
 Load the caller's ready record and read the verified version using its
 `file_reference`.
@@ -248,17 +248,17 @@ from openai.types.responses import (
     ResponseInputTextParam,
 )
 
-from chatkit.agent_input import ThreadItemConverter
-from chatkit.attachments import AttachmentRecordStore, ReadyAttachment
-from chatkit.models import Attachment, ImageAttachment
-from chatkit.store import NotFoundError
+from turnspan.agent_input import InputConverter
+from turnspan.attachments import AttachmentRecordStore, ReadyAttachment
+from turnspan.models import Attachment, ImageAttachment
+from turnspan.store import NotFoundError
 
 
 def as_data_url(mime: str, content: bytes) -> str:
     return "data:" + mime + ";base64," + base64.b64encode(content).decode("utf-8")
 
 
-class MyConverter(ThreadItemConverter):
+class MyConverter(InputConverter):
     def __init__(
         self, records: AttachmentRecordStore[RequestContext], context: RequestContext
     ):
@@ -298,14 +298,15 @@ Have `read_verified_bytes` raise `NotFoundError` if the verified object is gone
 or the caller cannot read it. The fallback also handles deletion between the
 record lookup and the file read.
 
-Create the converter inside your custom responder so it uses the current turn's
-authenticated context. Use `conversation_store` from the attachment setup above
-and the [recent thread items](respond-to-user-message.md#load-thread-history-recommended-default)
-you loaded for the turn.
+Configure the converter with a factory that receives the authenticated request
+context for this turn.
 
 ```python
-converter = MyConverter(conversation_store, turn.context)
-input_items = await converter.to_agent_input(items)
+server = Server(
+    agent,
+    store=conversation_store,
+    input_converter=lambda context: MyConverter(conversation_store, context),
+)
 ```
 
 ### Show image attachment previews in thread
@@ -357,7 +358,7 @@ with `gpt-transcribe` for the completed browser recording.
 from fastapi import HTTPException
 from openai import AsyncOpenAI
 
-from chatkit.models import AudioInput, TranscriptionResult
+from turnspan.models import AudioInput, TranscriptionResult
 
 client = AsyncOpenAI()
 
@@ -386,63 +387,34 @@ Return a `TranscriptionResult` that includes the final `text` that should appear
 
 Structured input lets your assistant ask the user for small, typed follow-up answers as part of the conversation. The prompt takes over the composer with focused controls, plus a skip option. Use structured input when the next step depends on specific choices or short fields, and free-text back-and-forth would be slower or easier to misread.
 
-The server streams a [`StructuredInputItem`](../api/chatkit/models.md#chatkit.models.StructuredInputItem) during `respond`. ChatKit renders the questions in the composer area instead of the normal free-text input, then records the result on the same thread item when the user answers or skips.
+ChatKit displays the questions from a [`StructuredInputItem`](../api/turnspan/models.md#turnspan.models.StructuredInputItem) in the composer. Turnspan saves the submitted answers on the original item.
 
 ### Stream a structured input item
 
-Yield the `StructuredInputItem` in a `ThreadItemDoneEvent` when the assistant
-needs an answer before continuing. Enable structured input in your store by
-implementing [`claim_pending_item`](respond-to-user-message.md#implement-your-chatkit-data-store).
+A registered streaming widget action can yield a form. Turnspan allocates its
+item ID and saves it before forwarding the completed form to the browser.
 
 ```python
-from datetime import UTC, datetime
-
-from chatkit.events import ThreadItemDoneEvent
-from chatkit.models import (
-    StructuredInputFreeform,
-    StructuredInputItem,
-    StructuredInputMultipleChoice,
-    StructuredInputMultipleChoiceOption,
-)
+from turnspan.models import StructuredInputFreeform
+from turnspan.turns import ShowForm
 
 
-yield ThreadItemDoneEvent(
-    item=StructuredInputItem(
-        id=self.store.generate_item_id("task", turn.thread, turn.context),
-        thread_id=turn.thread.id,
-        created_at=datetime.now(UTC),
-        inputs=[
-            StructuredInputMultipleChoice(
-                id="priority",
-                question="What priority should I use?",
-                options=[
-                    StructuredInputMultipleChoiceOption(value="Low"),
-                    StructuredInputMultipleChoiceOption(value="Medium"),
-                    StructuredInputMultipleChoiceOption(value="High"),
-                ],
-            ),
-            StructuredInputFreeform(
-                id="notes",
-                question="Any extra context?",
-                description="Optional details to include.",
-            ),
-        ],
-    )
-)
-return
+async def ask_for_notes(turn):
+    yield ShowForm([
+        StructuredInputFreeform(id="notes", question="What should I know?")
+    ])
 ```
 
-Use [`StructuredInputMultipleChoice`](../api/chatkit/models.md#chatkit.models.StructuredInputMultipleChoice) for choice prompts and [`StructuredInputFreeform`](../api/chatkit/models.md#chatkit.models.StructuredInputFreeform) for short text answers. Set `multiple=True` on multiple-choice input when the user may submit more than one value.
+Use [`StructuredInputMultipleChoice`](../api/turnspan/models.md#turnspan.models.StructuredInputMultipleChoice) for choice prompts and [`StructuredInputFreeform`](../api/turnspan/models.md#turnspan.models.StructuredInputFreeform) for short text answers. Set `multiple=True` on multiple-choice input when the user may submit more than one value.
 
 After the user submits or skips, ChatKit records the result on the same item
-and calls `respond` with a `StructuredInputTurn`. Read the completed item from
-`turn.input.item` in that branch.
+and starts a native run with the submitted form as input.
 
 ### Convert structured input submissions into model input
 
-The default [`ThreadItemConverter`](../api/chatkit/agent_input.md#chatkit.agent_input.ThreadItemConverter) includes structured input items in model input. It describes the prompt status and each answer as answered, skipped, or unanswered.
+The default [`InputConverter`](../api/turnspan/agent_input.md#turnspan.agent_input.InputConverter) converts the newly submitted form into a user message. It describes the prompt status and each answer as answered, skipped, or unanswered.
 
-If your model needs a different format, override `ThreadItemConverter.structured_input_to_input` before calling `Runner.run_streamed`.
+If your model needs a different format, override `InputConverter.structured_input_to_input` and supply the converter factory to the server.
 
 ## @-mentions: tag entities in user messages
 
@@ -492,18 +464,18 @@ const chatkit = useChatKit({
 
 Mentions arrive server-side as structured tags. The wire type is
 `input_tag`, with your app-specific type in `tag.data`. Override
-`ThreadItemConverter.tag_to_message_content` to translate the tag into
+`InputConverter.tag_to_message_content` to translate the tag into
 model-readable content. Resolve the tag using the authenticated request context.
 
 Example converter method that wraps the tagged entity details in custom markup:
 
 ```python
-from chatkit.agent_input import ThreadItemConverter
-from chatkit.models import UserMessageTagContent
+from turnspan.agent_input import InputConverter
+from turnspan.models import UserMessageTagContent
 from openai.types.responses import ResponseInputTextParam
 
 
-class MyThreadItemConverter(ThreadItemConverter):
+class ArticleInputConverter(InputConverter):
     def __init__(self, context: RequestContext):
         self.context = context
 
@@ -528,8 +500,7 @@ class MyThreadItemConverter(ThreadItemConverter):
         )
 ```
 
-In your responder, create `MyThreadItemConverter(turn.context)` before converting
-thread history. Each turn gets the authenticated context for its own tag lookups.
+Pass `input_converter=ArticleInputConverter` to the server. Each turn gets its authenticated context for tag lookups.
 
 ### Pair mentions with retrieval tool calls
 
@@ -539,7 +510,7 @@ Example tool paired with the converter above:
 
 ```python
 from agents import Agent, RunContextWrapper, function_tool
-from chatkit.agents import AgentContext
+from turnspan.agents import AgentContext
 
 
 @function_tool(description_override="Fetch full article content by id.")

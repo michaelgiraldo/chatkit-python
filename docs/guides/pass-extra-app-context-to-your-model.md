@@ -6,7 +6,7 @@ At a high level:
 
 - Send app/user context from the client to your ChatKit server on every request.
 - Fetch context on demand with tools (including client tools).
-- Inject extra context as an additional model input item when you build the request.
+- Provide trusted, request-specific guidance through the agent’s dynamic instructions.
 
 ## Send app context with each request
 
@@ -37,7 +37,7 @@ from dataclasses import dataclass
 
 from fastapi import Request, Response
 
-from chatkit.fastapi import process_request
+from turnspan.fastapi import process_request
 
 
 @dataclass
@@ -54,12 +54,8 @@ async def chatkit_endpoint(request: Request) -> Response:
 ```
 
 Implement `resolve_request_context` to authenticate the caller and check
-membership in the requested organization. Inside `respond`,
-use `AgentContext(thread=turn.thread, store=self.store, request_context=turn.context, resume_from=None)`.
-A tool can then read `ctx.context.request_context.org_id`. For data that belongs
-to one agent run, declare a typed field on an `AgentContext` subclass.
-The constructor reports unknown fields by name.
-[Example of a typed run context](respond-to-user-message.md#save-structured-tool-results-after-a-turn)
+membership in the requested organization. Turnspan constructs `AgentContext` for
+each native run and supplies the authenticated request context to its tools.
 
 ## Fetch context on demand with tools
 
@@ -72,7 +68,7 @@ Define a server tool that looks up app state (for example, the user’s current 
 ```python
 from agents import RunContextWrapper, function_tool
 
-from chatkit.agents import AgentContext
+from turnspan.agents import AgentContext
 
 
 @function_tool(description_override="Fetch the user's workspace context.")
@@ -93,7 +89,7 @@ When the context only exists on the client (selection, viewport, local app state
 ```python
 from agents import function_tool
 from agents.tool_context import ToolContext
-from chatkit.agents import AgentContext
+from turnspan.agents import AgentContext
 
 
 @function_tool(description_override="Read the user's current canvas selection.")
@@ -102,7 +98,6 @@ async def get_canvas_selection(ctx: ToolContext[AgentContext]) -> None:
         ctx,
         name="get_canvas_selection",
         arguments={},
-        continuation="local",
     )
 ```
 
@@ -132,75 +127,13 @@ const chatkit = useChatKit({
 
 Configure the agent to [stop at the client tool](update-client-during-response.md#define-a-client-tool-in-your-agent).
 Use a `ClientToolThreadStore` so the server can claim the callback atomically.
-ChatKit sends the echoed item ID and result back to the server. In the
-`ClientToolTurn` branch of `respond`, pass the keyword arguments returned by
-`prepare_client_tool_run` to the next agent run.
-[Build the next model request](update-client-during-response.md#build-the-next-model-request)
+ChatKit sends the echoed item ID and result to the server, which resumes the recorded
+invocation and retains the native tool result for subsequent questions.
+[Browser tools](update-client-during-response.md#call-client-tools-mid-inference)
 
-## Inject extra context as model input item
+## Provide application context on each turn
 
-You can also inject context directly as an extra model input item when you build the request.
-
-### Add a dedicated context item
-
-Before running your agent, prepend a short, structured context item describing app/user state:
-
-```python
-from openai.types.responses import EasyInputMessageParam
-
-
-extra_context = EasyInputMessageParam(
-    type="message",
-    role="user",
-    content=(
-        "<APP_CONTEXT>\n"
-        f"user_id: {context.user_id}\n"
-        f"org_id: {context.org_id}\n"
-        f"plan: {context.plan}\n"
-        "</APP_CONTEXT>"
-    ),
-)
-
-input_items = [extra_context, *input_items]
-```
-
-Pair this with a short system prompt telling the model how to interpret the `<APP_CONTEXT>` block.
-
-### Combine ids + tools
-
-A useful pattern is to combine a lightweight context item with a follow-up tool call:
-
-1. Add an input item that contains a stable id or handle:
-
-   ```python
-   from openai.types.responses import EasyInputMessageParam
-
-   extra_context = EasyInputMessageParam(
-       type="message",
-       role="user",
-       content=f"<WORKSPACE_REF id={workspace.id} />",
-   )
-   input_items = [extra_context, *input_items]
-   ```
-
-2. Provide a tool (server or client) that can fetch the full details when needed:
-
-   ```python
-   @function_tool(description_override="Fetch full workspace details.")
-   async def fetch_workspace(ctx: RunContextWrapper[AgentContext], id: str):
-       workspace = await load_workspace(id, ctx.context.request_context)
-       return {
-           "id": workspace.id,
-           "features": workspace.feature_flags,
-           "limits": workspace.limits,
-       }
-   ```
-
-3. In your prompt, tell the model:
-
-   - The `<WORKSPACE_REF>` tag carries the id it should use.
-   - It should call `fetch_workspace` when it needs more detail instead of guessing.
-
-This keeps your model inputs compact while still giving the model a reliable way to pull detailed context on demand.
-
-
+Use an SDK agent with dynamic instructions when the model needs trusted
+request-scoped guidance. Use an authorized function tool for changing data.
+The server retains the tool call and its result privately after the exchange
+completes. [Model memory](../concepts/model-memory.md)

@@ -28,10 +28,9 @@ that archive.
 openai-chatkit = { url = "https://github.com/michaelgiraldo/chatkit-python/archive/COMMIT_SHA.tar.gz" }
 ```
 
-Choose extras for the pinned version. On the maintained branch, add `agents`
-for the Agents SDK responder, `openai` for standalone OpenAI input conversion,
-`fastapi` for the HTTP adapter, `sqlite` for the packaged SQLite store, and
-`templates` for loading exported `.widget` files.
+For the released Turnspan 14 wheel, add `agents`, `fastapi`, or `sqlite` to your dependency extras as needed. In the development
+checkout, Agents SDK is a core dependency. Use `fastapi` for the HTTP adapter,
+`sqlite` for the packaged store and `templates` for exported widget files.
 
 Refresh the lock and install it with Python 3.14.
 
@@ -80,7 +79,7 @@ turnspan_checkout=/absolute/path/to/turnspan
 candidate_env="$(mktemp -d)/venv"
 UV_PROJECT_ENVIRONMENT="$candidate_env" uv sync --locked
 uv pip install --python "$candidate_env/bin/python" --no-deps --reinstall --editable "$turnspan_checkout"
-"$candidate_env/bin/python" -c 'import chatkit; print(chatkit.__file__)'
+"$candidate_env/bin/python" -c 'import turnspan; print(turnspan.__file__)'
 "$candidate_env/bin/python" -m pytest
 ```
 
