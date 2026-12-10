@@ -16,6 +16,8 @@ from agents import (
     RunResultStreaming,
     StreamEvent,
     ToolCallOutputItem,
+    ToolInputGuardrailTripwireTriggered,
+    ToolOutputGuardrailTripwireTriggered,
 )
 from openai.types.responses import ResponseFunctionToolCall
 from pydantic import (
@@ -44,14 +46,13 @@ from .errors import BaseStreamError, ErrorCode, StreamError
 from .events import (
     ThreadItemAddedEvent,
     ThreadItemDoneEvent,
-    ThreadItemRemovedEvent,
     ThreadItemReplacedEvent,
     ThreadItemUpdatedEvent,
     ThreadStreamEvent,
     WorkflowTaskAdded,
     WorkflowTaskUpdated,
 )
-from .logger import logger
+from .logger import log_failure
 from .models import (
     AssistantMessageContent,
     AssistantMessageItem,
@@ -66,6 +67,7 @@ from .turns import (
     ClientToolContinuation,
     ClientToolRequest,
     PersistWorkflow,
+    _RejectedAgentOutput,
     _RunEvent,
 )
 
@@ -312,6 +314,7 @@ async def stream_agent_response(
     *,
     converter: ResponseStreamConverter = _DEFAULT_RESPONSE_STREAM_CONVERTER,
     delivery: Literal["streaming", "reviewed_text"] = "streaming",
+    turn_id: str | None = None,
 ) -> AsyncGenerator[_RunEvent]:
     """
     Convert a streamed Agents SDK run into ChatKit thread stream events.
@@ -328,6 +331,7 @@ async def stream_agent_response(
         delivery: Stream events immediately, or publish only the final string after its
             Agents SDK output guardrails pass. Reviewed text excludes intermediate events,
             annotations, app UI events and browser tool handoffs.
+        turn_id: The durable turn identifier for cleanup diagnostics.
 
     Returns:
         An async iterator that yields thread stream events representing the run result.
@@ -343,11 +347,13 @@ async def stream_agent_response(
         cancel_requested = True
         try:
             result.cancel()
-        except Exception, asyncio.CancelledError:
-            logger.exception("Failed to cancel the Agents SDK run")
+        except (Exception, asyncio.CancelledError) as error:
+            log_failure("cancel_agent_run", error, turn_id=turn_id)
 
     merged_events = _merge_generators(model_events, queue_iterator, on_abort=cancel_run)
+    cleanup_streams: tuple[AsyncIterator, ...] = (merged_events, model_events)
     reviewed_phases: dict[str, AssistantMessagePhase] = {}
+    produced_items: set[str] = set()
     try:
         if delivery == "reviewed_text":
             # SDK guardrails check the final output, not every event emitted on the way.
@@ -359,14 +365,25 @@ async def stream_agent_response(
         elif delivery == "streaming":
             async with aclosing(
                 _stream_agent_response(
-                    context, merged_events, queue_iterator, converter
+                    context, merged_events, queue_iterator, converter, produced_items
                 )
             ) as events:
                 async for event in events:
                     yield event
         else:
             raise ValueError("Unknown Agents response delivery mode.")
+        # The merge has drained. If the final close itself fails, propagate it
+        # without closing the same producer a second time.
+        cleanup_streams = ()
         await _close_stream(model_events)
+        # The SDK ends its iterator normally if its own run task was cancelled.
+        # A cancelled browser read has already exited through the exception path.
+        if result.run_loop_task is not None and result.run_loop_task.done():
+            try:
+                result.run_loop_task.result()
+            except asyncio.CancelledError as error:
+                log_failure("run_agent", error, turn_id=turn_id)
+                raise StreamError(ErrorCode.STREAM_ERROR) from None
         if result.interruptions:
             if context._client_tool_request is not None:
                 raise ValueError("A paused run cannot also hand off a browser tool.")
@@ -396,11 +413,21 @@ async def stream_agent_response(
     except BaseException as error:
         cancel_run()
         context._events.shutdown(immediate=True)
-        for stream in (merged_events, model_events):
+        for stream in cleanup_streams:
             try:
                 await _close_stream(stream)
-            except Exception, asyncio.CancelledError:
-                logger.exception("Failed to close an agent event stream")
+            except (Exception, asyncio.CancelledError) as cleanup_error:
+                log_failure("close_agent_stream", cleanup_error, turn_id=turn_id)
+        if isinstance(
+            error,
+            (
+                InputGuardrailTripwireTriggered,
+                OutputGuardrailTripwireTriggered,
+                ToolInputGuardrailTripwireTriggered,
+                ToolOutputGuardrailTripwireTriggered,
+            ),
+        ):
+            raise _RejectedAgentOutput(error, produced_items) from error
         if delivery == "reviewed_text" and isinstance(error, BaseStreamError):
             # Error messages from checks and provider callbacks can contain the candidate.
             raise StreamError(
@@ -414,8 +441,8 @@ async def _stream_agent_response(
     events: AsyncIterator[StreamEvent | _EventWrapper],
     queue_iterator: _AsyncQueueIterator,
     converter: ResponseStreamConverter,
+    produced_items: set[str],
 ) -> AsyncGenerator[_RunEvent]:
-    produced_items: set[str] = set()
     output = _StreamedOutput(context, converter, produced_items)
     streaming_thought: _StreamingThoughtTracker | None = None
 
@@ -535,16 +562,9 @@ async def _stream_agent_response(
             elif (update_event := await output.handle(event)) is not None:
                 yield update_event
 
-    except BaseException as error:
+    except BaseException:
         if context.workflow_item and search_progress.has_tasks(context.workflow_item):
             context.workflow_item = None
-        if isinstance(
-            error, (InputGuardrailTripwireTriggered, OutputGuardrailTripwireTriggered)
-        ):
-            # Discard queued app events after a guardrail stops the provider.
-            context._events.shutdown(immediate=True)
-            for item_id in produced_items:
-                yield ThreadItemRemovedEvent(item_id=item_id)
         raise
 
     if context._client_tool_conflict:

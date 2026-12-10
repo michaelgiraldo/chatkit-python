@@ -466,7 +466,7 @@ async def test_add_structured_input_treats_omitted_answers_as_skipped():
         assert details_answer.skipped
 
 
-async def test_add_structured_input_ignores_unknown_answer_ids():
+async def test_add_structured_input_ignores_unknown_answer_ids(caplog):
     async def responder(turn: Turn[RequestContext]) -> AsyncIterator[ThreadStreamEvent]:
         thread = turn.thread
         if isinstance(turn.input, UserMessageTurn):
@@ -511,7 +511,7 @@ async def test_add_structured_input_ignores_unknown_answer_ids():
                             "details": StructuredInputAnswerSubmission(
                                 values=["Please include group work."]
                             ),
-                            "unknown": StructuredInputAnswerSubmission(
+                            "PRIVATE_QUESTION_KEY": StructuredInputAnswerSubmission(
                                 values=["ignored"]
                             ),
                         },
@@ -527,6 +527,8 @@ async def test_add_structured_input_ignores_unknown_answer_ids():
         answer = replaced_event.item.inputs[0].answer
         assert answer is not None
         assert answer.values == ["Please include group work."]
+        assert "1 unknown" in caplog.text
+        assert "PRIVATE_QUESTION_KEY" not in caplog.text
 
 
 async def test_add_structured_input_truncates_extra_single_choice_values():

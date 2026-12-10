@@ -1,8 +1,9 @@
 import asyncio
 import base64
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import UTC, datetime
-from types import MappingProxyType
+from types import MappingProxyType, TracebackType
 from typing import (
     Any,
     Literal,
@@ -14,8 +15,10 @@ from uuid import uuid4
 from agents import Agent, RunConfig
 
 from turnspan.errors import (
+    BaseStreamError,
     CustomStreamError,
     InvalidOperationError,
+    InvalidRequestError,
     StreamError,
     UnsupportedOperationError,
 )
@@ -28,7 +31,7 @@ from ._browser_output import (
 )
 from ._client_tools import require_client_tool_store
 from ._reply_events import reply_events, widget_root
-from ._stream import _close_stream, _closing_stream
+from ._stream import _close_after_error, _close_stream, _closing_stream
 from ._turn_events import stream_error_event
 from ._turn_execution import finish_turn, run_turn
 from ._turn_stream import pull_turn_events
@@ -50,7 +53,7 @@ from .events import (
     ThreadStreamEvent,
     ThreadUpdatedEvent,
 )
-from .logger import logger
+from .logger import log_failure, logger
 from .models import (
     AssistantMessageItem,
     Attachment,
@@ -111,6 +114,25 @@ type SyncActionHandler[TContext] = Callable[
 ]
 
 
+@contextmanager
+def _report_operation_errors(operation: str) -> Iterator[None]:
+    """Record unexpected failures before returning a reply or opening a stream."""
+    try:
+        yield
+    except (
+        BaseStreamError,
+        ConflictError,
+        NotFoundError,
+        InvalidOperationError,
+        InvalidRequestError,
+        UnsupportedOperationError,
+    ):
+        raise
+    except Exception as error:
+        log_failure(operation, error)
+        raise
+
+
 class StreamingResult(AsyncIterator[ThreadStreamEvent]):
     """A single-owner stream. Accepted turns expose their thread and turn IDs."""
 
@@ -135,16 +157,24 @@ class StreamingResult(AsyncIterator[ThreadStreamEvent]):
     def final_state(self) -> TurnState | None:
         """The state returned by turn persistence when the stream ends or closes.
 
-        This is also `None` if the request never accepted a turn or its record
-        was deleted before finalization.
+        This is `None` before settlement, when no turn was accepted, when
+        its record was deleted, or when storage could not confirm the outcome.
         """
         return self._final_state
 
     async def __aenter__(self) -> Self:
         return self
 
-    async def __aexit__(self, *_exc: object) -> None:
-        await self.aclose()
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        if exc is None:
+            await self.aclose()
+        else:
+            await _close_after_error(self, turn_id=self.turn_id)
 
     async def __anext__(self) -> ThreadStreamEvent:
         if self._closed:
@@ -312,6 +342,7 @@ class Server[TContext = Any]:
                     lambda: reply_events(handler(turn), self.store, turn),
                     changed,
                     require_current,
+                    turn_id=turn.id,
                 )
             ) as events:
                 async for event in events:
@@ -341,9 +372,10 @@ class Server[TContext = Any]:
         """
         store = _require_approval_store(self.store)
         review = MappingProxyType(dict(decisions))
-        receipt = await store.claim_approval(
-            thread_id, approval_turn_id, review, context, next_turn_id=uuid4().hex
-        )
+        with _report_operation_errors("claim_approval"):
+            receipt = await store.claim_approval(
+                thread_id, approval_turn_id, review, context, next_turn_id=uuid4().hex
+            )
         self._notify_local_responses(thread_id)
         return receipt
 
@@ -352,8 +384,9 @@ class Server[TContext = Any]:
     ) -> StreamingResult:
         """Open an accepted approval successor in the caller's thread scope."""
         store = _require_approval_store(self.store)
-        thread = await store.load_thread(thread_id, context)
-        approval = await store.load_accepted_approval(thread_id, turn_id, context)
+        with _report_operation_errors("load_accepted_approval"):
+            thread = await store.load_thread(thread_id, context)
+            approval = await store.load_accepted_approval(thread_id, turn_id, context)
         return self._respond_to_turn(Turn(thread, approval, context, turn_id))
 
     async def resume_approval(
@@ -419,17 +452,18 @@ class Server[TContext = Any]:
         self, operation: operations.Operation, context: TContext
     ) -> StreamingResult | BrowserReply:
         """Execute a typed conversation operation."""
-        if not operations.is_streaming_operation(operation):
-            return await self._process_non_streaming(operation, context)
-        try:
-            return await self._prepare_streaming(operation, context)
-        except (CustomStreamError, StreamError) as error:
-            event = stream_error_event(error)
+        with _report_operation_errors(type(operation).__name__):
+            if not operations.is_streaming_operation(operation):
+                return await self._process_non_streaming(operation, context)
+            try:
+                return await self._prepare_streaming(operation, context)
+            except (CustomStreamError, StreamError) as error:
+                event = stream_error_event(error)
 
-            async def rejection() -> AsyncIterator[ThreadStreamEvent]:
-                yield event
+                async def rejection() -> AsyncIterator[ThreadStreamEvent]:
+                    yield event
 
-            return StreamingResult(rejection())
+                return StreamingResult(rejection())
 
     async def _process_non_streaming(
         self, request: operations.ImmediateOperation, context: TContext
@@ -721,9 +755,8 @@ class Server[TContext = Any]:
         submitted_question_ids = set(submission.answers)
         unknown_question_ids = submitted_question_ids.difference(questions_by_id)
         if unknown_question_ids:
-            unknown = ", ".join(sorted(unknown_question_ids))
             logger.warning(
-                f"Structured input item {item.id} received unknown question id(s), ignoring: {unknown}"
+                "Ignored %d unknown form question IDs", len(unknown_question_ids)
             )
 
         for question in updated_item.inputs:

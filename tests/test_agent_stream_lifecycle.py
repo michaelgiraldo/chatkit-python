@@ -182,7 +182,10 @@ async def test_interrupting_agent_response_cancels_runner_before_closing_events(
     )
 
 
-async def test_agent_response_preserves_model_error_if_cleanup_fails():
+@pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
+async def test_agent_response_preserves_model_error_if_cleanup_fails(
+    delivery: Literal["streaming", "reviewed_text"], caplog: pytest.LogCaptureFixture
+):
     original = RuntimeError("model stream failed")
 
     class ModelEvents(AsyncIterator[StreamEvent]):
@@ -198,6 +201,51 @@ async def test_agent_response_preserves_model_error_if_cleanup_fails():
     result.stream_events.return_value = ModelEvents()
 
     with pytest.raises(RuntimeError) as caught:
-        await anext(stream_agent_response(_agent_context(), result))
+        await anext(
+            stream_agent_response(
+                _agent_context(), result, delivery=delivery, turn_id="turn_test"
+            )
+        )
     assert caught.value is original
     result.cancel.assert_called_once_with()
+    diagnostics = [record for record in caplog.records if record.name == "turnspan"]
+    assert [record.__dict__["turnspan_operation"] for record in diagnostics] == [
+        "cancel_agent_run",
+        "close_agent_stream",
+    ]
+    assert all(
+        record.__dict__["turnspan_error_type"] == "ValueError"
+        and record.__dict__["turnspan_turn_id"] == "turn_test"
+        for record in diagnostics
+    )
+    assert all(record.exc_info is None for record in diagnostics)
+    assert "model stream failed" not in caplog.text
+    assert "close failed" not in caplog.text
+    assert "cancel failed" not in caplog.text
+
+
+@pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
+async def test_agent_stream_does_not_retry_a_failed_close(
+    delivery: Literal["streaming", "reviewed_text"],
+):
+    class ModelEvents(AsyncIterator[StreamEvent]):
+        calls = 0
+
+        async def __anext__(self) -> StreamEvent:
+            raise StopAsyncIteration
+
+        async def aclose(self) -> None:
+            self.calls += 1
+            raise OSError("synthetic close failure")
+
+    events = ModelEvents()
+    result = Mock(spec=RunResultStreaming)
+    result.stream_events.return_value = events
+    result.is_complete = True
+    context = _agent_context()
+
+    with pytest.raises(OSError, match="synthetic close failure"):
+        await anext(stream_agent_response(context, result, delivery=delivery))
+    assert events.calls == 1
+    with pytest.raises(asyncio.QueueShutDown):
+        await context.emit(ProgressUpdateEvent(text="Already closed"))

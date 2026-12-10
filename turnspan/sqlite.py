@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import sqlite3
 from collections.abc import Callable, Mapping
 from contextlib import closing, suppress
@@ -25,7 +26,7 @@ from turnspan.attachments import (
     bind_attachment,
 )
 from turnspan.errors import InvalidOperationError
-from turnspan.logger import logger
+from turnspan.logger import log_failure
 from turnspan.memory import ModelHistory
 from turnspan.models import (
     AssistantMessageItem,
@@ -127,8 +128,8 @@ async def _run_sqlite[T](
                         )
                     )
             except Exception as error:
-                logger.warning(
-                    "SQLite work failed during cancellation (%s)", type(error).__name__
+                log_failure(
+                    "settle_cancelled_sqlite_work", error, level=logging.WARNING
                 )
         raise
 
@@ -149,6 +150,8 @@ _ATTACHMENT_RECORD = TypeAdapter[AttachmentRecord](AttachmentRecord)
 _APPROVAL_DECISIONS = TypeAdapter(dict[str, bool])
 _MODEL_ITEMS = TypeAdapter(list[dict[str, JsonValue]])
 _SCHEMA_VERSION = 2
+# Bound the extra pagination lookahead row to a SQLite signed integer.
+_SQLITE_MAX_INTEGER = 2**63 - 1
 
 
 class SQLiteThreadStore[TContext: UserContext](
@@ -1014,7 +1017,7 @@ class SQLiteThreadStore[TContext: UserContext](
                 params.extend((created_after, after))
 
             query += f" ORDER BY created_at {order}, id {order} LIMIT ?"
-            params.append(limit + 1)
+            params.append(min(limit + 1, _SQLITE_MAX_INTEGER))
 
             items_cursor = conn.execute(query, params)
             items = [
@@ -1062,7 +1065,7 @@ class SQLiteThreadStore[TContext: UserContext](
                 query += f" AND (created_at, id) {comparison} (?, ?)"
                 params.extend((created_after, after))
             query += f" ORDER BY created_at {order}, id {order} LIMIT ?"
-            params.append(limit + 1)
+            params.append(min(limit + 1, _SQLITE_MAX_INTEGER))
             threads_cursor = conn.execute(query, params).fetchall()
             result = []
             for data in threads_cursor:
@@ -1614,8 +1617,7 @@ class SQLiteThreadStore[TContext: UserContext](
                 (thread_id, context.user_id),
             )
 
-    @_on_worker
-    def delete_thread_item(
+    async def delete_thread_item(
         self,
         thread_id: str,
         item_id: str,
@@ -1623,11 +1625,25 @@ class SQLiteThreadStore[TContext: UserContext](
         *,
         turn_id: str | None = None,
     ) -> None:
+        await self.delete_thread_items(thread_id, (item_id,), context, turn_id=turn_id)
+
+    @_on_worker
+    def delete_thread_items(
+        self,
+        thread_id: str,
+        item_ids: tuple[str, ...],
+        context: TContext,
+        *,
+        turn_id: str | None = None,
+    ) -> None:
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             self._require_running_turn(conn, thread_id, context.user_id, turn_id)
-            self._cancel_pending_callbacks(conn, thread_id, context.user_id, item_id)
-            conn.execute(
-                "DELETE FROM items WHERE id = ? AND thread_id = ? AND user_id = ?",
-                (item_id, thread_id, context.user_id),
-            )
+            for item_id in item_ids:
+                self._cancel_pending_callbacks(
+                    conn, thread_id, context.user_id, item_id
+                )
+                conn.execute(
+                    "DELETE FROM items WHERE id = ? AND thread_id = ? AND user_id = ?",
+                    (item_id, thread_id, context.user_id),
+                )

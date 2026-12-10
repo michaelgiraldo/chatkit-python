@@ -1,6 +1,7 @@
 import asyncio
+import sqlite3
 from collections.abc import AsyncIterator
-from contextlib import aclosing
+from contextlib import aclosing, closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -20,8 +21,11 @@ from agents import (
     StreamEvent,
     ToolCallItem,
     ToolCallOutputItem,
+    ToolGuardrailFunctionOutput,
     Usage,
     function_tool,
+    tool_input_guardrail,
+    tool_output_guardrail,
 )
 from agents.testing import ScriptedModel, assistant_message, function_call
 from agents.tool_context import ToolContext
@@ -59,9 +63,11 @@ from turnspan.agents import AgentContext, accumulate_text
 from turnspan.events import (
     AssistantMessageContentPartAnnotationAdded,
     ClientEffectEvent,
+    ErrorEvent,
     ProgressUpdateEvent,
     ThreadItemAddedEvent,
     ThreadItemDoneEvent,
+    ThreadItemRemovedEvent,
     ThreadItemReplacedEvent,
     ThreadItemUpdatedEvent,
     WorkflowTaskAdded,
@@ -85,7 +91,7 @@ from turnspan.models import (
     WorkflowItem,
 )
 from turnspan.server import Server, StreamingResult
-from turnspan.turns import PersistWorkflow, TurnState
+from turnspan.turns import PersistWorkflow, TurnState, _RejectedAgentOutput
 from turnspan.widgets import Card, Text
 
 thread, mock_store = make_thread_and_store()
@@ -744,8 +750,179 @@ async def test_tool_cannot_publish_an_assistant_message_as_a_ui_effect():
     assert context._events.empty()
 
 
+async def _open_preview_turn(store: SQLiteStore, stage: str):
+    published = asyncio.Event()
+
+    @function_tool
+    async def preview(ctx: RunContextWrapper[AgentContext]) -> str:
+        """Show a synthetic preview."""
+        await ctx.context.stream_widget(Card(children=[]))
+        await ctx.context.stream_widget(Card(children=[]))
+        return "Preview ready"
+
+    async def reject(_data):
+        await published.wait()
+        return ToolGuardrailFunctionOutput.raise_exception()
+
+    @function_tool(
+        tool_input_guardrails=[tool_input_guardrail(reject)]
+        if stage == "tool_input"
+        else [],
+        tool_output_guardrails=[tool_output_guardrail(reject)]
+        if stage == "tool_output"
+        else [],
+    )
+    def verify() -> str:
+        """Check the preview."""
+        return "Synthetic result"
+
+    server = Server(
+        Agent(
+            name="Preview",
+            model=ScriptedModel([
+                [function_call("preview", {}, call_id="call_preview")],
+                [function_call("verify", {}, call_id="call_verify")],
+            ]),
+            tools=[preview, verify],
+        ),
+        store=store,
+        run_config=RunConfig(tracing_disabled=True),
+    )
+    stream = await server.process(create_thread(), DEFAULT_CONTEXT)
+    assert isinstance(stream, StreamingResult) and stream.thread_id and stream.turn_id
+    widget_ids = []
+    async with asyncio.timeout(5):
+        async for event in stream:
+            if isinstance(event, ThreadItemDoneEvent) and isinstance(
+                event.item, WidgetItem
+            ):
+                widget_ids.append(event.item.id)
+                if len(widget_ids) == 2:
+                    published.set()
+                    break
+    assert len(widget_ids) == 2
+    return stream, widget_ids
+
+
+@pytest.mark.parametrize("stage", ["tool_input", "tool_output"])
+@pytest.mark.parametrize("close_on_removal", [False, True])
+async def test_tool_tripwire_retracts_published_widgets(
+    tmp_path: Path, stage: str, close_on_removal: bool, caplog: pytest.LogCaptureFixture
+):
+    path = tmp_path / "preview.sqlite"
+    stream, widget_ids = await _open_preview_turn(SQLiteStore(path), stage)
+    assert stream.thread_id and stream.turn_id
+    events = []
+    async with asyncio.timeout(5), stream:
+        async for event in stream:
+            events.append(event)
+            if close_on_removal and isinstance(event, ThreadItemRemovedEvent):
+                break
+
+    assert isinstance(events[0], ThreadItemRemovedEvent)
+    if not close_on_removal:
+        assert isinstance(events[-1], ErrorEvent)
+        assert set(widget_ids) == {
+            e.item_id for e in events if isinstance(e, ThreadItemRemovedEvent)
+        }
+    assert stream.final_state is TurnState.FAILED
+    restarted = SQLiteStore(path)
+    saved = await restarted.load_thread_items(
+        stream.thread_id, None, 10, "asc", DEFAULT_CONTEXT
+    )
+    assert [item.type for item in saved.data] == ["user_message"]
+    assert (
+        await restarted.load_turn_state(
+            stream.thread_id, stream.turn_id, DEFAULT_CONTEXT
+        )
+        is TurnState.FAILED
+    )
+    expected = (
+        "ToolInputGuardrailTripwireTriggered"
+        if stage == "tool_input"
+        else "ToolOutputGuardrailTripwireTriggered"
+    )
+    assert any(
+        getattr(r, "turnspan_operation", None) == "agent_guardrail"
+        and r.__dict__["turnspan_error_type"] == expected
+        and r.__dict__["turnspan_turn_id"] == stream.turn_id
+        for r in caplog.records
+    )
+
+
+async def test_interrupted_guardrail_retraction_settles_the_batch(tmp_path: Path):
+    started = asyncio.Event()
+
+    class ObservedStore(SQLiteStore):
+        async def delete_thread_items(
+            self, thread_id, item_ids, context, *, turn_id=None
+        ):
+            started.set()
+            await super().delete_thread_items(
+                thread_id, item_ids, context, turn_id=turn_id
+            )
+
+    path = tmp_path / "preview.sqlite"
+    stream, _ = await _open_preview_turn(ObservedStore(path), "tool_output")
+    assert stream.thread_id and stream.turn_id
+    async with asyncio.timeout(5), stream:
+        with closing(sqlite3.connect(path)) as peer:
+            peer.execute("BEGIN IMMEDIATE")
+            read = asyncio.create_task(anext(stream))
+            try:
+                await started.wait()
+                read.cancel()
+                await asyncio.sleep(0)
+            finally:
+                peer.rollback()
+            with pytest.raises(asyncio.CancelledError):
+                await read
+    restarted = SQLiteStore(path)
+    saved = await restarted.load_thread_items(
+        stream.thread_id, None, 10, "asc", DEFAULT_CONTEXT
+    )
+    assert [item.type for item in saved.data] == ["user_message"]
+    assert (
+        await restarted.load_turn_state(
+            stream.thread_id, stream.turn_id, DEFAULT_CONTEXT
+        )
+        is TurnState.FAILED
+    )
+
+
+async def test_failed_guardrail_retraction_rolls_back_and_reports_storage_error(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    path = tmp_path / "preview.sqlite"
+    stream, widget_ids = await _open_preview_turn(SQLiteStore(path), "tool_input")
+    assert stream.thread_id
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("""CREATE TRIGGER fail_second_removal BEFORE DELETE ON items
+                   WHEN (SELECT COUNT(*) FROM items) = 2
+                   BEGIN SELECT RAISE(ABORT, 'private storage detail'); END""")
+    async with asyncio.timeout(5), stream:
+        events = [event async for event in stream]
+    assert len(events) == 1 and isinstance(events[0], ErrorEvent)
+    assert stream.final_state is TurnState.FAILED
+    saved = await SQLiteStore(path).load_thread_items(
+        stream.thread_id, None, 10, "asc", DEFAULT_CONTEXT
+    )
+    assert {item.id for item in saved.data if isinstance(item, WidgetItem)} == set(
+        widget_ids
+    )
+    assert "private storage detail" not in caplog.text
+    assert any(
+        getattr(r, "turnspan_operation", None) == "retract_agent_output"
+        and r.__dict__["turnspan_error_type"] == "IntegrityError"
+        and r.__dict__["turnspan_turn_id"] == stream.turn_id
+        for r in caplog.records
+    )
+
+
 @pytest.mark.parametrize("throw_guardrail", ["input", "output"])
-async def test_stream_agent_response_yields_item_removed_event(throw_guardrail):
+async def test_agent_tripwire_identifies_only_items_from_the_rejected_run(
+    throw_guardrail,
+):
     previous = WorkflowItem(
         id="saved_workflow",
         thread_id=thread.id,
@@ -816,19 +993,13 @@ async def test_stream_agent_response_yields_item_removed_event(throw_guardrail):
     else:
         result.throw_output_guardrails()
 
-    try:
-        async for event in iterator:
-            events.append(event)
-        assert False, "Guardrail should have been thrown from stream_agent_response"
-    except InputGuardrailTripwireTriggered, OutputGuardrailTripwireTriggered:
-        pass
-    except Exception as e:
-        assert False, f"Unexpected exception: {e}"
-
-    deleted_item_ids = {
-        event.item_id for event in events if event.type == "thread.item.removed"
-    }
-    assert deleted_item_ids == {"message_id", "2", "3"}
+    with pytest.raises(_RejectedAgentOutput) as stopped:
+        await all_events(iterator)
+    assert isinstance(
+        stopped.value.reason,
+        (InputGuardrailTripwireTriggered, OutputGuardrailTripwireTriggered),
+    )
+    assert set(stopped.value.item_ids) == {"message_id", "2", "3"}
     assert any(
         isinstance(event, ThreadItemReplacedEvent) and event.item.id == previous.id
         for event in events

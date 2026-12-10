@@ -6,8 +6,14 @@ from typing import TYPE_CHECKING
 
 from ._stream import _closing_stream
 from ._turn_events import deliver_turn_events
-from .events import ErrorEvent, ThreadItemReplacedEvent, ThreadStreamEvent
-from .logger import logger
+from .errors import ErrorCode
+from .events import (
+    ErrorEvent,
+    ThreadItemRemovedEvent,
+    ThreadItemReplacedEvent,
+    ThreadStreamEvent,
+)
+from .logger import log_failure
 from .store import ConflictError, NotFoundError, ThreadStore, TurnSupersededError
 from .turns import (
     ApprovalTurn,
@@ -16,6 +22,7 @@ from .turns import (
     Turn,
     TurnOutcome,
     TurnState,
+    _RejectedAgentOutput,
 )
 
 if TYPE_CHECKING:
@@ -34,6 +41,9 @@ async def finish_turn[TContext](
     except NotFoundError:
         # Deleting a thread also removes its turn records.
         return None
+    except Exception as error:
+        log_failure("finish_turn", error, turn_id=turn_id)
+        raise
 
 
 async def run_turn[TContext](
@@ -60,6 +70,11 @@ async def run_turn[TContext](
             if await read_state() is not TurnState.ACCEPTED:
                 return
         raise
+    except Exception as error:
+        log_failure("start_turn", error, turn_id=turn_id)
+        raise
+
+    propagating_error = False
     try:
         for event in initial_events or ():
             await server.store.require_current_turn(thread.id, turn_id, context)
@@ -74,28 +89,64 @@ async def run_turn[TContext](
                 form_update=form_update,
             )
         ) as events:
-            async for event in events:
-                if isinstance(event, ErrorEvent):
-                    outcome = TurnOutcome.FAILED
-                yield event
+            try:
+                async for event in events:
+                    if isinstance(event, ErrorEvent):
+                        outcome = TurnOutcome.FAILED
+                    yield event
+            except _RejectedAgentOutput as rejection:
+                outcome = TurnOutcome.FAILED
+                log_failure("agent_guardrail", rejection.reason, turn_id=turn_id)
+                if rejection.item_ids:
+                    try:
+                        await server.store.delete_thread_items(
+                            thread.id, rejection.item_ids, context, turn_id=turn_id
+                        )
+                    except NotFoundError, TurnSupersededError:
+                        raise
+                    except Exception as error:
+                        log_failure("retract_agent_output", error, turn_id=turn_id)
+                    else:
+                        for item_id in rejection.item_ids:
+                            await server.store.require_current_turn(
+                                thread.id, turn_id, context
+                            )
+                            yield ThreadItemRemovedEvent(item_id=item_id)
+                await server.store.require_current_turn(thread.id, turn_id, context)
+                yield ErrorEvent(code=ErrorCode.STREAM_ERROR, allow_retry=True)
     except TurnSupersededError, NotFoundError:
         outcome = TurnOutcome.SUPERSEDED
     except asyncio.CancelledError, GeneratorExit:
+        propagating_error = True
         # A client may close as soon as it receives the error event.
         if outcome is not TurnOutcome.FAILED:
             outcome = TurnOutcome.CANCELLED
         raise
-    except Exception:
+    except Exception as error:
+        propagating_error = True
+        log_failure("run_turn", error, turn_id=turn_id)
         outcome = TurnOutcome.FAILED
         raise
     finally:
-        state = await settle(outcome)
-        if state is None or state is TurnState.SUPERSEDED:
-            outcome = TurnOutcome.SUPERSEDED
-        elif state in (TurnState.COMPLETED, TurnState.WAITING):
-            outcome = TurnOutcome(state.value)
         try:
-            if server._on_turn_finished is not None:
-                await server._on_turn_finished(turn, outcome)
+            state = await settle(outcome)
         except Exception:
-            logger.exception("Error in on_turn_finished")
+            # The store reported its finish error. A second failure must not
+            # replace the exception or cancellation already returning to the caller.
+            if not propagating_error:
+                raise
+        else:
+            if state is None or state is TurnState.SUPERSEDED:
+                outcome = TurnOutcome.SUPERSEDED
+            elif state in (
+                TurnState.COMPLETED,
+                TurnState.WAITING,
+                TurnState.FAILED,
+                TurnState.CANCELLED,
+            ):
+                outcome = TurnOutcome(state.value)
+            if server._on_turn_finished is not None:
+                try:
+                    await server._on_turn_finished(turn, outcome)
+                except Exception as error:
+                    log_failure("on_turn_finished", error, turn_id=turn_id)

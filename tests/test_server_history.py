@@ -2,8 +2,10 @@ import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import ValidationError
 
 from tests._types import RequestContext
 from tests.helpers.mock_store import SQLiteStore
@@ -1127,3 +1129,64 @@ async def test_custom_id_generators_on_server():
             if e.type == "thread.item.done" and e.item.type == "user_message"
         )
         assert user_message.id == "message_custom_2_thr_custom_1"
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("expected_error", [True, False])
+async def test_dispatch_reports_unexpected_failures_only(
+    monkeypatch, caplog, streaming, expected_error
+):
+    error = (
+        NotFoundError("private store detail")
+        if expected_error
+        else OSError("private store detail")
+    )
+    with make_server() as server:
+        monkeypatch.setattr(server.store, "load_thread", AsyncMock(side_effect=error))
+        operation = (
+            ThreadAddUserMessageParams(
+                thread_id="private thread",
+                input=UserMessageInput(
+                    content=[UserMessageTextContent(text="private input")],
+                    attachments=[],
+                    inference_options=InferenceOptions(),
+                ),
+            )
+            if streaming
+            else ThreadGetByIdParams(thread_id="private thread")
+        )
+        with pytest.raises(type(error)) as raised:
+            await server.execute(operation, DEFAULT_CONTEXT)
+    assert raised.value is error
+    failures = [r for r in caplog.records if r.name == "turnspan"]
+    if expected_error:
+        assert not failures
+    else:
+        (record,) = failures
+        assert record.turnspan_operation == type(operation).__name__
+        assert record.turnspan_error_type == "OSError"
+        assert record.turnspan_turn_id is None
+        assert record.exc_info is None
+        assert "private" not in record.getMessage()
+
+
+@pytest.mark.parametrize("items", [False, True])
+async def test_page_limits_at_storage_boundaries(items):
+    with make_server() as server:
+        thread = ThreadMetadata(id="sample", created_at=datetime.now(UTC))
+        await server.store.begin_turn(
+            thread.id, "page-test", DEFAULT_CONTEXT, create_thread=thread
+        )
+
+        def page(limit: int | None):
+            if items:
+                return ItemsListParams(thread_id=thread.id, limit=limit)
+            return ThreadListParams(limit=limit)
+
+        with pytest.raises(ValidationError):
+            page(-1)
+        for limit in (None, 0, 1, 2**63 - 1, 2**63):
+            listing = await server.execute(page(limit), DEFAULT_CONTEXT)
+            assert isinstance(listing, Page)
+            assert len(listing.data) == (0 if items else 1)
+            assert not listing.has_more

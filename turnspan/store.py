@@ -449,6 +449,24 @@ class ThreadStore[TContext = Any](ABC):
         """
         pass
 
+    async def delete_thread_items(
+        self,
+        thread_id: str,
+        item_ids: tuple[str, ...],
+        context: TContext,
+        *,
+        turn_id: str | None = None,
+    ) -> None:
+        """Delete a batch with the same ownership and callback rules as one item.
+
+        An item already absent from this thread requires no deletion. A browser
+        can receive an item's partial output before the store records it.
+        The default deletes sequentially. Override with a single transaction
+        to retract all rejected output atomically if a write fails.
+        """
+        for item_id in item_ids:
+            await self.delete_thread_item(thread_id, item_id, context, turn_id=turn_id)
+
 
 class ClientToolThreadStore[TContext = Any](ThreadStore[TContext]):
     """Thread store that owns browser tool callbacks and their private state."""

@@ -157,6 +157,15 @@ class ApprovalRequired:
     checkpoint: ApprovalCheckpoint = field(repr=False)
 
 
+class _RejectedAgentOutput(Exception):
+    """A stopped SDK run and the browser items it has already shown."""
+
+    def __init__(self, reason: Exception, item_ids: set[str]) -> None:
+        super().__init__("Agent guardrail stopped the turn")
+        self.reason = reason
+        self.item_ids = tuple(sorted(item_ids))
+
+
 @dataclass(frozen=True, slots=True)
 class _CompletedModelReply:
     """A final SDK reply and its private exchange, ready to publish together."""

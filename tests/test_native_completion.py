@@ -1,5 +1,6 @@
 """The final browser reply, native exchange and turn state share one commit."""
 
+import asyncio
 import json
 import sqlite3
 from contextlib import closing
@@ -8,7 +9,7 @@ from typing import Literal
 
 import pytest
 from agents import Agent, GuardrailFunctionOutput, RunConfig, output_guardrail
-from agents.testing import ScriptedModel, assistant_message
+from agents.testing import ModelStep, ScriptedModel, assistant_message
 
 from tests._types import RequestContext
 from tests.helpers.mock_store import seed_thread
@@ -201,6 +202,8 @@ async def test_atomic_reply_rolls_back_if_settling_fails(
     )
     (failure,) = [entry for entry in caplog.records if entry.name == "turnspan"]
     assert "IntegrityError" in failure.getMessage()
+    assert failure.__dict__["turnspan_operation"] == "commit_model_reply"
+    assert failure.__dict__["turnspan_turn_id"] == stream.turn_id
     assert failure.exc_info is None
     assert "simulated store failure" not in caplog.text
     assert "simulated store failure" not in str(events)
@@ -254,3 +257,51 @@ async def test_embedded_agent_can_finish_before_the_widget_action(tmp_path: Path
     await run(follow)
     private = json.dumps(model.calls[1].input)
     assert "Model answer." in private and "App follow-up." not in private
+
+
+@pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
+async def test_provider_task_cancellation_marks_live_turn_failed(
+    tmp_path: Path,
+    delivery: Literal["streaming", "reviewed_text"],
+    caplog: pytest.LogCaptureFixture,
+):
+    async def interrupted(_call):
+        raise asyncio.CancelledError("private provider detail")
+
+    path = tmp_path / "interrupted.sqlite"
+    store = SQLiteThreadStore[RequestContext](path)
+    model = ScriptedModel([
+        ModelStep(responder=interrupted),
+        [assistant_message("Recovered.")],
+    ])
+    server = Server(
+        Agent(name="Agent", model=model, output_guardrails=[allow_text]),
+        store=store,
+        delivery=delivery,
+        run_config=RunConfig(tracing_disabled=True),
+    )
+    stream = await server.execute(
+        CreateThread(input=message("Interrupted question.")), OWNER
+    )
+    assert isinstance(stream, StreamingResult) and stream.thread_id
+    events = [event async for event in stream]
+    assert sum(event.type == "error" for event in events) == 1
+    assert stream.final_state is TurnState.FAILED
+    assert any(
+        getattr(record, "turnspan_operation", None) == "run_agent"
+        for record in caplog.records
+    )
+    assert "private provider detail" not in caplog.text
+    next_turn = await server.execute(
+        AddUserMessage(thread_id=stream.thread_id, input=message("Next question.")),
+        OWNER,
+    )
+    assert isinstance(next_turn, StreamingResult)
+    await run(next_turn)
+    assert model.calls[1].input == [
+        {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": "Next question."}],
+        }
+    ]

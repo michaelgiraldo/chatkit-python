@@ -1,10 +1,11 @@
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import aclosing
+from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
 from typing import Literal, cast
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import httpx2
 import pytest
@@ -39,6 +40,7 @@ from turnspan.events import (
 from turnspan.models import AssistantMessageItem, ThreadMetadata
 from turnspan.protocol import encode_message
 from turnspan.requests import ThreadGetByIdParams, ThreadsGetByIdReq
+from turnspan.server import Server
 from turnspan.store import ApprovalThreadStore, ConflictError, ThreadStore
 from turnspan.turns import (
     ApprovalCheckpoint,
@@ -447,3 +449,35 @@ async def test_cancelling_delivery_after_approval_commit_keeps_review_pending(
         await server.store.load_pending_approval(turn.thread.id, turn.id, turn.context)
         == checkpoint.pending_review_ids
     )
+
+
+@pytest.mark.parametrize("stage", ["claim_approval", "load_accepted_approval"])
+@pytest.mark.parametrize("expected", [False, True])
+async def test_approval_store_errors_at_the_python_boundary(
+    tmp_path, monkeypatch, caplog, stage, expected
+):
+    store = SQLiteStore(tmp_path / "review.sqlite3")
+    server = Server(Agent(name="review"), store=store)
+    thread = ThreadMetadata(id="thread", created_at=datetime.now(UTC))
+    await store.begin_turn(thread.id, "turn", DEFAULT_CONTEXT, create_thread=thread)
+    error = (
+        ConflictError("private decisions") if expected else OSError("private decisions")
+    )
+    monkeypatch.setattr(store, stage, AsyncMock(side_effect=error))
+    operation = (
+        server.resume_approval(thread.id, "turn", {"review": True}, DEFAULT_CONTEXT)
+        if stage == "claim_approval"
+        else server.continue_approval(thread.id, "turn", DEFAULT_CONTEXT)
+    )
+    with pytest.raises(type(error)) as caught:
+        await operation
+    assert caught.value is error
+    failures = [record for record in caplog.records if record.name == "turnspan"]
+    if expected:
+        assert not failures
+    else:
+        (failure,) = failures
+        assert failure.turnspan_operation == stage
+        assert failure.turnspan_error_type == "OSError"
+        assert failure.exc_info is None
+        assert "private decisions" not in failure.getMessage()

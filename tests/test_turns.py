@@ -487,7 +487,10 @@ async def test_interrupted_client_tool_handoff_cancels_the_callback(
         await server.consume(client_tool_callback(turn.thread.id, "example-tool"))
 
 
-async def test_disconnect_settles_in_flight_client_tool_registration(tmp_path: Path):
+@pytest.mark.parametrize("lose_registration_ack", [False, True])
+async def test_disconnect_settles_in_flight_client_tool_registration(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, lose_registration_ack: bool
+):
     started = asyncio.Event()
     release = asyncio.Event()
 
@@ -504,6 +507,8 @@ async def test_disconnect_settles_in_flight_client_tool_registration(tmp_path: P
             )
             started.set()
             await release.wait()
+            if lose_registration_ack:
+                raise OSError("private callback data")
 
     async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         yield client_tool_request(turn, "example-tool")
@@ -520,6 +525,14 @@ async def test_disconnect_settles_in_flight_client_tool_registration(tmp_path: P
     ((turn, outcome, _),) = server.finished
     assert outcome is TurnOutcome.CANCELLED
     assert isinstance(server.store, ClientToolThreadStore)
+    if lose_registration_ack:
+        (record,) = [record for record in caplog.records if record.name == "turnspan"]
+        assert record.__dict__["turnspan_operation"] == "register_client_tool_call"
+        assert (
+            record.__dict__["turnspan_error_type"] == "OSError"
+            and record.__dict__["turnspan_turn_id"] == turn.id
+        )
+        assert record.exc_info is None and "private callback data" not in caplog.text
     assert (
         await server.store.load_client_tool_status(
             turn.thread.id, "example-tool", turn.context
@@ -813,3 +826,237 @@ async def test_accepting_a_local_successor_stops_an_idle_text_producer(tmp_path:
         and isinstance(event.item, AssistantMessageItem)
         for event in delivered.result()
     )
+
+
+@pytest.mark.parametrize("fault", ["raised", "event", "disconnect"])
+async def test_callback_cleanup_failure_preserves_original_disposition(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    fault: str,
+):
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
+        yield client_tool_request(turn, "lookup")
+        if fault == "raised":
+            raise RuntimeError("private responder details")
+        yield ErrorEvent(message="Public operation failed", allow_retry=False)
+
+    server = RecordingServer(tmp_path, respond)
+
+    async def cancel(*args, **kwargs):
+        raise OSError("private storage details")
+
+    monkeypatch.setattr(server.store, "cancel_client_tool_call", cancel)
+    result = await server.open_stream(create_thread())
+    events = []
+    async with result:
+        async for event in result:
+            events.append(event)
+            if fault == "disconnect" and (
+                isinstance(event, ThreadItemDoneEvent)
+                and isinstance(event.item, ClientToolCallItem)
+            ):
+                break
+    ((turn, outcome, _),) = server.finished
+    expected = TurnState.CANCELLED if fault == "disconnect" else TurnState.FAILED
+    assert result.final_state == expected and outcome.value == expected.value
+    store = SQLiteStore(str(tmp_path / "turns.sqlite"))
+    assert (
+        await store.load_turn_state(turn.thread.id, turn.id, turn.context) == expected
+    )
+    assert (
+        await store.load_client_tool_status(turn.thread.id, "lookup", turn.context)
+        == "cancelled"
+    )
+    if fault == "event":
+        assert events[-1] == ErrorEvent(
+            message="Public operation failed", allow_retry=False
+        )
+    if fault == "raised":
+        assert isinstance(events[-1], ErrorEvent) and events[-1].message is None
+    (failure,) = [
+        record
+        for record in caplog.records
+        if getattr(record, "turnspan_error_type", None) == "OSError"
+    ]
+    assert failure.__dict__["turnspan_operation"] == "cancel_client_tool_call"
+    assert failure.__dict__["turnspan_turn_id"] == turn.id
+    assert failure.exc_info is None
+    assert "private" not in caplog.text
+
+
+@pytest.mark.parametrize("outcome", [TurnOutcome.COMPLETED, TurnOutcome.FAILED])
+async def test_completion_hook_failure_keeps_durable_outcome(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    outcome: TurnOutcome,
+):
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
+        if outcome == TurnOutcome.FAILED:
+            yield ErrorEvent(message="A deliberate public message.")
+        else:
+            yield TextReply("Complete")
+
+    async def failed_hook(turn, disposition):
+        assert disposition == outcome
+        raise ValueError("private application details")
+
+    server = RecordingServer(tmp_path, respond)
+    monkeypatch.setattr(server, "_on_turn_finished", failed_hook)
+    result = await server.open_stream(create_thread())
+    events = [event async for event in result]
+    assert result.final_state == TurnState(outcome.value)
+    assert isinstance(events[-1], ErrorEvent) == (outcome == TurnOutcome.FAILED)
+    assert "private" not in caplog.text
+    (record,) = [r for r in caplog.records if r.name == "turnspan"]
+    assert (
+        record.__dict__["turnspan_operation"],
+        record.__dict__["turnspan_error_type"],
+        record.__dict__["turnspan_turn_id"],
+    ) == (
+        "on_turn_finished",
+        "ValueError",
+        result.turn_id,
+    )
+    assert record.exc_info is None
+
+
+@pytest.mark.parametrize("lost_ownership_check", [False, True])
+async def test_finalization_failure_reports_unknown_state_and_preserves_primary_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    lost_ownership_check: bool,
+):
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
+        yield TextReply("Answer")
+
+    primary = OSError("private ownership query details")
+    secondary = RuntimeError("private settlement details")
+
+    async def cannot_check(*args, **kwargs):
+        raise primary
+
+    async def cannot_finish(*args, **kwargs):
+        raise secondary
+
+    server = RecordingServer(tmp_path, respond)
+    result = await server.open_stream(create_thread())
+    if lost_ownership_check:
+        monkeypatch.setattr(server.store, "require_current_turn", cannot_check)
+    monkeypatch.setattr(server.store, "finish_turn", cannot_finish)
+    with pytest.raises((RuntimeError, OSError)) as exc:
+        async for _ in result:
+            pass
+    assert exc.value is (primary if lost_ownership_check else secondary)
+    assert result.final_state is None
+    assert server.finished == []
+    assert result.thread_id and result.turn_id
+    reopened = SQLiteStore(str(tmp_path / "turns.sqlite"))
+    assert (
+        await reopened.load_turn_state(
+            result.thread_id, result.turn_id, DEFAULT_CONTEXT
+        )
+        == TurnState.RUNNING
+    )
+    assert any(
+        getattr(r, "turnspan_operation", None) == "finish_turn"
+        and r.__dict__["turnspan_error_type"] == "RuntimeError"
+        and r.__dict__["turnspan_turn_id"] == result.turn_id
+        for r in caplog.records
+    )
+    assert "private" not in caplog.text
+
+
+async def test_partial_save_failure_does_not_replace_cancelled_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    awaiting_next = asyncio.Event()
+
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
+        yield ThreadItemAddedEvent(item=assistant_message(turn, "partial", "Draft"))
+        awaiting_next.set()
+        await asyncio.Event().wait()
+
+    async def fail_save(*args, **kwargs):
+        raise ValueError("private partial text")
+
+    server = RecordingServer(tmp_path, respond)
+    result = await server.open_stream(create_thread())
+    monkeypatch.setattr(server.store, "add_thread_item", fail_save)
+    async with result:
+        async for event in result:
+            if isinstance(event, ThreadItemAddedEvent):
+                break
+        pending = asyncio.create_task(anext(result))
+        await asyncio.wait_for(awaiting_next.wait(), 5)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    assert result.final_state == TurnState.CANCELLED
+    assert "private" not in caplog.text
+    assert any(
+        getattr(r, "turnspan_operation", None) == "save_cancelled_turn"
+        and r.__dict__["turnspan_error_type"] == "ValueError"
+        and r.__dict__["turnspan_turn_id"] == result.turn_id
+        for r in caplog.records
+    )
+
+
+@pytest.mark.parametrize("durable_outcome", [TurnOutcome.FAILED, TurnOutcome.CANCELLED])
+async def test_completion_hook_observes_a_turn_settled_by_another_connection(
+    tmp_path: Path, durable_outcome: TurnOutcome
+):
+    peer = SQLiteStore(str(tmp_path / "turns.sqlite"))
+
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
+        yield ThreadItemDoneEvent(item=assistant_message(turn, "answer", "Answer"))
+        await peer.finish_turn(turn.thread.id, turn.id, durable_outcome, turn.context)
+
+    server = RecordingServer(tmp_path, respond)
+    result = await server.open_stream(create_thread())
+    async for _ in result:
+        pass
+    ((_, reported, _),) = server.finished
+    assert reported == durable_outcome
+    assert result.final_state == TurnState(durable_outcome.value)
+
+
+async def test_store_start_failure_is_reported_without_settling_an_unowned_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
+        pytest.fail("The agent should start only after acquiring the turn")
+        yield
+
+    original = OSError("private start details")
+
+    async def fail_start(*args, **kwargs):
+        raise original
+
+    server = RecordingServer(tmp_path, respond)
+    result = await server.open_stream(create_thread())
+    monkeypatch.setattr(server.store, "start_turn", fail_start)
+    with pytest.raises(OSError) as raised:
+        await anext(result)
+    assert raised.value is original
+    assert result.thread_id and result.turn_id and result.final_state is None
+    assert server.finished == []
+    assert (
+        await server.store.load_turn_state(
+            result.thread_id, result.turn_id, DEFAULT_CONTEXT
+        )
+        is TurnState.ACCEPTED
+    )
+    (record,) = [r for r in caplog.records if r.name == "turnspan"]
+    assert (
+        record.__dict__["turnspan_operation"],
+        record.__dict__["turnspan_error_type"],
+        record.__dict__["turnspan_turn_id"],
+    ) == (
+        "start_turn",
+        "OSError",
+        result.turn_id,
+    )
+    assert record.exc_info is None and "private start details" not in caplog.text

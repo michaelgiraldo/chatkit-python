@@ -218,7 +218,11 @@ class _AgentRuntime[TContext]:
         pending_reply: AssistantMessageItem | None = None
         async with aclosing(
             stream_agent_response(
-                context, result, converter=self.stream_converter, delivery=delivery
+                context,
+                result,
+                converter=self.stream_converter,
+                delivery=delivery,
+                turn_id=turn.id,
             )
         ) as events:
             async for event in events:

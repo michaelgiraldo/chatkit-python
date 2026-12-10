@@ -3,8 +3,13 @@
 import asyncio
 
 from .errors import UnsupportedOperationError
-from .logger import logger
-from .store import ClientToolThreadStore, ThreadStore, TurnSupersededError
+from .logger import log_failure
+from .store import (
+    ClientToolThreadStore,
+    NotFoundError,
+    ThreadStore,
+    TurnSupersededError,
+)
 from .turns import ClientToolInvocation, ClientToolRequest
 
 
@@ -57,10 +62,10 @@ class _ClientToolHandoffs[TContext]:
         except asyncio.CancelledError:
             try:
                 await registration
-            except TurnSupersededError:
+            except NotFoundError, TurnSupersededError:
                 pass
-            except Exception:
-                logger.exception("Error registering client tool")
+            except Exception as error:
+                log_failure("register_client_tool_call", error, turn_id=self._turn_id)
             raise
 
     def forget(self, item_id: str) -> None:
@@ -71,7 +76,16 @@ class _ClientToolHandoffs[TContext]:
             return
         store = require_client_tool_store(self._store)
         for item_id in self._issued.copy():
-            await store.cancel_client_tool_call(
-                self._thread_id, item_id, self._context, turn_id=self._turn_id
-            )
-            self._issued.discard(item_id)
+            try:
+                await store.cancel_client_tool_call(
+                    self._thread_id, item_id, self._context, turn_id=self._turn_id
+                )
+            except NotFoundError, TurnSupersededError:
+                # A deleted or superseded turn must stop delivering events.
+                raise
+            except Exception as error:
+                # Turn finalization also cancels callbacks. Preserve the browser
+                # error or disconnect that initiated this best-effort cleanup.
+                log_failure("cancel_client_tool_call", error, turn_id=self._turn_id)
+            else:
+                self._issued.discard(item_id)

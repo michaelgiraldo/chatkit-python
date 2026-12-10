@@ -3,9 +3,10 @@
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import suppress
+from logging import WARNING
 
 from ._stream import _closing_stream
-from .logger import logger
+from .logger import log_failure
 from .store import NotFoundError, TurnSupersededError
 
 
@@ -13,6 +14,8 @@ async def pull_turn_events[T](
     source: Callable[[], AsyncIterator[T]],
     changed: asyncio.Event,
     require_current: Callable[[], Awaitable[None]],
+    *,
+    turn_id: str,
 ) -> AsyncIterator[T]:
     """Read from one execution task on demand and react to local turn replacement."""
     demand = asyncio.Event()
@@ -47,9 +50,7 @@ async def pull_turn_events[T](
                 ready.set()
                 return
             except Exception as exc:
-                logger.warning(
-                    "Could not check local turn ownership (%s)", type(exc).__name__
-                )
+                log_failure("check_turn_ownership", exc, turn_id=turn_id, level=WARNING)
 
     producer = asyncio.create_task(produce(), name="turnspan-turn")
     watcher = asyncio.create_task(watch(), name="turnspan-turn-owner")

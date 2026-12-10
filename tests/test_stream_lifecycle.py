@@ -320,3 +320,39 @@ async def test_stream_accepts_responder_without_aclose():
         "progress_update",
     ]
     assert events[-1] == ProgressUpdateEvent(text="Ready")
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_stream_context_preserves_primary_failure_and_reports_close(
+    interrupted, caplog
+):
+    close_failure = OSError("private close detail")
+
+    async def events():
+        try:
+            yield ProgressUpdateEvent(text="working")
+        finally:
+            raise close_failure
+
+    result = StreamingResult(events(), turn_id="turn-1")
+    primary = ValueError("private caller detail")
+
+    async def consume():
+        async with result:
+            await anext(result)
+            if interrupted:
+                raise primary
+
+    with pytest.raises(ValueError if interrupted else OSError) as caught:
+        await consume()
+
+    if interrupted:
+        assert caught.value is primary
+        (failure,) = [r for r in caplog.records if r.name == "turnspan"]
+        assert failure.turnspan_operation == "close_interrupted_stream"
+        assert failure.turnspan_error_type == "OSError"
+        assert failure.turnspan_turn_id == result.turn_id
+        assert failure.exc_info is None
+        assert "private" not in caplog.text
+    else:
+        assert caught.value is close_failure
