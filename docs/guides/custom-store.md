@@ -50,7 +50,7 @@ the rejected run's items and cancel their pending callbacks in one
 transaction if partial retraction would be unsafe for the app.
 [Reviewed text and streaming](respond-to-user-message.md#deliver-reviewed-text)
 
-Use [`finish_turn_state`](../api/turnspan/turns.md#turnspan.turns.finish_turn_state)
+Use [`finish_turn_state`](../api/turnspan/turns.md)
 to calculate a terminal transition after reading the saved state and current
 ownership inside the store transaction. The helper leaves superseded turns
 alone. Closing an ordinary accepted stream before it starts marks it

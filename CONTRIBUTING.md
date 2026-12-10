@@ -4,8 +4,9 @@
 
 From the root of the checkout, run `make serve-docs` and open the local URL
 printed by Zensical. The guides, examples, and Python API reference belong to
-the same source tree. Zensical generates the module pages from Python during
-the build. Use this preview when following a branch or pull request.
+the same source tree. Each checked-in API page introduces a module and
+Zensical generates its signatures from Python during the build. Use this
+preview when following a branch or pull request.
 
 Run `make demo` with `uv` and `make` installed to try the checkout in the
 official ChatKit browser. Open [the local demo](http://127.0.0.1:8000/) and
@@ -38,7 +39,10 @@ The [local candidate guide](docs/guides/pin-the-fork.md) covers testing
 your own app. Follow the [release process](docs/maintainers/releasing.md)
 to publish a verified wheel and update the stable install command.
 For changes from OpenAI, follow the [upstream review guide](docs/maintainers/upstream.md).
-When adding a public module, update the API navigation in [zensical.toml](zensical.toml).
+When adding a public module, add its Markdown page under the
+[API reference](docs/api/turnspan/) and list it in [zensical.toml](zensical.toml).
+Link from guides to headings written in Markdown so the same links work on
+GitHub and in the rendered manual.
 
 ### Where to start a fix
 

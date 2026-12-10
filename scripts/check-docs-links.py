@@ -14,11 +14,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Page(HTMLParser):
-    def __init__(self, path: Path):
+    def __init__(self, content: str):
         super().__init__()
         self.anchors: set[str] = set()
         self.links: set[str] = set()
-        self.feed(path.read_text(encoding="utf-8"))
+        self.feed(content)
         self.close()
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -35,20 +35,33 @@ class Page(HTMLParser):
 def markdown(path: Path) -> str:
     # Exclude fenced samples from GitHub's headings and link destinations.
     content = path.read_text(encoding="utf-8")
-    return re.sub(
-        r"^(`{3,}|~{3,})[^\n]*\n.*?^\1[ \t]*$", "", content, flags=re.M | re.S
+    prose = re.sub(
+        r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$",
+        "",
+        content,
+        flags=re.M | re.S,
     )
+    return re.sub(r"<!--.*?-->", "", prose, flags=re.S)
 
 
-def markdown_links(content: str) -> list[str]:
-    inline = re.findall(r"\]\(\s*<?([^\s)>]+)", content)
-    references = re.findall(r"^ {0,3}\[[^\]]+\]:\s*<?([^\s>]+)", content, re.M)
-    return inline + references
+def markdown_links(content: str) -> set[str]:
+    # GitHub does not link text inside inline code spans.
+    prose = re.sub(r"(`+)[^\n]*?\1", "", content)
+    destination = r"(?:<([^<>\n]+)>|((?:[^\s()<>]+|\([^()\n]*\))+))"
+    inline = re.findall(r"\]\(\s*" + destination, prose)
+    references = re.findall(r"^ {0,3}\[(?!\^)[^\]\n]+\]:\s*" + destination, prose, re.M)
+    autolinks = re.findall(r"<(https?://[^<>\s]+)>", prose)
+    bare_urls = re.findall(r"(?<![\w<(/'\"])https?://[^\s<>'\"()\[\]{}]+", prose)
+    return {angle or plain for angle, plain in inline + references}.union(
+        autolinks, (url.rstrip(".,;:!?") for url in bare_urls), Page(prose).links
+    )
 
 
 @cache
 def markdown_anchors(path: Path) -> set[str]:
-    headings = re.findall(r"^#{1,6}[ \t]+(.+?)\s*$", markdown(path), re.M)
+    content = markdown(path)
+    headings = re.findall(r"^ {0,3}#{1,6}[ \t]+(.+?)\s*$", content, re.M)
+    headings.extend(re.findall(r"^([^\n]+)\n(?:=+|-+) *$", content, re.M))
     anchors: set[str] = set()
     for heading in headings:
         title = re.sub(r"\[([^]]+)\]\([^)]+\)", r"\1", heading)
@@ -59,14 +72,16 @@ def markdown_anchors(path: Path) -> set[str]:
             suffix += 1
             anchor = f"{slug}-{suffix}"
         anchors.add(anchor)
-    return anchors
+    return anchors | Page(content).anchors
 
 
 def check_links(site: Path, *, stable: bool) -> list[str]:
     with (ROOT / "zensical.toml").open("rb") as config:
         site_url = tomllib.load(config)["project"]["site_url"].rstrip("/") + "/"
     site_root = urlsplit(site_url)
-    pages = {path: Page(path) for path in site.rglob("*.html")}
+    pages = {
+        path: Page(path.read_text(encoding="utf-8")) for path in site.rglob("*.html")
+    }
     if site / "index.html" not in pages:
         return [f"No rendered index.html in {site}."]
     errors: set[str] = set()
@@ -116,21 +131,16 @@ def check_links(site: Path, *, stable: bool) -> list[str]:
     if (ROOT / ".git").exists():
         files = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT)
         tracked = {ROOT / name for name in files.decode().split("\0") if name}
-    # A release source archive already contains only the distributed source.
-    pending = [
-        ROOT / "README.md",
-        ROOT / "CONTRIBUTING.md",
-        *sorted((ROOT / "docs/migrations").glob("*.md")),
-    ]
-    checked: set[Path] = set()
-    while pending:
-        path = pending.pop()
-        if path in checked:
-            continue
-        checked.add(path)
+    # In a source archive there is no index, so inspect the root and docs tree.
+    sources = (
+        sorted(path for path in tracked if path.suffix.lower() == ".md")
+        if tracked is not None
+        else sorted([*ROOT.glob("*.md"), *(ROOT / "docs").rglob("*.md")])
+    )
+    for path in sources:
         source = path.relative_to(ROOT).as_posix()
         if not path.is_file():
-            errors.add(f"{source}: missing GitHub entry page.")
+            errors.add(f"{source}: missing tracked Markdown file.")
             continue
         for href in markdown_links(markdown(path)):
             url = urlsplit(href)
@@ -160,13 +170,8 @@ def check_links(site: Path, *, stable: bool) -> list[str]:
                 and unquote(url.fragment) not in markdown_anchors(target)
             ):
                 errors.add(f"{source}: {href} has no Markdown heading on GitHub.")
-            elif target.is_relative_to(ROOT / "docs/api") and target.suffix == ".md":
-                # GitHub cannot resolve the generated module pages linked by a source API index.
-                pending.append(target)
     if not errors:
-        print(
-            f"Checked {len(pages)} rendered pages and {len(checked)} GitHub entry pages."
-        )
+        print(f"Checked {len(pages)} rendered pages and {len(sources)} Markdown files.")
     return sorted(errors)
 
 

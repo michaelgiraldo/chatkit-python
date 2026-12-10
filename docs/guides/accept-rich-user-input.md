@@ -37,7 +37,7 @@ Set [`ChatKitOptions.api.uploadStrategy`](https://openai.github.io/chatkit-js/ap
 - **Direct** uploads send bytes to an endpoint in your app. Register the verified file with Turnspan and return its attachment metadata.
 - **Two-phase** uploads start with an `attachments.create` request. Turnspan records a pending attachment and returns an `upload_descriptor`. The browser uploads the bytes to that target.
 
-Pass an [`AttachmentService`](../api/turnspan/attachments.md#turnspan.attachments.AttachmentService)
+Pass an [`AttachmentService`](../api/turnspan/attachments.md#attachment-service)
 when constructing the server. Its `files` adapter implements
 `AttachmentFileStore`. The same conversation store you pass as `store` must
 implement `AttachmentRecordStore` so it can bind records in the transaction
@@ -68,7 +68,7 @@ before admitting the message. A missing upload returns HTTP 409 with the
 FastAPI adapter. For a ready record, Turnspan uses its stored file reference.
 In `begin_turn`, reload each owner-scoped record inside the admission
 transaction and use
-[`bind_attachment`](../api/turnspan/attachments.md#turnspan.attachments.bind_attachment)
+[`bind_attachment`](../api/turnspan/attachments.md#binding-to-messages)
 to verify it still matches. Save the bound record, message, and turn in that
 transaction. The [SQLite store](../api/turnspan/sqlite.md) shows the
 record and message writes together. A rejected message does not consume the
@@ -387,7 +387,7 @@ adapter returns HTTP 422 when the transcriber rejects an unsupported format.
 
 Structured input lets your assistant ask the user for small, typed follow-up answers as part of the conversation. The prompt takes over the composer with focused controls, plus a skip option. Use structured input when the next step depends on specific choices or short fields, and free-text back-and-forth would be slower or easier to misread.
 
-ChatKit displays the questions from a [`StructuredInputItem`](../api/turnspan/models.md#turnspan.models.StructuredInputItem) in the composer. Turnspan saves the submitted answers on the original item.
+ChatKit displays the questions from a [`StructuredInputItem`](../api/turnspan/models.md#structured-input) in the composer. Turnspan saves the submitted answers on the original item.
 
 ### Stream a structured input item
 
@@ -405,14 +405,14 @@ async def ask_for_notes(turn):
     ])
 ```
 
-Use [`StructuredInputMultipleChoice`](../api/turnspan/models.md#turnspan.models.StructuredInputMultipleChoice) for choice prompts and [`StructuredInputFreeform`](../api/turnspan/models.md#turnspan.models.StructuredInputFreeform) for short text answers. Set `multiple=True` on multiple-choice input when the user may submit more than one value.
+Use [`StructuredInputMultipleChoice`](../api/turnspan/models.md#structured-input) for choice prompts and [`StructuredInputFreeform`](../api/turnspan/models.md#structured-input) for short text answers. Set `multiple=True` on multiple-choice input when the user may submit more than one value.
 
 After the user submits or skips, Turnspan records the result on the same
 item and starts an agent run with the submitted form as input.
 
 ### Convert structured input submissions into model input
 
-The default [`InputConverter`](../api/turnspan/agent_input.md#turnspan.agent_input.InputConverter) converts the newly submitted form into a user message. It describes the prompt status and each answer as answered, skipped, or unanswered.
+The default [`InputConverter`](../api/turnspan/agent_input.md) converts the newly submitted form into a user message. It describes the prompt status and each answer as answered, skipped, or unanswered.
 
 If your model needs a different format, override `InputConverter.structured_input_to_input` and supply the converter factory to the server.
 

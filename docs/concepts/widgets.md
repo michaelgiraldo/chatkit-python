@@ -10,9 +10,9 @@ Here’s how a widget is represented from design time through runtime streaming.
 | --- | --- |
 | Working definition | [Widget UI language](#widget-ui-language) plus a schema (Zod/JSON) and example data you author in <https://widgets.chatkit.studio>. |
 | Published definition | The exported [`.widget` file](#widget-files) bundling the layout, schema, and sample data. |
-| Loaded template | A [`WidgetTemplate`](../api/turnspan/templates.md#turnspan.templates.WidgetTemplate) read from a `.widget` file using the `templates` extra. |
-| Ready to send | A [`WidgetRoot`](../api/turnspan/widget_models.md#turnspan.widget_models.WidgetRoot) built from a template and your app’s data, from Python builders, or from a JSON tree. |
-| Streamed and saved | The same widget tree is serialized to JSON in streamed and stored [`WidgetItem`](../api/turnspan/models.md#turnspan.models.WidgetItem) records. Reload uses that tree directly and preserves nested properties, including client extension fields. |
+| Loaded template | A [`WidgetTemplate`](../api/turnspan/templates.md) read from a `.widget` file using the `templates` extra. |
+| Ready to send | A [`WidgetRoot`](../api/turnspan/widget_models.md) built from a template and your app’s data, from Python builders, or from a JSON tree. |
+| Streamed and saved | The same widget tree is serialized to JSON in streamed and stored [`WidgetItem`](../api/turnspan/models.md#widgets) records. Reload uses that tree directly and preserves nested properties, including client extension fields. |
 | Rendered by the client | ChatKit.js deserializes the JSON into typed widget objects (for example, [`Card`](https://openai.github.io/chatkit-js/api/openai/chatkit-react/namespaces/widgets/type-aliases/card/) or [`ListView`](https://openai.github.io/chatkit-js/api/openai/chatkit/namespaces/widgets/type-aliases/listview/)) and renders them; entity previews use [`BasicRoot`](https://openai.github.io/chatkit-js/api/openai/chatkit-react/namespaces/widgets/type-aliases/basicroot/) in the `preview` field returned by [`entities.onRequestPreview`](#entity-previews). |
 
 The ChatKit frontend determines which widget components it renders. Turnspan
@@ -48,7 +48,7 @@ building the widget. [Build widgets with `WidgetTemplate`](../guides/build-inter
 
 ## WidgetItem
 
-[`WidgetItem`](../api/turnspan/models.md#turnspan.models.WidgetItem) represents a widget rendered as a [thread item](threads.md#what-are-thread-items) in the chat UI. In addition to a reference to the widget instance, it contains a `copy_text` field that represents the text value copied to the clipboard when the user clicks the copy button below the response.
+[`WidgetItem`](../api/turnspan/models.md#widgets) represents a widget rendered as a [thread item](threads.md#what-are-thread-items) in the chat UI. In addition to a reference to the widget instance, it contains a `copy_text` field that represents the text value copied to the clipboard when the user clicks the copy button below the response.
 
 ## Entity previews
 

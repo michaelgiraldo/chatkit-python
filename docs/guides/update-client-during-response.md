@@ -193,7 +193,7 @@ existing `threads.add_client_tool_output` operation.
 ```
 
 The Python request model exposes that result as
-[`ClientToolCallbackResult`](../api/turnspan/operations.md#turnspan.operations.ClientToolCallbackResult).
+[`ClientToolCallbackResult`](../api/turnspan/operations.md).
 The server uses the authenticated request context, the thread ID, and the
 item ID to find the invocation. It commits the result and its successor turn
 in one transaction. Only the request that wins the start of that turn runs the

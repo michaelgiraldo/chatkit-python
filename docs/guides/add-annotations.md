@@ -17,7 +17,7 @@ Use the default streaming delivery to forward these annotations. The `reviewed_t
 
 ### Customize how citations are converted
 
-Sometimes the default rendering for model-emitted citations is not very helpful. For example, file citations may not include enough metadata for ChatKit to show a meaningful default title or description. You can pass a custom [`ResponseStreamConverter`](../api/turnspan/agents.md#turnspan.agents.ResponseStreamConverter) and override:
+Sometimes the default rendering for model-emitted citations is not very helpful. For example, file citations may not include enough metadata for ChatKit to show a meaningful default title or description. You can pass a custom [`ResponseStreamConverter`](../api/turnspan/agents.md#response-conversion) and override:
 
 - `file_citation_to_annotation`
 - `container_file_citation_to_annotation`

@@ -87,14 +87,6 @@ features = [
 [project.markdown_extensions."pymdownx.snippets"]
 check_paths = true
 
-[project.plugins.mkdocs-autoapi]
-autoapi_dir = "turnspan"
-autoapi_file_patterns = ["*.py"]
-# Attachments and widgets have hand-written reference pages.
-autoapi_ignore = ["**/_*.py", "**/attachments.py", "**/logger.py", "**/widgets.py"]
-autoapi_add_nav_entry = false
-autoapi_root = "api"
-
 [project.plugins.mkdocstrings.handlers.python]
 paths = ["."]
 
