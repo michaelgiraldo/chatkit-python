@@ -35,6 +35,7 @@ SMOKE_TESTS = (
     "tests/test_server_media.py",
     "tests/test_openai_sdk_stream.py",
     "tests/test_agent_approvals.py",
+    "tests/test_reviewed_delivery.py",
 )
 PACKAGED_APPROVAL_TEST = "tests/test_packaged_approval.py"
 CONSUMER_CHECK = """
