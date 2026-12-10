@@ -5,7 +5,7 @@ Stream generated images to the client while your agent is running, and persist t
 This guide covers:
 
 - Adding an image generation tool to your agent
-- Converting streamed base64 images into URLs so your datastore does not store raw base64 strings
+- Keeping base64 image data out of the browser transcript by storing an image URL
 - Continuing an image conversation with native model history
 - Streaming partial images (progressive previews)
 
@@ -112,8 +112,9 @@ Turnspan continues the agent with private native model history. The saved
 ChatKit image supplies the browser with its display URL on reload. An
 application that lets users submit an existing image as new input should
 authorize access to the image and supply bytes or a URL the model can read.
-The browser converter controls the displayed image and its URL. The SDK’s native exchange can still contain image data. Account for those bytes when setting private-history retention and context budgets.
-Native model output has its own storage and retention requirements.
+The browser converter controls the displayed image and its URL. The SDK’s
+native exchange can still contain image data. Account for those bytes when
+setting private-history retention and context budgets.
 
 ## Stream partial images (progressive previews)
 

@@ -71,12 +71,12 @@ async def load_document(
     ctx: RunContextWrapper[AgentContext],
     document_id: str,
 ):
-    locale = ctx.context.request_context.locale
-    _ = get_translations(locale).gettext
+    context = ctx.context.request_context
+    _ = get_translations(context.locale).gettext
     await ctx.context.emit(
         ProgressUpdateEvent(icon="document", text=_("Loading document…"))
     )
-    doc = await get_document_by_id(document_id)
+    doc = await load_authorized_document(document_id, context)
     if not doc:
         raise ValueError(_("We couldn’t find that document."))
     return doc
@@ -264,21 +264,20 @@ and tools. Check the authenticated request context before returning or changing 
 ### Apply app request policy before processing
 
 If your app bounds request bodies or applies admission rules, read the body
-using your app's policy, then call `parse_request` and inspect the typed
-operation. Use `invalid_request_response` to render a parse error and
-`process_operation` to run an accepted operation with the authenticated
-context. The signed smoke example below exercises this path.
+using your app's policy. `parse_request` returns a validated browser request.
+Use `to_operation` to inspect its typed server command and `process_operation`
+to dispatch the original parsed request after authorization.
 
 This version replaces the endpoint above. Supply `read_chatkit_body` to enforce
 your app's body limit and `authorize_operation` to apply its policy to the
-parsed operation.
+typed command.
 
 ```python
 from fastapi import Depends, Request, Response
 
 from turnspan.errors import InvalidRequestError
 from turnspan.fastapi import invalid_request_response, process_operation
-from turnspan.protocol import parse_request
+from turnspan.protocol import parse_request, to_operation
 
 
 @app.post("/chatkit")
@@ -289,12 +288,12 @@ async def chatkit_endpoint(
     context = RequestContext(user_id=user_id, locale=resolve_locale(request))
     body = await read_chatkit_body(request)
     try:
-        operation = parse_request(body)
+        parsed = parse_request(body)
     except InvalidRequestError as error:
         return invalid_request_response(error)
 
-    await authorize_operation(operation, context)
-    return await process_operation(server, operation, context)
+    await authorize_operation(to_operation(parsed), context)
+    return await process_operation(server, parsed, context)
 ```
 
 ### Own custom HTTP delivery

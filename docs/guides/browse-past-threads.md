@@ -46,8 +46,8 @@ Threads start untitled. Give them short, descriptive titles so the history list 
 ### Set a title directly
 
 From an authorized endpoint call `await store.patch_thread(thread_id, {"title": title}, context)`.
-Refresh the browser with `chatkit.fetchUpdates()`. A streaming widget action with a
-current turn may yield `await server.update_thread(turn, {"title": title})`.
+A streaming widget action can save the title and send it to the connected
+browser in one step by yielding `await server.update_thread(turn, {"title": title})`.
 
 ## Decide which threads can be continued
 
@@ -87,7 +87,11 @@ To update the connected client, yield the event returned by
 `await server.update_thread(turn, {"status": status})`.
 The server uses the active turn to scope the write. Calling the store directly only saves the status.
 
-You can also update the thread status from a custom client-facing endpoint that updates the store directly (outside of the ChatKit server request flow). If the user is currently viewing the thread, have the client call `chatkit.fetchUpdates()` after the status is persisted so the UI picks up the latest thread state.
+After a separate endpoint saves a title or status, the browser can request a
+refresh with `chatkit.fetchUpdates()`. The ChatKit web component can reuse a
+cached thread read. If the old value persists, reload the page and reopen the
+thread. Enforce the saved status in the backend even when a visitor still sees
+an enabled composer. [Upstream browser report](https://github.com/openai/chatkit-js/issues/220)
 
 ### Block server-side work when locked or closed
 

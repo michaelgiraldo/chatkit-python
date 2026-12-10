@@ -54,8 +54,11 @@ async def chatkit_endpoint(request: Request) -> Response:
 ```
 
 Implement `resolve_request_context` to authenticate the caller and check
-membership in the requested organization. Turnspan constructs `AgentContext` for
-each native run and supplies the authenticated request context to its tools.
+membership in the requested organization. If each organization has its own
+conversation history, set `context.user_id` to the authenticated membership ID
+when using the [SQLite store](../api/turnspan/sqlite.md). The store scopes
+threads by that field alone. Turnspan supplies the request context to tools
+through `AgentContext`.
 
 ## Fetch context on demand with tools
 
