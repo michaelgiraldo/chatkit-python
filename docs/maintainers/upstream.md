@@ -26,9 +26,17 @@ code when both paths meet the same expectation.
 
 Before preparing a release, fetch upstream `main` and tags. Compare
 `upstream/main` with the last reviewed upstream commit. Check upstream releases
-and merged pull requests alongside open issues and pull requests. Update the reviewed commit above
-after checking the range. Record each behavior change and its regression
-in the corresponding commit or PR.
+and merged pull requests alongside open issues and pull requests. Update the
+reviewed commit above after checking the range. Record each behavior change
+and its regression in the corresponding commit or PR.
+
+Check the published browser types alongside the Python SDK. For Turnspan 15
+the reference was [ChatKit JS 1.9.0](https://github.com/openai/chatkit-js/releases/tag/%40openai%2Fchatkit%401.9.0)
+and [the React wrapper 1.6.1](https://github.com/openai/chatkit-js/releases/tag/%40openai%2Fchatkit-react%401.6.1).
+The demo loads the web component from OpenAI's CDN. Run the installed-wheel
+browser journey to verify the runtime users receive. When updating the
+Agents SDK, repeat the [saved approval checks](../migrations/14-to-15.md#check-tools-that-pause-for-approval)
+before removing the corresponding migration guidance.
 
 ## Questions to revisit
 

@@ -17,7 +17,9 @@ the model context that preceded the selected message.
 ### Upgrading from Turnspan 14
 
 Port the Python imports, server constructor, and any custom actions. Rehearse
-the SQLite schema upgrade on a backup before switching writers.
+the SQLite schema upgrade on a copy before switching writers. The old
+transcript stays visible. The first new turn starts fresh model history.
+Apps on Turnspan 13 can move directly to 15 after applying both sets of API changes.
 [Migrate from Turnspan 14 to 15](migrations/14-to-15.md)
 
 ### Model memory and widget actions
@@ -26,6 +28,8 @@ the SQLite schema upgrade on a backup before switching writers.
   eligible OpenAI Responses models can opt into provider response IDs.
   Custom stores persist the final reply and private exchange together.
   [Model memory](concepts/model-memory.md)
+- Apps with tool approvals should check the SDK's limits on restoring
+  filtered handoffs and nested agent tools. [Approval migration checks](migrations/14-to-15.md#check-tools-that-pause-for-approval)
 - Widget action handlers return typed results for edits, previews, forms,
   and agent runs. Saved widget edits check the revision to prevent an older
   request from overwriting a newer edit.
