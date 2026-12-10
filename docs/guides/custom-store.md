@@ -131,27 +131,11 @@ Test concurrent claims and verify that cancellation and completion remain
 effective after reopening durable storage. Treat the returned tool output
 as client input before using it in any application decision.
 
-## Keep old and new timestamps sortable
+## Use one ordering for history and retries
 
-Turnspan writes timestamps with a UTC offset. Existing records may contain
-timestamps without an offset. Find the timezone used by the old writer and
-use it to interpret those records. For example, if the old writer ran in
-UTC, pass `UTC` as `legacy_timezone`.
-
-```python
-from datetime import UTC, datetime, tzinfo
-
-
-def normalize_created_at(value: datetime, legacy_timezone: tzinfo) -> datetime:
-    if value.utcoffset() is None:
-        value = value.replace(tzinfo=legacy_timezone)
-    return value.astimezone(UTC)
-```
-
-Use the same `(normalized_created_at, id)` ordering for history pages,
-cursor lookups, and retry truncation. If your database stores a separate
-sort key, apply the same normalization to its old and new keys. Check
-pages and retries that cross the boundary between legacy and newer items.
+Normalize `created_at` to UTC and order by `(created_at, id)`. Use the
+same order for history pages, cursor lookups, and retry truncation. Test
+with two items that share a timestamp and with a retry at a page boundary.
 
 ## Check your app's store
 

@@ -2,9 +2,10 @@
 
 ## Build and run your ChatKit server
 
-Create a native Agents SDK agent and a Turnspan server. The same server handles
-ordinary messages, retries, browser tool outputs and resumed tool approvals.
-The official ChatKit browser posts to your FastAPI endpoint.
+Create an Agents SDK agent and give it a Turnspan server and a conversation
+store. Expose a FastAPI route for requests from the ChatKit web component.
+Install the `fastapi` and `sqlite` extras to follow this example.
+[Choose install extras](pin-the-fork.md#choose-install-extras)
 
 ```python
 from dataclasses import dataclass
@@ -29,6 +30,45 @@ server = Server(agent, store=store)
 Your endpoint authenticates the caller and supplies a fresh request context.
 An agent tool can read it from `ctx.context.request_context`. Register server
 tools, handoffs, instructions and guardrails directly on the SDK agent.
+
+### Wire ChatKit to your web framework
+
+Expose a single `/chatkit` endpoint. Install the `fastapi` extra to use the
+adapter with your `Server` instance. Use the `server` and `RequestContext`
+created above. Supply your app's `get_current_user_id` dependency to
+authenticate each request.
+
+```python
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Request, Response
+
+from turnspan.fastapi import process_request
+
+app = FastAPI()
+
+
+@app.post("/chatkit")
+async def chatkit_endpoint(
+    request: Request,
+    user_id: Annotated[str, Depends(get_current_user_id)],
+) -> Response:
+    context = RequestContext(user_id=user_id)
+    return await process_request(server, request, context)
+```
+
+The adapter serves JSON or an SSE stream. It returns HTTP 400 for malformed
+JSON, HTTP 422 for an invalid or unsupported operation, HTTP 404 for a
+missing resource, and HTTP 409 for a conflict with the current thread state.
+Once streaming begins, execution failures can reach the client as SSE error events.
+[FastAPI adapter reference](../api/turnspan/fastapi.md)
+
+For custom HTTP delivery, pass the parsed ChatKit request to `server.process(parsed_request, context)`
+and handle the result in your endpoint. For an accepted turn,
+`StreamingResult.thread_id` and `StreamingResult.turn_id` are available before
+the first event. You can return a `ChatKitStreamingResponse` subclass for custom
+event handling with Turnspan's SSE encoding and disconnect cleanup.
+[Custom HTTP delivery](prepare-your-app-for-production.md#own-custom-http-delivery)
 
 ### Use the packaged SQLite store
 
@@ -134,44 +174,6 @@ The server restores native SDK run state and the original delivery mode. Reopen
 with the same tool definitions, model policy and authorized store after a
 restart. Keep checkpoints private. Before upgrading workers, finish or expire
 pending runs that use an incompatible format. [Agents SDK versioning](https://openai.github.io/openai-agents-python/human_in_the_loop/#versioning-pending-tasks)
-
-### Wire ChatKit to your web framework
-
-Expose a single `/chatkit` endpoint. Install the `fastapi` extra to use the
-adapter with your `Server` instance. Use the `server` and `RequestContext` created above. Supply your app's
-`get_current_user_id` dependency to authenticate each request.
-
-```python
-from typing import Annotated
-
-from fastapi import Depends, FastAPI, Request, Response
-
-from turnspan.fastapi import process_request
-
-app = FastAPI()
-
-
-@app.post("/chatkit")
-async def chatkit_endpoint(
-    request: Request,
-    user_id: Annotated[str, Depends(get_current_user_id)],
-) -> Response:
-    context = RequestContext(user_id=user_id)
-    return await process_request(server, request, context)
-```
-
-The adapter serves JSON or an SSE stream. It returns HTTP 400 for malformed
-JSON, HTTP 422 for an invalid or unsupported operation, HTTP 404 for a
-missing resource, and HTTP 409 for a conflict with the current thread state.
-Once streaming begins, execution failures can reach the client as SSE error events.
-[FastAPI adapter reference](../api/turnspan/fastapi.md)
-
-For custom HTTP delivery, pass the parsed ChatKit request to `server.process(parsed_request, context)`
-and handle the result in your endpoint. For an accepted turn,
-`StreamingResult.thread_id` and `StreamingResult.turn_id` are available before
-the first event. You can return a `ChatKitStreamingResponse` subclass for custom
-event handling with Turnspan's SSE encoding and disconnect cleanup.
-[Custom HTTP delivery](prepare-your-app-for-production.md#own-custom-http-delivery)
 
 ### How request context flows into ChatKit
 

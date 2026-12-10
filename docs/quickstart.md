@@ -95,8 +95,9 @@ access to load the component.
 
 ## Generate model responses
 
-Run the [model-backed example](examples/model_quickstart.py) with the same
-browser UI. Set `OPENAI_API_KEY` in your environment before starting the server.
+Stop the scripted demo before starting the [model-backed example](examples/model_quickstart.py)
+on port 8000. Set `OPENAI_API_KEY` in your environment before starting the
+server.
 The example defaults to `gpt-6.2-sol`. To use a different model available to your
 project, pass its ID to `create_app`.
 

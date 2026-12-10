@@ -43,8 +43,9 @@ Its `onSearch` and `onSelect` callbacks run in the frontend.
 
 ## Configure the model picker in the composer
 
-This example defaults to GPT-6 Luna for high-volume requests and offers
-GPT-6.2 Sol for more demanding work. [OpenAI model selection](https://developers.openai.com/api/docs/guides/model-selection)
+Choose the model IDs your app supports and mark one as the default. This
+example offers GPT-6 Luna and GPT-6.2 Sol.
+[OpenAI model selection](https://developers.openai.com/api/docs/guides/model-selection)
 
 ```ts
 const chatkit = useChatKit({
@@ -69,9 +70,9 @@ The selected model id flows through to your server so you can route requests to 
 
 ## Apply model and tool choices in your app
 
-The new message contains `inference_options.model` and `tool_choice`.
-The browser's choices are suggestions. Validate both against the authenticated
-user's allowlist. An app can keep a server per approved agent configuration,
+Read the selected model from `inference_options.model` and the selected
+tool from `inference_options.tool_choice.id` when each is present. Validate
+both against the models and tools the authenticated user may use. An app can keep a server per approved agent configuration,
 sharing the same scoped store, and select it after parsing an incoming request.
 Persist the selected configuration with the thread when a later retry or approval
 must use the same tools. Configure each agent's model, tool list and handoffs

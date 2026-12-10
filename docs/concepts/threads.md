@@ -20,16 +20,17 @@ Thread items are the individual records that make up a thread. Each item represe
 - A widget rendered by the assistant
 - An app-owned record excluded from browser history
 
-ChatKit maintains the order of items, streams new ones as they are produced, and paginates them when history is loaded.
+Turnspan streams new items as they are produced and reads saved items from
+the store in pages. ChatKit renders both in the conversation view.
 
 ## How threads are created and updated
 
 A typical thread lifecycle looks like this:
 
-- **Thread creation**. On the first user message, ChatKit calls `store.begin_turn`
+- **Thread creation**. On the first user message, Turnspan calls `store.begin_turn`
   with the new thread and message. The store saves them together when it accepts
   the turn.
-- **Appending items**. ChatKit persists completed thread items as the server
+- **Appending items**. Turnspan persists completed thread items as the server
   streams them. Transient updates can reach the browser while an item is still
   in progress.
 - **Updating metadata**. Apply a [`ThreadPatch`](../api/turnspan/store.md#turnspan.store.ThreadPatch) to the saved thread. In a streaming widget action, yield `await server.update_thread(turn, {"title": "New title"})` to save the change and update the browser. Use `store.patch_thread` when the change needs no stream event.

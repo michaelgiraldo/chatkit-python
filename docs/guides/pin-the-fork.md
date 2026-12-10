@@ -17,12 +17,10 @@ part of the app.
 | `sqlite` | You want the included store to save conversations in a local SQLite file. If your app owns storage, use the [custom-store guide](custom-store.md). |
 | `templates` | You load exported `.widget` files and fill in their layout with your app’s data. You can also [build cards and forms directly in Python](build-interactive-responses-with-widgets.md#build-widgets-in-python) using the base package. |
 
-**Agents SDK.** Turnspan 14 needed the `agents` extra when the app used
-the packaged Agents SDK responder. Turnspan 15 installs the OpenAI Agents
-SDK and OpenAI Python SDK with the base package. Its equivalent starting
-point for a FastAPI app that stores its conversations in SQLite is
-`openai-chatkit[fastapi,sqlite]`. Add `templates` within the same brackets
-when the app loads widget templates. [Migrate from 14 to 15](../migrations/14-to-15.md)
+Choose `openai-chatkit[fastapi,sqlite]` for a FastAPI app with a local
+conversation database. The base package includes the OpenAI Agents SDK and
+OpenAI Python SDK. Add `templates` within the same brackets to load widget
+templates.
 
 ## Lock the fork as an app dependency
 

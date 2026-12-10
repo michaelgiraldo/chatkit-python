@@ -31,7 +31,9 @@ For a failure during a turn, Turnspan can send an [`ErrorEvent`](../api/turnspan
 while the connection is writable. A disconnect or encoding failure can end
 the response before the browser receives an error. Use the turn ID and the
 [`turnspan` log](../guides/prepare-your-app-for-production.md#monitor-your-chatkit-endpoint)
-to investigate.
+to investigate. For a custom Python transport, keep handling exceptions from
+the iterator. An unexpected failure can send an error event and then raise as
+you continue reading.
 
 In a streaming widget action, raise [`CustomStreamError`](../api/turnspan/errors.md#turnspan.errors.CustomStreamError)
 with a message suitable for the visitor. Set `allow_retry=True` when repeating
@@ -63,8 +65,8 @@ while the transport is sending an event, between reads from the ChatKit stream.
 own it with `async with result` and encode each event with
 `turnspan.protocol.encode_sse`. Closing an active stream stops its producer
 and saves partial assistant replies by default. If the stream closes before
-it finishes a client tool handoff, ChatKit cancels the exact pending call
-it opened. A completed handoff leaves the call pending for the browser.
+it finishes a client tool handoff, Turnspan cancels the pending call that
+the handoff opened if the result has yet to be accepted. A completed handoff leaves the call pending for the browser.
 [Client tool lifecycle](../guides/update-client-during-response.md#know-when-a-callback-can-complete)
 
 If the transport reads from the stream in a separate task, cancel and await

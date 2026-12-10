@@ -2,7 +2,8 @@
 
 Import `Server` from `turnspan` and give it an Agents SDK agent and a
 conversation store. The app supplies an authenticated request context for
-each call. [Server constructor](server.md#turnspan.server.Server)
+each call. Turnspan 15 includes the Agents SDK in the base package.
+[Server constructor](server.md#turnspan.server.Server)
 
 ## Server and transport
 
@@ -33,7 +34,11 @@ See [custom HTTP delivery](../../guides/prepare-your-app-for-production.md#own-c
 - For tool approvals, [`ApprovalThreadStore`](store.md#turnspan.store.ApprovalThreadStore)
   saves the checkpoint and review IDs. After authorizing the reviewer, pass
   decisions keyed by those IDs to [`Server.resume_approval`](server.md#turnspan.server.Server.resume_approval)
-  to open the continuation. [Approval guide](../../guides/respond-to-user-message.md#pause-for-tool-approval)
+  when your endpoint records the decision and opens the stream together.
+  If your app records the decision separately, use
+  [`Server.approve`](server.md#turnspan.server.Server.approve) and then
+  [`Server.continue_approval`](server.md#turnspan.server.Server.continue_approval)
+  with the accepted successor's turn ID. [Approval guide](../../guides/respond-to-user-message.md#pause-for-tool-approval)
 - [`turnspan.models`](models.md) defines threads, items, and attachments.
   [`InputConverter`](agent_input.md#turnspan.agent_input.InputConverter) maps
   new user content and form answers to model input. The [model memory guide](../../concepts/model-memory.md)
@@ -53,4 +58,5 @@ See [custom HTTP delivery](../../guides/prepare-your-app-for-production.md#own-c
   app handler. A streaming handler receives a [`Turn`](turns.md#turnspan.turns.Turn)
   with the request context and a [`WidgetActionTurn`](turns.md#turnspan.turns.WidgetActionTurn).
   It can yield `TextReply`, `ShowWidget`, `ReplaceWidget`, `ShowForm`, or
-  `RunAgent`. [Action results](turns.md)
+  `RunAgent`. A synchronous handler returns a saved replacement, a temporary
+  preview, or `None`. [Widget actions](../../concepts/actions.md#widget-actions)

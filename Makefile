@@ -57,7 +57,7 @@ docs-check:
 	$(DOCS_RUN) zensical build --clean --strict
 	$(UV) run --no-project --isolated python scripts/check-docs-links.py --site site
 
-stable-docs: stable-install-check
+stable-docs:
 	$(UV) run --no-project --isolated python scripts/build-stable-docs.py
 	$(UV) run --no-project --isolated python scripts/check-docs-links.py --site build/stable-docs --stable
 

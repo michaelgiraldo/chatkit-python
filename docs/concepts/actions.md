@@ -31,11 +31,12 @@ default. Set `handler: "client"` to handle an action in the browser.
 ### Server-handled actions
 
 Register the handler by name in `Server(agent, store=store, stream_actions={name: handler})`.
-The handler takes the current turn. Read the incoming action and optional
-widget from `turn.input.action` and `turn.input.sender`. The FastAPI adapter
-returns HTTP 422 for unregistered streaming actions. Use `turn.id` for
-direct store writes so the store can verify that the action still owns the
-thread. Validate and authorize the payload before acting on it. A streaming handler yields `ActionResult` values.
+The handler takes a `Turn` with `WidgetActionTurn` input. Read the incoming
+action from `turn.input.action` and its widget, if present, from
+`turn.input.sender`. Check that the caller may perform the action and validate
+the payload. Use `turn.id` for any direct store writes that require current
+turn ownership. A streaming handler yields `ActionResult` values. The FastAPI
+adapter returns HTTP 422 for an unregistered action.
 
 - Yield `TextReply(text)`, `ShowWidget(widget)`, or `ShowForm(inputs)` to publish a message, widget, or structured form. Turnspan allocates the item ID and saves it.
 - Yield `ReplaceWidget(sender, widget)` to edit the action’s sender. Turnspan checks the revision it read for this action.
@@ -46,7 +47,9 @@ Turnspan translates these results into the ChatKit browser protocol.
 
 ### Client-handled actions
 
-When you set `handler: "client"`, the action flows into the client SDK’s `widgets.onAction` callback so you can do immediate UI work such as opening dialogs, navigating, or running local validation. Client handlers can still forward a follow-up action to the server with `chatkit.sendCustomAction()` after local logic finishes. The server thread stays unchanged unless you explicitly send that follow-up action or a message.
+Set `handler: "client"` to handle the action in `widgets.onAction`. Use it
+to open a dialog, navigate, or validate a form in the browser. To follow up
+with server work, send a message or call `chatkit.sendCustomAction()`.
 
 ### Sync server-handled actions
 

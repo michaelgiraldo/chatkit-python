@@ -51,11 +51,10 @@ This mode requires a compatible Responses model, response storage, and a
 configuration without output guardrails. Use local memory for reviewed text
 and local exchange limits. Also use local memory for handoffs that filter or
 replace earlier inputs. Turnspan checks declared agents at setup and checks a
-dynamically selected agent before its model call. A missing response ID, a Chat
-Completions placeholder or an expired provider parent fails the turn. Restore
-local mode before retrying after checking whether any external tool has already
-acted. Deleting local thread state does not erase
-records stored at the provider.
+dynamically selected agent before its model call. A completed run needs a valid response ID to save its provider history. If
+the provider rejects a saved parent, check whether any external tool already
+acted before retrying with local memory. Manage deletion of provider records
+separately from deletion of local threads.
 
 ## Approvals, callbacks and cancellation
 
@@ -88,8 +87,5 @@ history with a successful turn, and restore the original predecessor on retry.
 Run the thread store checks against a disposable database to exercise the
 private-history contract.
 
-SQLite upgrades older schemas when opening the database. Existing threads
-retain their visible transcript. Native history starts with new completed
-exchanges. A retry of a message from before the upgrade begins with the
-selected message. Resolve or expire outstanding legacy approvals and browser
-callbacks before cutover because those records lack a native history boundary.
+For existing databases, follow the upgrade steps for preserving the transcript
+and finishing pending interactions before cutover. [Migration guide](../migrations/14-to-15.md#migrate-existing-threads)

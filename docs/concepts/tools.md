@@ -31,18 +31,21 @@ Some operations can only run on the client—for example:
 - Reading selected local application state your backend cannot access directly.
 - Calling into the host app (for example, a design tool or IDE) via its own APIs.
 
-Client tools let the model request that kind of data mid-turn:
+Client tools let the model request that kind of data in a streamed response.
 
 - On the server, you configure the Agents SDK to end the current run at the client tool with `StopAtTools`. Turnspan accepts one browser invocation per run and preserves the outputs of server tools executed in the same response.
 - An agent tool calls `ctx.context.request_client_tool(...)`. Turnspan uses a
   `ClientToolThreadStore` to save the pending `ClientToolCallItem` and private
   invocation together, then streams the browser item.
-- The client calls `onClientTool` with the tool name and `{item_id, input}`. The callback echoes that ID in `{item_id, output}`.
+- ChatKit calls your `onClientTool` handler with the tool name and
+  `params: {item_id, input}`. Return `{item_id, output}` with the same item ID.
 - The server claims the exact pending call in the authorized thread, saves the output, and resumes the agent with the result matched to the original native function call. Turnspan also restores any sibling tool results from that exchange.
 
-A call can complete once. When a customer sends a new message or retries the
-turn, the store cancels the pending invocation. Any late callback for that
-invocation is rejected.
+A callback can start one continuation. Resending the same item ID and JSON
+output after a lost response uses the original continuation. A different
+output conflicts. When the visitor sends a new message or retries the turn,
+the store cancels a still-pending call and rejects its late callback.
+[Client tool lifecycle](../guides/update-client-during-response.md#know-when-a-callback-can-complete)
 
 Use client tools when the model needs fresh, local context it cannot safely obtain from server-side state alone.
 

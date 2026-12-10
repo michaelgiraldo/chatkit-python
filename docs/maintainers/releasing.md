@@ -75,11 +75,13 @@ make stable-install-write TURNSPAN_VERSION=PACKAGE_VERSION EXPECTED_SHA=COMMIT_S
 make stable-install-check EXPECTED_SHA=COMMIT_SHA
 ```
 
-Both commands check the public tag and wheel digest. Commit the generated
-`stable-release.toml` and README install command. After updating the record,
-run `make stable-docs` to build the public manual into `build/stable-docs/`
-using the code and guides at the pinned commit. Follow the quickstart and
-check that the server reference matches the published wheel. The README's
-upgrade link opens the changelog in this same manual. Check that its newest
-entry takes an app owner to the corresponding migration. After the PR
-merges, verify that Pages serves the same manual.
+Both commands check the public tag and wheel digest. Commit the updated
+`stable-release.toml`. Run `make stable-docs` to build the public manual
+into `build/stable-docs/` from the pinned commit. The manual generates its
+install command from the stable record, while the README links to the
+latest GitHub release.
+
+Follow the generated quickstart and install command. Check that the server
+reference matches the installed wheel and that the changelog links to the
+right migration. After the stable-record PR merges and its Pages deploy
+passes, confirm the public manual shows the same version and wheel hash.

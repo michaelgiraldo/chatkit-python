@@ -2,8 +2,9 @@
 
 Pass an `AttachmentService` to `Server(attachments=...)` and use a conversation
 store that implements `AttachmentRecordStore`. The packaged SQLite store
-implements that contract. Binding a verified file to a message happens in
-the same transaction that accepts the message.
+implements that contract. Your app supplies the file storage and serves the
+bytes. Turnspan verifies that the upload is ready before accepting a message,
+then binds the attachment record in the transaction that saves the message.
 
 | Upload path | What your app supplies |
 | --- | --- |

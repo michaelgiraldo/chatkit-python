@@ -4,16 +4,16 @@
 
 ## Start here
 
-These guides cover Turnspan 15. Follow the [quickstart](quickstart.md) to run
+These guides describe Turnspan 15. Follow the [quickstart](quickstart.md) to run
 a local chat, try a widget, and reopen a conversation. Then
 [connect your agent and store](guides/respond-to-user-message.md) to your
 own authenticated endpoint.
 
-## Install Turnspan in an app
+## Install from this checkout
 
-For the current published wheel, use the [stable manual](https://michaelgiraldo.github.io/chatkit-python/).
-To try this checkout in a Python 3.14 or 3.15 environment, install the
-extras used by the quickstart from the repository root.
+With Python 3.14 or 3.15, install from the repository root. The OpenAI Agents
+SDK is included. These extras add FastAPI integration and the SQLite store.
+For a published wheel, use the [latest release](https://github.com/michaelgiraldo/chatkit-python/releases/latest).
 
 ```sh
 python -m pip install '.[fastapi,sqlite]'

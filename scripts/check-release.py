@@ -26,8 +26,6 @@ COMMIT_PATTERN = r"[0-9a-f]{40}"
 SHA256_PATTERN = r"[0-9a-f]{64}"
 MANIFEST_NAME = "turnspan-release.json"
 NOTES_NAME = "turnspan-release-notes.md"
-STABLE_INSTALL_START = "<!-- BEGIN GENERATED STABLE INSTALL -->\n"
-STABLE_INSTALL_END = "<!-- END GENERATED STABLE INSTALL -->\n"
 INSTALLED_APP_SMOKE = Path("docs/examples/installed_app_smoke.py")
 SMOKE_TESTS = (
     "tests/test_quickstart.py",
@@ -337,8 +335,8 @@ def sync_stable_install(
     root: Path,
     expected_sha: str,
     *,
-    write: bool = False,
     published_version: str | None = None,
+    snippet_file: Path | None = None,
 ) -> None:
     stable_path = root / "stable-release.toml"
     if published_version is None:
@@ -397,7 +395,7 @@ def sync_stable_install(
     )
     snippet = f"""
 [Turnspan {release}]({GITHUB_REPO}/releases/tag/{quote(tag, safe="")})
-is the latest stable release (`openai-chatkit {version}`). {description}
+provides `openai-chatkit {version}`. {description}
 
 ```sh
 python -m pip install 'openai-chatkit[{extras}] @ {install_url}'
@@ -410,22 +408,8 @@ Add `templates` inside the brackets to load `.widget` designs exported from the
 [ChatKit Widget Builder](https://widgets.chatkit.studio/).
 
 """
-    readme_path = root / "README.md"
-    readme = readme_path.read_text(encoding="utf-8")
-    if readme.count(STABLE_INSTALL_START) != 1 or readme.count(STABLE_INSTALL_END) != 1:
-        raise ValueError(
-            "README.md needs one pair of generated stable install markers."
-        )
-    before, start, remaining = readme.partition(STABLE_INSTALL_START)
-    current, end, after = remaining.partition(STABLE_INSTALL_END)
-    if not end:
-        raise ValueError("The generated stable install markers are out of order.")
-    if current != snippet:
-        if not write:
-            raise ValueError(
-                "The README stable install is stale. Run make stable-install-write."
-            )
-        readme_path.write_text(before + start + snippet + end + after, encoding="utf-8")
+    if snippet_file is not None:
+        snippet_file.write_text(snippet, encoding="utf-8")
     if published_version is not None:
         stable_path.write_text(
             "# Update with make stable-install-write TURNSPAN_VERSION=VERSION.\n"
@@ -433,7 +417,7 @@ Add `templates` inside the brackets to load `.widget` designs exported from the
             f'wheel = "{filename}"\nsha256 = "{digest}"\nextras = "{extras}"\n',
             encoding="utf-8",
         )
-    print(f"README pins Turnspan {version} to verified public tag {tag} at {sha}.")
+    print(f"Stable release {version} matches verified public tag {tag} at {sha}.")
 
 
 def package_versions(source: Path) -> tuple[str, dict[str, str]]:
@@ -659,12 +643,12 @@ def main() -> None:
     mode.add_argument(
         "--stable-install",
         action="store_true",
-        help="Verify the stable release record and generated README install snippet",
+        help="Verify the stable release record, public tag, and wheel",
     )
     mode.add_argument(
         "--write-stable-install",
         action="store_true",
-        help="Generate the README install snippet from the verified stable release",
+        help="Update the stable record from a verified published release",
     )
     parser.add_argument(
         "--browser", action="store_true", help="Run Chromium against the wheel"
@@ -675,6 +659,11 @@ def main() -> None:
     parser.add_argument("--ci-url", help="Successful CI run verified by the workflow")
     parser.add_argument(
         "--output-dir", type=Path, help="Save the wheel, notes, and manifest"
+    )
+    parser.add_argument(
+        "--install-snippet",
+        type=Path,
+        help="Write the verified install command to Markdown",
     )
     parser.add_argument(
         "--published-version", help="Read the new stable version from its release"
@@ -689,8 +678,12 @@ def main() -> None:
         parser.error("--browser requires --sha or --working-tree")
     if args.imports_only and (not args.working_tree or args.browser):
         parser.error("--imports-only requires --working-tree and excludes --browser")
-    if args.published_version and not args.write_stable_install:
-        parser.error("--published-version requires --write-stable-install")
+    if bool(args.published_version) != args.write_stable_install:
+        parser.error(
+            "--published-version and --write-stable-install must be used together"
+        )
+    if args.install_snippet and not args.stable_install:
+        parser.error("--install-snippet requires --stable-install")
     if args.expected_sha and (
         not (args.bundle or args.stable_install or args.write_stable_install)
         or not re.fullmatch(COMMIT_PATTERN, args.expected_sha)
@@ -704,8 +697,8 @@ def main() -> None:
             sync_stable_install(
                 ROOT,
                 args.expected_sha,
-                write=args.write_stable_install,
                 published_version=args.published_version,
+                snippet_file=args.install_snippet,
             )
         elif args.bundle:
             check_bundle(args.bundle, args.expected_sha)

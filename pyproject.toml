@@ -1,7 +1,7 @@
 [project]
 name = "openai-chatkit"
 version = "1.6.6+turnspan.15"
-description = "Turnspan runs OpenAI Agents SDK agents behind the ChatKit browser."
+description = "A Python server for apps built with OpenAI ChatKit."
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [

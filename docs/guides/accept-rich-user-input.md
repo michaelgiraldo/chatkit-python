@@ -219,8 +219,9 @@ async def prepare_upload(
 attachment_service = AttachmentService(files=file_store, prepare_upload=prepare_upload)
 ```
 
-Implement `issue_upload_url` to enforce the file type and size limits for the
-caller and sign the upload with the headers the descriptor returns. Use a
+Pass this `attachment_service` to `Server(attachments=...)`. Implement
+`issue_upload_url` to enforce file type and size limits for the caller and
+sign the upload with the headers the descriptor returns. Use a
 short expiration. Have `preview_url_for` build an HTTPS URL to your app's
 authorized preview endpoint. Have `verify_upload` check the actual uploaded
 object, including the size recorded during preparation. Expire abandoned
@@ -353,9 +354,9 @@ Use the OpenAI [file transcription API](https://developers.openai.com/api/docs/g
 with `gpt-transcribe` for the completed browser recording.
 
 ```python
-from fastapi import HTTPException
 from openai import AsyncOpenAI
 
+from turnspan.errors import InvalidOperationError
 from turnspan.models import AudioInput, TranscriptionResult
 
 client = AsyncOpenAI()
@@ -370,7 +371,7 @@ async def transcribe(
         "audio/ogg": "ogg",
     }.get(audio_input.media_type)
     if not ext:
-        raise HTTPException(status_code=400, detail="Unexpected audio format")
+        raise InvalidOperationError("Unsupported audio format.")
 
     transcription = await client.audio.transcriptions.create(
         model="gpt-transcribe",
@@ -379,7 +380,8 @@ async def transcribe(
     return TranscriptionResult(text=transcription.text)
 ```
 
-Return a `TranscriptionResult` that includes the final `text` that should appear in the composer.
+Return the final text as a `TranscriptionResult` for the composer. The FastAPI
+adapter returns HTTP 422 when the transcriber rejects an unsupported format.
 
 ## Structured input: ask for specific answers
 
@@ -390,7 +392,7 @@ ChatKit displays the questions from a [`StructuredInputItem`](../api/turnspan/mo
 ### Stream a structured input item
 
 A registered streaming widget action can yield a form. Turnspan allocates its
-item ID and saves it before forwarding the completed form to the browser.
+item ID and saves the pending form before sending it to the browser.
 
 ```python
 from turnspan.models import StructuredInputFreeform
@@ -405,8 +407,8 @@ async def ask_for_notes(turn):
 
 Use [`StructuredInputMultipleChoice`](../api/turnspan/models.md#turnspan.models.StructuredInputMultipleChoice) for choice prompts and [`StructuredInputFreeform`](../api/turnspan/models.md#turnspan.models.StructuredInputFreeform) for short text answers. Set `multiple=True` on multiple-choice input when the user may submit more than one value.
 
-After the user submits or skips, ChatKit records the result on the same item
-and starts a native run with the submitted form as input.
+After the user submits or skips, Turnspan records the result on the same
+item and starts an agent run with the submitted form as input.
 
 ### Convert structured input submissions into model input
 

@@ -3,6 +3,7 @@
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 from pathlib import Path
@@ -22,7 +23,7 @@ def prepare_pages(source: Path, version: str) -> None:
         if f"### {heading}\n" in (docs / migration).read_text(encoding="utf-8"):
             migration += f"#upgrading-from-turnspan-{number - 1}"
 
-    # Share the repo introduction and current install with the released API docs.
+    # Share the repo introduction with the released API docs.
     shutil.copyfile(ROOT / "README.md", source / "published-readme.md")
     (docs / "index.md").write_text(
         f"""# Turnspan {number} for ChatKit
@@ -37,7 +38,7 @@ This manual describes the published `openai-chatkit {version}` wheel.
 
 ## Install Turnspan in an app
 
---8<-- "published-readme.md:stable-install"
+--8<-- "stable-install.md"
 """,
         encoding="utf-8",
     )
@@ -73,7 +74,6 @@ cd turnspan-demo
 
 
 def main() -> None:
-    # The Make target first verifies the README install block, public tag and wheel.
     record = tomllib.loads((ROOT / "stable-release.toml").read_text(encoding="utf-8"))
     version = record["version"]
     output = ROOT / "build" / "stable-docs"
@@ -103,6 +103,18 @@ def main() -> None:
         project = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))
         if commit != record["commit"] or project["project"]["version"] != version:
             raise ValueError("The release source does not match stable-release.toml.")
+        subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts/check-release.py"),
+                "--stable-install",
+                "--expected-sha",
+                commit,
+                "--install-snippet",
+                str(source / "stable-install.md"),
+            ],
+            check=True,
+        )
         prepare_pages(source, version)
         subprocess.run(
             [
