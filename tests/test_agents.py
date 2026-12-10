@@ -13,13 +13,17 @@ from agents import (
     ModelResponse,
     OutputGuardrailTripwireTriggered,
     RawResponsesStreamEvent,
+    RunConfig,
+    RunContextWrapper,
     RunItemStreamEvent,
     RunResultStreaming,
     StreamEvent,
     ToolCallItem,
     ToolCallOutputItem,
     Usage,
+    function_tool,
 )
+from agents.testing import ScriptedModel, assistant_message, function_call
 from agents.tool_context import ToolContext
 from openai.types.responses import (
     ResponseFunctionToolCall,
@@ -49,6 +53,7 @@ from pydantic import ValidationError
 from tests.helpers.agent_stream import RunResult, all_events, make_thread_and_store
 from tests.helpers.mock_store import SQLiteStore, seed_thread
 from tests.helpers.server import DEFAULT_CONTEXT
+from tests.helpers.turn_server import create_thread
 from turnspan._agent_stream import stream_agent_response
 from turnspan.agents import AgentContext, accumulate_text
 from turnspan.events import (
@@ -79,7 +84,8 @@ from turnspan.models import (
     Workflow,
     WorkflowItem,
 )
-from turnspan.turns import PersistWorkflow
+from turnspan.server import Server, StreamingResult
+from turnspan.turns import PersistWorkflow, TurnState
 from turnspan.widgets import Card, Text
 
 thread, mock_store = make_thread_and_store()
@@ -176,7 +182,172 @@ async def test_added_workflow_task_uses_appended_index(second_title):
     assert isinstance(second_event.update, WorkflowTaskAdded)
     assert second_event.update.task_index == 1
     assert context.workflow_item is not None
-    assert second_event.update.task is context.workflow_item.workflow.tasks[1]
+    assert isinstance(first_event.item, WorkflowItem)
+    assert first_event.item.workflow.tasks == [CustomTask(title="Processing")]
+    assert second_event.update.task == context.workflow_item.workflow.tasks[1]
+
+
+@pytest.mark.parametrize("disconnect", [False, True])
+async def test_tool_workflow_emits_each_published_state(
+    tmp_path: Path, disconnect: bool
+):
+    @function_tool
+    async def report(ctx: RunContextWrapper[AgentContext]) -> str:
+        """Report synthetic progress."""
+        await ctx.context.add_workflow_task(CustomTask(title="First"))
+        step = CustomTask(title="Working")
+        await ctx.context.add_workflow_task(step)
+        step.title = "Finished"
+        await ctx.context.update_workflow_task(step, 1)
+        step.title = "Unpublished edit"
+        await ctx.context.end_workflow()
+        return "OK"
+
+    path = tmp_path / "threads.sqlite"
+    server = Server(
+        Agent(
+            name="Test",
+            model=ScriptedModel([
+                [function_call("report", {}, call_id="call_report")],
+                [assistant_message("Done.")],
+            ]),
+            tools=[report],
+        ),
+        store=SQLiteStore(path),
+        run_config=RunConfig(tracing_disabled=True),
+    )
+    stream = await server.process(create_thread(), DEFAULT_CONTEXT)
+    assert isinstance(stream, StreamingResult) and stream.thread_id
+    seen = []
+    async with stream:
+        async for event in stream:
+            if isinstance(
+                event, (ThreadItemAddedEvent, ThreadItemDoneEvent)
+            ) and isinstance(event.item, WorkflowItem):
+                seen.append((event.type, event.item.workflow.tasks))
+            elif isinstance(event, ThreadItemUpdatedEvent) and isinstance(
+                event.update, (WorkflowTaskAdded, WorkflowTaskUpdated)
+            ):
+                seen.append((event.update.type, [event.update.task]))
+                if disconnect:
+                    break
+
+    first = CustomTask(title="First")
+    working = CustomTask(title="Working")
+    finished = CustomTask(title="Finished")
+    expected = [("thread.item.added", [first]), ("workflow.task.added", [working])]
+    saved = await SQLiteStore(path).load_thread_items(
+        stream.thread_id, None, 10, "asc", DEFAULT_CONTEXT
+    )
+    workflows = [
+        item.workflow.tasks for item in saved.data if isinstance(item, WorkflowItem)
+    ]
+    if disconnect:
+        assert stream.final_state is TurnState.CANCELLED
+        assert workflows == []
+    else:
+        assert stream.final_state is TurnState.COMPLETED
+        expected.extend([
+            ("workflow.task.updated", [finished]),
+            ("thread.item.done", [first, finished]),
+        ])
+        assert workflows == [[first, finished]]
+    assert seen == expected
+
+
+async def test_queued_workflows_keep_their_own_completion_order():
+    thread, store = make_thread_and_store()
+    store.generate_item_id = Mock(side_effect=["first", "second", "widget", "third"])
+    context = AgentContext(
+        thread=thread, store=store, request_context=None, resume_from=None
+    )
+    for title in ["First", "Second"]:
+        await context.start_workflow(
+            Workflow(type="custom", tasks=[CustomTask(title=title)])
+        )
+    await context.stream_widget(Card(children=[]))
+    await context.add_workflow_task(CustomTask(title="Third"))
+    result = RunResult()
+    result.done()
+
+    events = await all_events(stream_agent_response(context, result))
+    assert [
+        (type(event), event.item.id)
+        for event in events
+        if isinstance(
+            event, (ThreadItemAddedEvent, ThreadItemDoneEvent, PersistWorkflow)
+        )
+    ] == [
+        (ThreadItemAddedEvent, "first"),
+        (ThreadItemDoneEvent, "first"),
+        (ThreadItemAddedEvent, "second"),
+        (ThreadItemDoneEvent, "second"),
+        (ThreadItemDoneEvent, "widget"),
+        (ThreadItemAddedEvent, "third"),
+        (PersistWorkflow, "third"),
+    ]
+    assert len(events) == 7
+
+
+@pytest.mark.parametrize("next_item", ["end", "widget", "workflow", "assistant"])
+async def test_empty_custom_workflow_stays_deferred(next_item):
+    thread, store = make_thread_and_store()
+    store.generate_item_id = Mock(side_effect=["empty", "visible"])
+    context = AgentContext(
+        thread=thread, store=store, request_context=None, resume_from=None
+    )
+    await context.start_workflow(Workflow(type="custom", tasks=[]))
+    result = RunResult()
+    if next_item == "widget":
+        await context.stream_widget(Card(children=[]))
+    elif next_item == "workflow":
+        await context.start_workflow(
+            Workflow(type="custom", tasks=[CustomTask(title="Next")])
+        )
+    elif next_item == "assistant":
+        result.add_event(
+            RawResponsesStreamEvent(
+                data=ResponseOutputItemAddedEvent(
+                    item=ResponseOutputMessage(
+                        id="reply",
+                        content=[],
+                        role="assistant",
+                        type="message",
+                        status="in_progress",
+                    ),
+                    output_index=0,
+                    sequence_number=0,
+                    type="response.output_item.added",
+                )
+            )
+        )
+    result.done()
+
+    events = await all_events(stream_agent_response(context, result))
+    assert all(
+        event.item.id != "empty"
+        for event in events
+        if isinstance(
+            event, (ThreadItemAddedEvent, ThreadItemDoneEvent, PersistWorkflow)
+        )
+    )
+
+
+async def test_explicit_summary_displays_a_workflow_with_no_tasks():
+    thread, store = make_thread_and_store()
+    context = AgentContext(
+        thread=thread, store=store, request_context=None, resume_from=None
+    )
+    await context.start_workflow(Workflow(type="custom", tasks=[]))
+    summary = CustomSummary(title="Complete")
+    await context.end_workflow(summary)
+    result = RunResult()
+    result.done()
+
+    (event,) = await all_events(stream_agent_response(context, result))
+    assert isinstance(event, ThreadItemDoneEvent)
+    assert isinstance(event.item, WorkflowItem)
+    assert event.item.workflow.summary == summary
 
 
 @pytest.mark.parametrize("second_text", ["Thinking", "Another thought"])
@@ -1151,7 +1322,8 @@ async def test_fresh_stream_ignores_saved_workflow():
     assert isinstance(added, ThreadItemAddedEvent)
     assert isinstance(added.item, WorkflowItem)
     assert added.item.id == "queued_workflow"
-    assert context.workflow_item is added.item
+    assert context.workflow_item == added.item
+    assert context.workflow_item is not added.item
     store.load_thread_items.assert_not_awaited()
     assert persisted == PersistWorkflow(item=added.item, replace=False)
     store.add_thread_item.assert_not_awaited()

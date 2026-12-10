@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import defaultdict
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -61,7 +61,6 @@ from .models import (
     Workflow,
     WorkflowItem,
 )
-from .store import HIDDEN_ITEM_TYPES
 from .turns import (
     ApprovalRequired,
     ClientToolContinuation,
@@ -431,50 +430,22 @@ async def _stream_agent_response(
         search_progress.settle(item)
         return context._finish_workflow(item)
 
-    def relay_context_event(event: ThreadStreamEvent) -> Iterator[ThreadStreamEvent]:
+    def relay_context_event(event: ThreadStreamEvent) -> ThreadStreamEvent:
+        # The tool owns its live workflow. Queued events describe earlier snapshots.
         if isinstance(event, (ThreadItemAddedEvent, ThreadItemDoneEvent)):
-            item = event.item
-            # End the active workflow when a different visual item is added.
-            if (
-                context.workflow_item
-                and context.workflow_item.id != item.id
-                and item.type != "client_tool_call"
-                and item.type not in HIDDEN_ITEM_TYPES
-            ):
-                yield finish_workflow(context.workflow_item)
-
-            if item.id != context._resumed_workflow_id:
-                # Guardrails only remove items produced during this run.
-                produced_items.add(item.id)
-            if isinstance(event, ThreadItemAddedEvent) and isinstance(
-                item, WorkflowItem
-            ):
-                context.workflow_item = item
-
+            if event.item.id != context._resumed_workflow_id:
+                produced_items.add(event.item.id)
         if isinstance(
             event, (ThreadItemDoneEvent, ThreadItemReplacedEvent)
         ) and isinstance(event.item, WorkflowItem):
-            item = event.item
-            if (
-                context.workflow_item is not None
-                and context.workflow_item.id == item.id
-            ):
-                context.workflow_item = None
-            search_progress.settle(item)
-            if (
-                isinstance(event, ThreadItemDoneEvent)
-                and item.id == context._resumed_workflow_id
-            ):
-                event = ThreadItemReplacedEvent(item=item)
-
-        yield event
+            search_progress.settle(event.item)
+        return event
 
     try:
         async for event in events:
             # Events emitted from agent context helpers
             if isinstance(event, _EventWrapper):
-                for context_event in relay_context_event(event.event):
-                    yield context_event
+                yield relay_context_event(event.event)
                 continue
 
             if event.type != "raw_response_event":
@@ -493,7 +464,8 @@ async def _stream_agent_response(
                 if event.item.type == "reasoning" and not context.workflow_item:
                     yield ThreadItemAddedEvent(item=start_reasoning_workflow())
                 elif event.item.type == "message" and context.workflow_item:
-                    yield finish_workflow(context.workflow_item)
+                    if completed := finish_workflow(context.workflow_item):
+                        yield completed
 
             if event.type == "response.reasoning_summary_text.delta":
                 if not context.workflow_item:
@@ -590,12 +562,13 @@ async def _stream_agent_response(
 
     # Drain remaining events
     async for event in queue_iterator:
-        for context_event in relay_context_event(event.event):
-            yield context_event
+        yield relay_context_event(event.event)
 
     if finished_search_workflow is not None:
         yield finished_search_workflow
-    elif workflow := context.workflow_item:
+    elif (workflow := context.workflow_item) and context._workflow_has_content(
+        workflow
+    ):
         yield PersistWorkflow(
             item=workflow, replace=workflow.id == context._resumed_workflow_id
         )

@@ -1,6 +1,6 @@
 """Request objects decoded from the ChatKit browser protocol."""
 
-from typing import Annotated, Any, Literal, TypeIs
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -210,8 +210,3 @@ ChatKitReq = Annotated[
     Field(discriminator="type"),
 ]
 """Validated browser operations, discriminated by their type field."""
-
-
-def is_streaming_req(request: ChatKitReq) -> TypeIs[StreamingReq]:
-    """Return True if the given request should be processed as streaming."""
-    return isinstance(request, StreamingReq)

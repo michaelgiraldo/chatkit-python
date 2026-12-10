@@ -152,18 +152,28 @@ class AgentContext[TContext](BaseModel):
             stream_widget(self.thread, widget, copy_text, self.generate_id)
         ) as events:
             async for event in events:
-                await self._events.put(event)
+                if isinstance(event, (ThreadItemAddedEvent, ThreadItemDoneEvent)):
+                    await self.end_workflow()
+                await self._queue_event(event)
 
     async def end_workflow(
         self, summary: WorkflowSummary | None = None, expanded: bool = False
     ) -> None:
         """Finalize the active workflow item, optionally attaching a summary."""
         if self.workflow_item is not None:
-            await self._events.put(
-                self._finish_workflow(
-                    self.workflow_item, summary=summary, expanded=expanded
-                )
+            event = self._finish_workflow(
+                self.workflow_item, summary=summary, expanded=expanded
             )
+            if event is not None:
+                await self._queue_event(event)
+
+    def _workflow_has_content(self, item: WorkflowItem) -> bool:
+        return (
+            item.id == self._resumed_workflow_id
+            or item.workflow.type == "reasoning"
+            or bool(item.workflow.tasks)
+            or item.workflow.summary is not None
+        )
 
     def _finish_workflow(
         self,
@@ -171,10 +181,12 @@ class AgentContext[TContext](BaseModel):
         *,
         summary: WorkflowSummary | None = None,
         expanded: bool = False,
-    ) -> ThreadItemDoneEvent | ThreadItemReplacedEvent:
+    ) -> ThreadItemDoneEvent | ThreadItemReplacedEvent | None:
         if self.workflow_item is not None and self.workflow_item.id == item.id:
             self.workflow_item = None
 
+        if summary is None and not self._workflow_has_content(item):
+            return None
         if summary is not None:
             item.workflow.summary = summary
         elif item.workflow.summary is None:
@@ -186,20 +198,21 @@ class AgentContext[TContext](BaseModel):
         return ThreadItemDoneEvent(item=item)
 
     async def start_workflow(self, workflow: Workflow) -> None:
-        """Begin streaming a new workflow item."""
+        """Finish the previous workflow and start a new one."""
+        await self.end_workflow()
         item = self._open_workflow(workflow)
 
         if workflow.type != "reasoning" and not workflow.tasks:
             # Defer sending added event until we have tasks
             return
 
-        await self._events.put(ThreadItemAddedEvent(item=item))
+        await self._queue_event(ThreadItemAddedEvent(item=item))
 
     def _open_workflow(self, workflow: Workflow) -> WorkflowItem:
         item = WorkflowItem(
             id=self.generate_id("workflow"),
             created_at=datetime.now(UTC),
-            workflow=workflow,
+            workflow=workflow.model_copy(deep=True),
             thread_id=self.thread.id,
         )
         self.workflow_item = item
@@ -210,8 +223,8 @@ class AgentContext[TContext](BaseModel):
         if self.workflow_item is None:
             raise ValueError("Workflow is not set")
         # ensure reference is updated in case task is a copy
-        self.workflow_item.workflow.tasks[task_index] = task
-        await self._events.put(
+        self.workflow_item.workflow.tasks[task_index] = task.model_copy(deep=True)
+        await self._queue_event(
             ThreadItemUpdatedEvent(
                 item_id=self.workflow_item.id,
                 update=WorkflowTaskUpdated(
@@ -227,16 +240,16 @@ class AgentContext[TContext](BaseModel):
             Workflow(type="custom", tasks=[])
         )
         workflow = item.workflow
-        workflow.tasks.append(task)
+        workflow.tasks.append(task.model_copy(deep=True))
 
         if (
             item.id != self._resumed_workflow_id
             and workflow.type != "reasoning"
             and len(workflow.tasks) == 1
         ):
-            await self._events.put(ThreadItemAddedEvent(item=item))
+            await self._queue_event(ThreadItemAddedEvent(item=item))
         else:
-            await self._events.put(
+            await self._queue_event(
                 ThreadItemUpdatedEvent(
                     item_id=item.id,
                     update=WorkflowTaskAdded(
@@ -245,6 +258,10 @@ class AgentContext[TContext](BaseModel):
                     ),
                 )
             )
+
+    async def _queue_event(self, event: ThreadStreamEvent) -> None:
+        # A tool can publish several changes before the browser reads the first.
+        await self._events.put(event.model_copy(deep=True))
 
     async def emit(self, event: ProgressUpdateEvent | ClientEffectEvent) -> None:
         """Send transient progress or a browser effect during streaming delivery.
@@ -256,7 +273,7 @@ class AgentContext[TContext](BaseModel):
             raise TypeError(
                 "Agent tools can emit only progress updates and client effects."
             )
-        await self._events.put(event)
+        await self._queue_event(event)
 
 
 class ResponseStreamConverter:
