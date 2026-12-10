@@ -33,9 +33,9 @@ class MyRequestContext:
     user_id: str
 ```
 
-### Implement your `ChatKitServer`
+### Set up your responder and input policy
 
-Subclass `ChatKitServer` and implement `respond(turn)`. The turn includes
+Pass an async generator as the server's responder. The turn includes
 `turn.id`, `turn.thread`, `turn.context`, and a typed trigger in `turn.input`.
 Yield `TextReply` with a string or async iterable of text. Use `ShowWidget`
 for a widget. The runtime assigns IDs, writes the resulting items, and
@@ -54,20 +54,24 @@ from chatkit.server import ChatKitServer
 from chatkit.turns import ResponderEvent, TextReply, Turn
 
 
-class MyChatKitServer(ChatKitServer[MyRequestContext]):
-    async def prepare_user_message(
-        self, thread: ThreadMetadata, item: UserMessageItem, context: MyRequestContext
-    ) -> UserMessageItem:
-        attachment_ids = {attachment.id for attachment in item.attachments}
-        if len(attachment_ids) != len(item.attachments):
-            raise InvalidOperationError("Attach each file only once.")
-        return item
+async def prepare_user_message(
+    thread: ThreadMetadata, item: UserMessageItem, context: MyRequestContext
+) -> UserMessageItem:
+    if len(item.attachments) > 3:
+        raise InvalidOperationError("Attach at most three files per message.")
+    return item
 
-    async def respond(
-        self, turn: Turn[MyRequestContext]
-    ) -> AsyncIterator[ResponderEvent]:
-        # Replace this with your inference pipeline.
-        yield TextReply(f"Thanks for your message, {turn.context.user_id}.")
+
+async def respond(turn: Turn[MyRequestContext]) -> AsyncIterator[ResponderEvent]:
+    # Replace this with your inference pipeline.
+    yield TextReply(f"Thanks for your message, {turn.context.user_id}.")
+
+
+server = ChatKitServer(
+    store,
+    responder=respond,
+    prepare_user_message=prepare_user_message,
+)
 ```
 
 `Turn.input` identifies what started or continued the response.
@@ -83,18 +87,24 @@ class MyChatKitServer(ChatKitServer[MyRequestContext]):
 
 ### Prepare new messages before saving them
 
-Override `prepare_user_message` to check or enrich new user messages. ChatKit
-calls it for thread creation and message append after resolving attachments,
-before saving the thread, attachment metadata, or message. The thread
-snapshot already has an ID, including for a new thread. Return a
-`UserMessageItem` with the original ID, thread ID, and creation time. Retries
-and continuations use their stored inputs.
+Pass an optional `prepare_user_message` callback to check or enrich new user
+messages. Turnspan calls it for thread creation and message append after
+resolving attachments. It runs before Turnspan saves the message, binds
+attachments, takes ownership of the thread, or calls the responder. The
+thread snapshot already has an ID, including for a new thread. Return a
+`UserMessageItem` with its original identity and verified attachment IDs.
+Retries and continuations use their stored inputs.
 
 Raise `InvalidOperationError` with a client-safe message to return HTTP 422
 from the FastAPI adapter before opening an event stream. Raise
 `CustomStreamError` with a user-facing message to send an SSE error event.
 In either case, ChatKit performs no writes for the rejected message and
 reports no turn outcome.
+
+Use this callback for input that should stay out of conversation history if
+your app rejects it. An Agents SDK input guardrail runs after Turnspan
+accepts the message. Even a blocking SDK guardrail can leave that saved
+message in history for a later turn.
 
 ### Observe the turn outcome
 
@@ -143,8 +153,10 @@ generic stream error and a `FAILED` turn.
 
 Authenticate and authorize the reviewer in your application endpoint. Use
 `store.load_pending_approval(thread_id, turn_id, context)` to read the
-pending call IDs for that review. Keep the opaque checkpoint payload in
-private storage. Send exactly one boolean decision per call ID. Use
+pending Turnspan review IDs for that checkpoint. Keep the checkpoint payload
+and native provider state in private storage. Send exactly one boolean
+decision per review ID. The IDs let Turnspan distinguish separate approvals
+that reuse a provider call ID. Use
 `server.approve(thread_id, turn_id, decisions, context)` to save the decision
 and receive an `ApprovalReceipt` with the successor ID and its recorded state.
 Open a stream while the successor is `ACCEPTED`. An identical submission
@@ -219,10 +231,9 @@ response lifecycle. If the response closes before execution starts, the same
 successor stays available after a restart. If execution has already started,
 inspect its recorded state before deciding how to recover any external work.
 
-If your previous deployment used an application-owned
-`save_approval_checkpoint` hook, resolve pending reviews there or expire
-them before switching to `ApprovalThreadStore`. Resume checkpoints with
-the same or a newer compatible Agents SDK.
+Resolve reviews from the previous approval format before deploying Turnspan
+14, or expire them through your app's own review lifecycle. Resume
+checkpoints with the same or a newer compatible Agents SDK.
 [OpenAI's guidance on versioning pending approvals](https://openai.github.io/openai-agents-python/human_in_the_loop/#versioning-pending-tasks)
 
 ### Wire ChatKit to your web framework
