@@ -9,6 +9,9 @@ from agents import (
     TResponseInputItem,
 )
 
+from .errors import ErrorCode, StreamError
+from .logger import logger
+
 
 class ResponsesPolicy(RunHooks):
     def __init__(self, config: RunConfig):
@@ -30,30 +33,30 @@ class ResponsesPolicy(RunHooks):
             if id(agent) in seen:
                 continue
             seen.add(id(agent))
-            self._validate_agent(agent)
+            if reason := self._incompatible_setting(agent):
+                raise ValueError(reason)
             pending.extend(
                 target for target in agent.handoffs if isinstance(target, Agent)
             )
 
-    def _validate_agent(self, agent: Agent) -> None:
+    def _incompatible_setting(self, agent: Agent) -> str | None:
         if agent.output_guardrails or self.config.output_guardrails:
-            raise ValueError("Output guardrails require local model history.")
+            return "Output guardrails require local model history."
         if isinstance(self.config.model or agent.model, OpenAIChatCompletionsModel):
-            raise ValueError("Provider-managed history requires a Responses model.")
+            return "Provider-managed history requires a Responses model."
         global_store = (
             self.config.model_settings.store if self.config.model_settings else None
         )
         if global_store is False or (
             global_store is None and agent.model_settings.store is False
         ):
-            raise ValueError("Provider-managed history requires response storage.")
+            return "Provider-managed history requires response storage."
         for target in agent.handoffs:
             if not isinstance(target, Agent) and (
                 target.input_filter or target.nest_handoff_history
             ):
-                raise ValueError(
-                    "Filtered or nested handoffs require local model history."
-                )
+                return "Filtered or nested handoffs require local model history."
+        return None
 
     async def on_llm_start(
         self,
@@ -64,4 +67,6 @@ class ResponsesPolicy(RunHooks):
     ) -> None:
         # A custom handoff chooses its target at runtime. Check it before its
         # first model request, even on a thread with no provider parent yet.
-        self._validate_agent(agent)
+        if reason := self._incompatible_setting(agent):
+            logger.error("%s", reason)
+            raise StreamError(ErrorCode.STREAM_ERROR)

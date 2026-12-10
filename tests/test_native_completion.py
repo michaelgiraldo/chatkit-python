@@ -165,7 +165,10 @@ async def test_close_on_guardrail_error_records_failed_turn(
     assert outcomes == [TurnOutcome.FAILED]
 
 
-async def test_atomic_reply_rolls_back_if_settling_fails(tmp_path: Path):
+@pytest.mark.parametrize("close_on_error", [False, True])
+async def test_atomic_reply_rolls_back_if_settling_fails(
+    tmp_path: Path, close_on_error: bool, caplog: pytest.LogCaptureFixture
+):
     path = tmp_path / "chat.db"
     store = SQLiteThreadStore[RequestContext](path)
     server = Server(
@@ -179,11 +182,28 @@ async def test_atomic_reply_rolls_back_if_settling_fails(tmp_path: Path):
         run_config=RunConfig(tracing_disabled=True),
     )
     stream = await server.execute(CreateThread(input=message("Question.")), OWNER)
-    assert isinstance(stream, StreamingResult) and stream.thread_id
+    assert isinstance(stream, StreamingResult) and stream.thread_id and stream.turn_id
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("""CREATE TRIGGER refuse_completion BEFORE UPDATE ON thread_turns
                       WHEN NEW.state = 'completed' BEGIN SELECT RAISE(ABORT, 'simulated store failure'); END""")
-    events = await run(stream, expected=TurnState.FAILED)
+    events = []
+    async with stream:
+        async for event in stream:
+            events.append(event)
+            if event.type == "error":
+                assert "IntegrityError" in caplog.text
+                if close_on_error:
+                    break
+    assert stream.final_state is TurnState.FAILED
+    assert (
+        await store.load_turn_state(stream.thread_id, stream.turn_id, OWNER)
+        is TurnState.FAILED
+    )
+    (failure,) = [entry for entry in caplog.records if entry.name == "turnspan"]
+    assert "IntegrityError" in failure.getMessage()
+    assert failure.exc_info is None
+    assert "simulated store failure" not in caplog.text
+    assert "simulated store failure" not in str(events)
     assert all(
         e.type != "thread.item.done" or not isinstance(e.item, AssistantMessageItem)
         for e in events

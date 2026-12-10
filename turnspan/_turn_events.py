@@ -210,11 +210,12 @@ async def deliver_turn_events[TContext](
         await handoffs.cancel()
         await server.store.require_current_turn(thread.id, turn_id, context)
         yield stream_error_event(error)
-    except Exception as e:
+    except Exception as error:
+        # Provider and store exceptions can include private model input or output.
+        logger.error("Turn failed (%s)", type(error).__name__)
         await handoffs.cancel()
         await server.store.require_current_turn(thread.id, turn_id, context)
         yield ErrorEvent(
             code=ErrorCode.STREAM_ERROR,
             allow_retry=True,
         )
-        logger.exception(e)
