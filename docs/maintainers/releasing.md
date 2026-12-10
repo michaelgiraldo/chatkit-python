@@ -17,6 +17,12 @@ to the verified commit.
    ChatKit browser. Set `RELEASE_OUTPUT_DIR` to a new directory to keep the
    local wheel, manifest, and notes.
 
+Python 3.14 is the library minimum. Hosted CI and release verification ask
+`actions/setup-python` for the latest available patch in each tested Python
+series and tell `uv` to use those interpreters. For a local rehearsal, check
+the Python versions printed in the wheel verification table. They reflect
+the interpreters `uv` found on your machine.
+
 When changing the Agents SDK range, test the supported minimum and the newest
 supported release. CI exercises the lockfile and the declared SDK minimums.
 Use `make sdk-check AGENTS_VERSION=VERSION` for the integration tests or add

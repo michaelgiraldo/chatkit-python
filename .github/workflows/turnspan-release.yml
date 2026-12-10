@@ -19,6 +19,8 @@ jobs:
     name: Verify the release commit
     if: github.repository == 'michaelgiraldo/chatkit-python' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    env:
+      UV_PYTHON_PREFERENCE: only-system
     permissions:
       actions: read
       contents: read
@@ -71,6 +73,14 @@ jobs:
         with:
           ref: ${{ steps.ci.outputs.sha }}
           persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: |
+            3.15
+            3.14
+          check-latest: true
 
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
