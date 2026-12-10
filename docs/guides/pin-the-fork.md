@@ -46,6 +46,14 @@ manifest before committing the lockfile. Commit both
 `pyproject.toml` and `uv.lock` in the app repository. Use `uv sync --locked` in
 your build so it installs the reviewed dependency graph.
 
+## Upgrade from Turnspan 13
+
+Review the [published Turnspan 14 migration notes](https://github.com/michaelgiraldo/chatkit-python/blob/2da166e6c7d1390d88765b5fe3e9eab1d93977ea/docs/release.md#upgrading-from-turnspan-13)
+for the new message preparation callback and approval IDs. Resolve
+pending reviews on Turnspan 13 before switching to the new checkpoint
+format. Change your app's wheel pin, allow Agents SDK 0.27, and regenerate
+the lockfile before testing the upgrade.
+
 ## Upgrade from Turnspan 12
 
 Review the [published Turnspan 13 migration notes](https://github.com/michaelgiraldo/chatkit-python/blob/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs/release.md#upgrading-from-turnspan-12)

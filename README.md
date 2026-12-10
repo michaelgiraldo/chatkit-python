@@ -33,20 +33,24 @@ The demo uses sample replies and runs without a model API key.
 
 <!-- BEGIN GENERATED STABLE INSTALL -->
 
-[Turnspan 13](https://github.com/michaelgiraldo/chatkit-python/releases/tag/v1.6.6%2Bturnspan.13)
-is the latest stable release (`openai-chatkit 1.6.6+turnspan.13`). Install
+[Turnspan 14](https://github.com/michaelgiraldo/chatkit-python/releases/tag/v1.6.6%2Bturnspan.14)
+is the latest stable release (`openai-chatkit 1.6.6+turnspan.14`). Install
 the verified wheel in your app's Python environment.
 
 ```sh
-python -m pip install 'openai-chatkit[agents,fastapi,sqlite] @ https://github.com/michaelgiraldo/chatkit-python/releases/download/v1.6.6%2Bturnspan.13/openai_chatkit-1.6.6%2Bturnspan.13-py3-none-any.whl#sha256=b161d524740f27ae333afd58afb76c40bbfcece3b90859e3b78eff0cda4ea535'
+python -m pip install 'openai-chatkit[agents,fastapi,sqlite] @ https://github.com/michaelgiraldo/chatkit-python/releases/download/v1.6.6%2Bturnspan.14/openai_chatkit-1.6.6%2Bturnspan.14-py3-none-any.whl#sha256=306207ec9124018b391bf6c9c79988c992b70fb62ebcb3cf26a32127dfcc2e95'
 ```
 
 Omit `[agents,fastapi,sqlite]` for the core server alone. Add `templates` to the
 extras if your app loads `.widget` files. See the
-[source docs at the release commit](https://github.com/michaelgiraldo/chatkit-python/tree/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs)
+[source docs at the release commit](https://github.com/michaelgiraldo/chatkit-python/tree/2da166e6c7d1390d88765b5fe3e9eab1d93977ea/docs)
 for the matching Python and storage contracts.
 
 <!-- END GENERATED STABLE INSTALL -->
+
+**Upgrading from Turnspan 13?** Follow the
+[Turnspan 14 migration guide](https://github.com/michaelgiraldo/chatkit-python/blob/2da166e6c7d1390d88765b5fe3e9eab1d93977ea/docs/release.md#upgrading-from-turnspan-13)
+for pre-save message checks, approval review IDs, and the Agents SDK lockfile.
 
 **Upgrading from Turnspan 12?** Follow the
 [Turnspan 13 migration guide](https://github.com/michaelgiraldo/chatkit-python/blob/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs/release.md#upgrading-from-turnspan-12)
