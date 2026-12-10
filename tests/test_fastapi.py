@@ -1,17 +1,25 @@
+import asyncio
+import json
+import logging
 from collections.abc import Iterator
 from datetime import timedelta
 
 import pytest
+from agents import Agent
 from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from pydantic_core import PydanticSerializationError
 
 from tests._types import RequestContext
 from tests.helpers.mock_store import seed_thread
 from tests.helpers.server import DEFAULT_CONTEXT, decode_event, make_server
 from tests.helpers.storage_contract import make_thread
+from turnspan.actions import IncomingAction
 from turnspan.errors import InvalidRequestError
 from turnspan.events import (
+    ClientEffectEvent,
+    ErrorEvent,
     ProgressUpdateEvent,
     SyncCustomActionResponse,
     ThreadCreatedEvent,
@@ -31,8 +39,10 @@ from turnspan.models import (
     StructuredInputItem,
     ThreadItem,
     ThreadMetadata,
+    TranscriptionResult,
     WidgetItem,
 )
+from turnspan.operations import StreamWidgetAction
 from turnspan.protocol import encode_message, encode_sse, parse_request
 from turnspan.server import Server, StreamingResult
 from turnspan.turns import PreviewWidget, ReplaceWidget, TurnOutcome, TurnState
@@ -524,10 +534,11 @@ def test_tool_output_requires_a_correlated_envelope(client: TestClient, result: 
     )
     assert response.status_code == 422
     assert response.headers["content-type"] == "application/json"
-    assert all(
-        issue["location"][:3] == ["threads.add_client_tool_output", "params", "result"]
-        for issue in response.json()["detail"]
-    )
+    for issue in response.json()["detail"]:
+        envelope = ["threads.add_client_tool_output", "params", "result"]
+        assert issue["location"][:3] == envelope
+        if issue["type"] == "extra_forbidden":
+            assert issue["location"] == envelope
 
 
 def test_tool_output_requires_a_pending_call_before_sending_headers(client: TestClient):
@@ -570,7 +581,9 @@ def test_tool_output_requires_a_pending_call_before_sending_headers(client: Test
         ),
     ],
 )
-def test_process_request_propagates_unexpected_store_failure(monkeypatch, failure):
+def test_process_request_propagates_unexpected_store_failure(
+    monkeypatch, failure, caplog
+):
     async def fail_to_load_thread(
         thread_id: str, context: RequestContext
     ) -> ThreadMetadata:
@@ -586,3 +599,155 @@ def test_process_request_propagates_unexpected_store_failure(monkeypatch, failur
                     "params": {"thread_id": "example-thread"},
                 },
             )
+
+    (record,) = [
+        r for r in caplog.records if r.name == "turnspan" and r.levelname == "ERROR"
+    ]
+    assert vars(record)["turnspan_operation"] == "ReadThread"
+    assert vars(record)["turnspan_error_type"] == type(failure).__name__
+    assert record.exc_info is None
+
+
+def test_unencodable_sync_reply_reports_operation_and_preserves_error(
+    monkeypatch, caplog
+):
+    # A custom serializer can fail after the operation successfully returns.
+    failure = RuntimeError("synthetic transcription content")
+
+    def fail(_reply):
+        raise failure
+
+    monkeypatch.setattr("turnspan.fastapi.encode_message", fail)
+    with (
+        make_server(
+            transcribe_callback=lambda *_: TranscriptionResult(text="done")
+        ) as server,
+        make_client(server) as client,
+    ):
+        with pytest.raises(RuntimeError) as caught:
+            client.post(
+                "/chatkit",
+                json={
+                    "type": "input.transcribe",
+                    "params": {"audio_base64": "YQ==", "mime_type": "audio/wav"},
+                },
+            )
+    assert caught.value is failure
+    (record,) = [
+        r for r in caplog.records if r.name == "turnspan" and r.levelname == "ERROR"
+    ]
+    assert vars(record)["turnspan_operation"] == "input.transcribe.encode"
+    assert vars(record)["turnspan_error_type"] == "RuntimeError"
+    assert record.exc_info is None
+    assert str(failure) not in caplog.text
+
+
+async def test_unencodable_sse_reports_turn_and_closes_producer(monkeypatch, caplog):
+    closed = False
+
+    async def events():
+        nonlocal closed
+        try:
+            yield ProgressUpdateEvent(text="synthetic progress")
+        finally:
+            closed = True
+
+    def fail(_event):
+        raise PydanticSerializationError("synthetic progress")
+
+    monkeypatch.setattr("turnspan.fastapi.encode_sse", fail)
+    result = StreamingResult(events(), turn_id="test-turn")
+    response = ChatKitStreamingResponse(result)
+
+    async def receive():
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    async def send(_message):
+        pass
+
+    with pytest.raises(PydanticSerializationError):
+        await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+    assert closed
+    (record,) = [
+        r for r in caplog.records if r.name == "turnspan" and r.levelname == "ERROR"
+    ]
+    assert vars(record)["turnspan_operation"] == "encode_sse"
+    assert vars(record)["turnspan_turn_id"] == "test-turn"
+    assert vars(record)["turnspan_error_type"] == "PydanticSerializationError"
+    assert record.exc_info is None
+    assert "synthetic progress" not in caplog.text
+
+
+@pytest.mark.parametrize("valid", [False, True])
+async def test_widget_action_validates_effect_before_yielding(valid: bool):
+    payload = {"rows": [None, True, {"score": 1.5}]} if valid else {"rows": [object()]}
+
+    async def show_effect(_turn):
+        yield ClientEffectEvent.model_validate({"name": "highlight", "data": payload})
+
+    thread = make_thread()
+    with make_server() as fixture:
+        store = fixture.store
+        await seed_thread(store, thread, DEFAULT_CONTEXT)
+        server = Server(
+            Agent(name="unused"), store=store, stream_actions={"highlight": show_effect}
+        )
+        op = StreamWidgetAction(
+            thread_id=thread.id, action=IncomingAction(type="highlight")
+        )
+        stream = await server.execute(op, DEFAULT_CONTEXT)
+        assert isinstance(stream, StreamingResult) and stream.turn_id
+        async with stream:
+            events = [event async for event in stream]
+        state = await store.load_turn_state(thread.id, stream.turn_id, DEFAULT_CONTEXT)
+    effects = [event for event in events if isinstance(event, ClientEffectEvent)]
+    if valid:
+        (effect,) = effects
+        assert json.loads(encode_message(effect))["data"] == payload
+        assert state is TurnState.COMPLETED
+    else:
+        assert not effects
+        assert any(isinstance(event, ErrorEvent) for event in events)
+        assert state is TurnState.FAILED
+
+
+def test_app_log_context_preserves_original_http_operation_failure(monkeypatch, caplog):
+    original_factory = logging.getLogRecordFactory()
+
+    def app_record(*args, **kwargs):
+        record = original_factory(*args, **kwargs)
+        vars(record).update(turn_id="app-turn", error_type="app-context")
+        return record
+
+    problem = RuntimeError("Synthetic database detail")
+
+    async def fail(*args, **kwargs):
+        raise problem
+
+    with make_server() as server, make_client(server) as client:
+        monkeypatch.setattr(server.store, "load_thread", fail)
+        logging.setLogRecordFactory(app_record)
+        try:
+            with pytest.raises(RuntimeError) as caught:
+                client.post(
+                    "/chatkit",
+                    json={
+                        "type": "threads.get_by_id",
+                        "params": {"thread_id": "example"},
+                    },
+                )
+        finally:
+            logging.setLogRecordFactory(original_factory)
+
+    assert caught.value is problem
+    (record,) = [
+        r for r in caplog.records if r.name == "turnspan" and r.levelname == "ERROR"
+    ]
+    fields = vars(record)
+    assert (fields["turn_id"], fields["error_type"]) == ("app-turn", "app-context")
+    assert fields["turnspan_turn_id"] is None
+    assert fields["turnspan_operation"] == "ReadThread"
+    assert fields["turnspan_error_type"] == "RuntimeError"
+    assert record.exc_info is None
+    assert str(problem) not in caplog.text

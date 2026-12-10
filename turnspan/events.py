@@ -1,8 +1,8 @@
 """Stream events and updates delivered to ChatKit clients."""
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from . import errors, icons, models, widget_models
 
@@ -82,9 +82,12 @@ class ProgressUpdateEvent(BaseModel):
 class ClientEffectEvent(BaseModel):
     """Event emitted to trigger a client side-effect."""
 
+    model_config = ConfigDict(allow_inf_nan=False, hide_input_in_errors=True)
+
     type: Literal["client_effect"] = "client_effect"
     name: str
-    data: dict[str, Any] = Field(default_factory=dict)
+    data: dict[str, JsonValue] = Field(default_factory=dict)
+    """JSON data to send to the browser. Use finite numbers for numeric values."""
 
 
 class ErrorEvent(BaseModel):

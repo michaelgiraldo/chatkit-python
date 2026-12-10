@@ -10,13 +10,14 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
 
-from ._stream import _close_stream, _closing_stream
+from ._stream import _close_after_error, _close_stream, _closing_stream
 from .errors import (
     InvalidOperationError,
     InvalidRequestError,
     UnsupportedOperationError,
 )
 from .events import ThreadStreamEvent
+from .logger import log_failure
 from .protocol import encode_message, encode_sse, parse_request
 from .requests import ChatKitReq
 from .server import Server, StreamingResult
@@ -60,37 +61,46 @@ class ChatKitStreamingResponse(StreamingResponse):
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
-            version = scope.get("asgi", {}).get("spec_version", "2.0")
-            if scope["type"] != "http" or tuple(map(int, version.split("."))) < (2, 4):
-                return await super().__call__(scope, receive, send)
-
-            async def send_http(message: Message) -> None:
-                try:
-                    await send(message)
-                except OSError as error:
-                    raise ClientDisconnect() from error
-
-            async with (
-                _closing_task(
-                    self.listen_for_disconnect(receive), name="chatkit-http-disconnect"
-                ) as disconnect,
-                _closing_task(
-                    self.stream_response(send_http), name="chatkit-http-stream"
-                ) as stream,
-            ):
-                finished, _ = await asyncio.wait(
-                    (stream, disconnect), return_when=asyncio.FIRST_COMPLETED
-                )
-                for task in finished:
-                    task.result()
-            if self.background is not None:
-                await self.background()
-        finally:
+            await self._serve_http(scope, receive, send)
+        except BaseException:
+            # A broken transport can coincide with a failure in producer cleanup.
             with CancelScope(shield=True):
                 try:
-                    await _close_stream(self._frames)
+                    await _close_after_error(self._frames, turn_id=self._result.turn_id)
                 finally:
-                    await self._result.aclose()
+                    await _close_after_error(self._result, turn_id=self._result.turn_id)
+            raise
+        else:
+            with CancelScope(shield=True):
+                async with _closing_stream(self._result):
+                    await _close_stream(self._frames)
+
+    async def _serve_http(self, scope: Scope, receive: Receive, send: Send) -> None:
+        version = scope.get("asgi", {}).get("spec_version", "2.0")
+        if scope["type"] != "http" or tuple(map(int, version.split("."))) < (2, 4):
+            return await super().__call__(scope, receive, send)
+
+        async def send_http(message: Message) -> None:
+            try:
+                await send(message)
+            except OSError as error:
+                raise ClientDisconnect() from error
+
+        async with (
+            _closing_task(
+                self.listen_for_disconnect(receive), name="chatkit-http-disconnect"
+            ) as disconnect,
+            _closing_task(
+                self.stream_response(send_http), name="chatkit-http-stream"
+            ) as stream,
+        ):
+            finished, _ = await asyncio.wait(
+                (stream, disconnect), return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in finished:
+                task.result()
+        if self.background is not None:
+            await self.background()
 
 
 async def _encode_sse_frames(
@@ -98,7 +108,12 @@ async def _encode_sse_frames(
 ) -> AsyncGenerator[bytes]:
     async with _closing_stream(aiter(response.stream_events(result))) as events:
         async for event in events:
-            yield encode_sse(event)
+            try:
+                frame = encode_sse(event)
+            except Exception as error:
+                log_failure("encode_sse", error, turn_id=result.turn_id)
+                raise
+            yield frame
 
 
 def invalid_request_response(error: InvalidRequestError) -> JSONResponse:
@@ -113,7 +128,10 @@ def invalid_request_response(error: InvalidRequestError) -> JSONResponse:
         location = list(issue["loc"])
         issue_type = issue["type"]
         message = issue["msg"]
-        if issue_type == "union_tag_invalid":
+        if issue_type == "extra_forbidden":
+            # The unrecognized key is input, not a field declared by the SDK.
+            location = location[:-1]
+        elif issue_type == "union_tag_invalid":
             message = "Unknown value for the type field."
             if not location:
                 message = "Unknown ChatKit operation."
@@ -182,6 +200,12 @@ async def process_operation[TContext](
         try:
             return ChatKitStreamingResponse(result)
         except BaseException:
-            await result.aclose()
+            with CancelScope(shield=True):
+                await _close_after_error(result, turn_id=result.turn_id)
             raise
-    return Response(content=encode_message(result), media_type="application/json")
+    try:
+        body = encode_message(result)
+    except Exception as error:
+        log_failure(f"{operation.type}.encode", error)
+        raise
+    return Response(content=body, media_type="application/json")

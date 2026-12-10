@@ -372,3 +372,46 @@ async def test_http_disconnect_closes_widget_producer(asgi_version: str):
                 await app(scope, receive, send)
             assert widget_sent.is_set()
             assert finalized.is_set()
+
+
+@pytest.mark.parametrize("spec_version", ["2.3", "2.4"])
+@pytest.mark.parametrize("send_error", [BrokenPipeError, ValueError])
+async def test_http_send_failure_survives_secondary_cleanup_error(
+    spec_version: str, send_error: type[Exception], caplog: pytest.LogCaptureFixture
+):
+    primary = send_error("Synthetic HTTP failure")
+    closed = False
+
+    async def events() -> AsyncIterator[ThreadStreamEvent]:
+        nonlocal closed
+        try:
+            yield ProgressUpdateEvent(text="Working")
+        finally:
+            closed = True
+            raise RuntimeError("Synthetic private cleanup detail")
+
+    async def receive() -> Message:
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Message) -> None:
+        if message.get("body"):
+            raise primary
+
+    response = ChatKitStreamingResponse(StreamingResult(events(), turn_id="test-turn"))
+    scope: Scope = {"type": "http", "asgi": {"spec_version": spec_version}}
+    if spec_version == "2.4" and isinstance(primary, BrokenPipeError):
+        with pytest.raises(ClientDisconnect) as disconnected:
+            await response(scope, receive, send)
+        assert disconnected.value.__cause__ is primary
+    else:
+        with pytest.raises(send_error) as caught:
+            await response(scope, receive, send)
+        assert caught.value is primary
+    assert closed
+    (record,) = [r for r in caplog.records if r.name == "turnspan"]
+    assert vars(record)["turnspan_operation"] == "close_interrupted_stream"
+    assert vars(record)["turnspan_error_type"] == "RuntimeError"
+    assert vars(record)["turnspan_turn_id"] == "test-turn"
+    assert record.exc_info is None
+    assert "Synthetic private cleanup detail" not in caplog.text
