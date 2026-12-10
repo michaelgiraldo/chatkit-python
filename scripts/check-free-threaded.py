@@ -16,11 +16,11 @@ def pytest_sessionstart() -> None:
     # Let pytest register its assertion rewriting hooks before loading AnyIO.
     require_disabled_gil("before importing Turnspan")
     for module in (
-        "chatkit.server",
-        "chatkit.fastapi",
-        "chatkit.agents",
-        "chatkit.sqlite",
-        "chatkit.templates",
+        "turnspan.server",
+        "turnspan.fastapi",
+        "turnspan.agents",
+        "turnspan.sqlite",
+        "turnspan.templates",
     ):
         importlib.import_module(module)
         require_disabled_gil(f"after importing {module}")

@@ -8,22 +8,26 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 CORE_IMPORTS = """\
-from chatkit.actions import Action, ActionConfig
-from chatkit.attachments import AttachmentService, AttachmentFileStore, AttachmentRecordStore, PreparedUpload
-from chatkit.errors import ErrorCode
-from chatkit.events import ThreadItemUpdatedEvent, ThreadStreamEvent
-from chatkit.models import ThreadMetadata
-from chatkit.operations import CreateThread, Operation
-from chatkit.protocol import BrowserReply, encode_message, encode_sse, parse_request, to_operation
-from chatkit.requests import ChatKitReq
-from chatkit.server import ChatKitServer, StreamingResult
-from chatkit.store import (
+from agents import Agent
+from turnspan import Server
+from turnspan.agents import AgentContext, ResponseStreamConverter
+from turnspan.agent_input import InputConverter
+from turnspan.actions import Action, ActionConfig
+from turnspan.attachments import AttachmentService, AttachmentFileStore, AttachmentRecordStore, PreparedUpload
+from turnspan.errors import ErrorCode
+from turnspan.events import ThreadItemUpdatedEvent, ThreadStreamEvent
+from turnspan.models import ThreadMetadata
+from turnspan.operations import CreateThread, Operation
+from turnspan.protocol import BrowserReply, encode_message, encode_sse, parse_request, to_operation
+from turnspan.requests import ChatKitReq
+from turnspan.server import StreamingResult
+from turnspan.store import (
     ApprovalThreadStore, ClientToolThreadStore, ThreadPatch, ThreadStore,
 )
-from chatkit.store_checks import check_client_tool_store, check_thread_store
-from chatkit.turns import Turn, TurnOutcome, WidgetActionTurn
-from chatkit.widget_models import WidgetComponent, WidgetRoot
-from chatkit.widget_stream import stream_widget
+from turnspan.store_checks import check_client_tool_store, check_thread_store
+from turnspan.turns import ActionResult, ShowForm, RunAgent, Turn, TurnOutcome, WidgetActionTurn
+from turnspan.widget_models import WidgetComponent, WidgetRoot
+from turnspan.widget_stream import stream_widget
 """
 
 

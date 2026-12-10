@@ -7,10 +7,6 @@ on:
         description: Full commit SHA to verify
         required: true
         type: string
-      browser:
-        description: Exercise the official ChatKit browser against the release wheel
-        default: false
-        type: boolean
 
 permissions: {}
 
@@ -84,8 +80,7 @@ jobs:
           checksum: f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
           require-checksums: true
 
-      - name: Install the browser for the optional ChatKit journey
-        if: inputs.browser
+      - name: Install the official ChatKit browser journey
         run: |
           uv --no-config run --locked --isolated --no-dev --group browser --python 3.14 playwright install --with-deps chromium
 
@@ -93,15 +88,10 @@ jobs:
         env:
           RELEASE_SHA: ${{ steps.ci.outputs.sha }}
           CI_URL: ${{ steps.ci.outputs.ci_url }}
-          BROWSER_CHECK: ${{ inputs.browser }}
         run: |
           bundle="$RUNNER_TEMP/turnspan-release"
-          options=()
-          if [[ "$BROWSER_CHECK" == "true" ]]; then
-            options+=(--browser)
-          fi
           uv --no-config run --no-project --isolated --python 3.14 python scripts/check-release.py \
-            --sha "$RELEASE_SHA" --ci-url "$CI_URL" --output-dir "$bundle" "${options[@]}"
+            --sha "$RELEASE_SHA" --ci-url "$CI_URL" --output-dir "$bundle" --browser
           uv --no-config run --no-project --isolated --python 3.14 python scripts/check-release.py \
             --bundle "$bundle" --expected-sha "$RELEASE_SHA"
           {

@@ -15,6 +15,7 @@ import tomllib
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 from urllib.request import urlopen
+from zipfile import ZipFile
 
 GITHUB_REPO = "https://github.com/michaelgiraldo/chatkit-python"
 CI_RUN_PATTERN = rf"{re.escape(GITHUB_REPO)}/actions/runs/[0-9]+"
@@ -121,12 +122,22 @@ def check_consumer(
     if (consumer / INSTALLED_APP_SMOKE).is_file():
         smoke_modules.append(".".join(INSTALLED_APP_SMOKE.with_suffix("").parts))
     tests = SMOKE_TESTS
-    if (source / "chatkit/sqlite.py").is_file():
+    if (source / "turnspan/sqlite.py").is_file() or (
+        source / "chatkit/sqlite.py"
+    ).is_file():
         if not (source / PACKAGED_APPROVAL_TEST).is_file():
             raise ValueError(
                 "Packaged SQLite needs the installed restart/approval test."
             )
         tests = (*tests, PACKAGED_APPROVAL_TEST)
+    if (source / "turnspan").is_dir():
+        tests = (
+            *tests,
+            "tests/test_native_history.py",
+            "tests/test_model_handoffs.py",
+            "tests/test_native_completion.py",
+            "tests/test_widget_revisions.py",
+        )
     env = {
         name: os.environ[name]
         for name in ("HOME", "PATH", "TMPDIR", "UV_CACHE_DIR", "UV_PYTHON_PREFERENCE")
@@ -148,6 +159,8 @@ def check_consumer(
     ]
     if browser:
         smoke_modules.append("tests.browser_quickstart")
+        if (source / "turnspan").is_dir():
+            smoke_modules.append("tests.browser_native")
         dependencies.append(f"playwright=={locked['playwright']}")
         if browsers_path := os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
             env["PLAYWRIGHT_BROWSERS_PATH"] = browsers_path
@@ -188,8 +201,14 @@ def wheel_name(version: str) -> str:
 
 
 def app_extras(source: Path) -> str:
-    if (source / "chatkit/sqlite.py").is_file():
-        return "agents,fastapi,sqlite"
+    if (source / "turnspan/sqlite.py").is_file() or (
+        source / "chatkit/sqlite.py"
+    ).is_file():
+        return (
+            "fastapi,sqlite"
+            if (source / "turnspan").is_dir()
+            else "agents,fastapi,sqlite"
+        )
     return "agents,fastapi"
 
 
@@ -199,12 +218,12 @@ def sha256(path: Path) -> str:
 
 
 def build_wheel(source: Path, build_dir: Path, version: str) -> Path:
+    # Build from the sdist so a previous checkout’s build/lib cannot leak into the wheel.
     subprocess.run(
         [
             "uv",
             "--no-config",
             "build",
-            "--wheel",
             "--default-index",
             "https://pypi.org/simple",
             "--out-dir",
@@ -217,6 +236,16 @@ def build_wheel(source: Path, build_dir: Path, version: str) -> Path:
     wheels = list(build_dir.glob("*.whl"))
     if len(wheels) != 1 or wheels[0].name != wheel_name(version):
         raise ValueError(f"Expected one wheel named {wheel_name(version)}.")
+    if (source / "turnspan").is_dir():
+        with ZipFile(wheels[0]) as wheel:
+            shipped = {name for name in wheel.namelist() if ".dist-info/" not in name}
+        expected = {
+            path.relative_to(source).as_posix()
+            for path in (source / "turnspan").rglob("*")
+            if path.suffix == ".py" or path.name == "py.typed"
+        }
+        if shipped != expected:
+            raise ValueError(f"Wheel source mismatch: {sorted(shipped ^ expected)}")
     return wheels[0]
 
 
@@ -225,7 +254,7 @@ def check_wheel_imports(source: Path, wheel: Path) -> None:
     # verifier was launched with an explicit Python version.
     env = os.environ | {"UV_PYTHON": os.environ.get("UV_PYTHON", RELEASE_PYTHONS[0])}
     subprocess.run(
-        ["bash", str(ROOT / "scripts/check-wheel.sh"), str(wheel)],
+        ["bash", str(source / "scripts/check-wheel.sh"), str(wheel)],
         cwd=source,
         env=env,
         check=True,
@@ -274,7 +303,11 @@ def manifest_record(manifest: object) -> dict[str, str]:
         or not re.fullmatch(SHA256_PATTERN, digest)
     ):
         raise ValueError("The manifest needs the expected wheel filename and SHA-256.")
+    extra_names = manifest.get("extras", "agents,fastapi,sqlite")
+    if extra_names not in ("agents,fastapi", "agents,fastapi,sqlite", "fastapi,sqlite"):
+        raise ValueError("Unrecognized release extras.")
     return {
+        "extras": extra_names,
         "version": version,
         "commit": commit,
         "wheel": filename,
@@ -350,7 +383,7 @@ def sync_stable_install(
                 )
         description = "Install\nthe verified wheel in your app's Python environment."
         install_url = f"{asset_url}#sha256={digest}"
-        extras = "agents,fastapi,sqlite"
+        extras = str(record.get("extras", "agents,fastapi,sqlite"))
 
     release = version.rsplit(".", 1)[-1]
     snippet = f"""
@@ -387,7 +420,7 @@ for the matching Python and storage contracts.
         stable_path.write_text(
             "# Update with make stable-install-write TURNSPAN_VERSION=VERSION.\n"
             f'version = "{version}"\ncommit = "{sha}"\n'
-            f'wheel = "{filename}"\nsha256 = "{digest}"\n',
+            f'wheel = "{filename}"\nsha256 = "{digest}"\nextras = "{extras}"\n',
             encoding="utf-8",
         )
     print(f"README pins Turnspan {version} to verified public tag {tag} at {sha}.")
@@ -526,6 +559,7 @@ def check_release(
                 "ci_url": ci_url,
                 "wheel": {"filename": wheel.name, "sha256": digest},
                 "consumers": consumers,
+                "extras": app_extras(source),
                 "browser": browser,
             }
             (output_dir / MANIFEST_NAME).write_text(
