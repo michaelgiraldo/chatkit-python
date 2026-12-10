@@ -50,10 +50,16 @@ should prevent storage of the original input.
 
 ### Observe the turn outcome
 
-Pass an async `on_turn_finished(turn, outcome)` callback. The server calls it
-after the store records the outcome. The callback receives a `TurnOutcome` such as `COMPLETED`, `CANCELLED`, `SUPERSEDED`, `FAILED`, or `WAITING`. A disconnected browser may have seen only
-part of a streaming answer. A waiting turn has a pending interaction.
-Record operational metrics using the turn ID and authenticated scope.
+Pass an async `on_turn_finished(turn, outcome)` callback to record the outcome
+of a turn that started running. A visitor can disconnect after seeing only
+part of an answer. A paused approval yields `WAITING`. An ordinary browser
+cancellation yields `CANCELLED`. Use `turn.id` to correlate the callback with
+the request.
+
+If a storage failure prevents the turn from settling, Turnspan cannot confirm
+the outcome and skips the callback. Monitor the `finish_turn` diagnostic for
+this case. A failure inside the callback is logged as `on_turn_finished` after
+settlement. [Production diagnostics](prepare-your-app-for-production.md#monitor-your-chatkit-endpoint)
 
 ### Pause for tool approval
 
@@ -197,7 +203,10 @@ contract. A custom store can implement `claim_pending_item` for forms,
 `claim_client_tool` for browser callbacks, `truncate_after` for retries, and
 `delete_thread` for caller-initiated thread deletion. The base methods reject unsupported operations.
 Use `load_model_history` to read the authorized predecessor of a running turn.
-Publish a `stage_model_exchange` write when the turn successfully settles.
+When Turnspan calls `stage_model_exchange`, keep the exchange private to that
+turn until successful completion. Discard staged data on failure, cancellation
+or supersession. The final assistant reply has a separate atomic write,
+`commit_model_reply`, described below.
 [Model memory](../concepts/model-memory.md)
 
 Keep supported operations atomic. Use `patch_thread` to edit saved fields and yield the result of

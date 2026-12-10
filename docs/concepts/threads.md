@@ -1,18 +1,15 @@
 # Threads and items
 
-In ChatKit, a **thread** represents a single conversation. It is the unit that ties together everything that happens in that conversation: messages, widgets, actions, system signals, and metadata. A thread is stored as an ordered history of **thread items**, which ChatKit loads, paginates, and renders as needed.
+A **thread** is one conversation. Its ID identifies the conversation across
+browser requests, retries and server restarts.
 
 ## What is a thread?
 
-A thread is an ordered timeline that contains:
-
-- Conversation history (user and assistant messages)
-- Structured content such as widgets and workflows
-- Internal signals that guide processing or model behavior
-- Metadata like titles or status flags
-
-Your thread store persists the conversation. Your application decides whether
-visitors can update a thread or continue it.
+The thread has metadata such as its title and status. The browser reads an
+ordered transcript of messages, widgets and other thread items. Turnspan also
+keeps private model history for the thread so the agent can use a tool result
+that the browser never displayed. The store scopes both histories to the
+authenticated caller. [Model memory](model-memory.md)
 
 ## What are thread items?
 
@@ -39,34 +36,25 @@ A typical thread lifecycle looks like this:
 - **Loading history**: When history is enabled client-side, ChatKit retrieves past threads and their items. Users can continue an existing thread by default.
 - **Closing or locking**. Set the thread status to `closed` or `locked` to update the client's input UI. Enforce any write restrictions in your server. Delete a thread when it should be removed from history.
 
-
 ## How thread items are used
 
-Thread items serve two primary purposes in ChatKit:
-
-### Model input
-
-The browser reloads visible thread items. The agent continues from [private model history](model-memory.md).
-
-See [Respond to a user message](../guides/respond-to-user-message.md) for a full walkthrough.
-
-### UI rendering
-
-On the client, ChatKit.js renders items incrementally as they stream in for the active thread. When a past thread is loaded, the same persisted items are re-rendered to reconstruct the conversation UI.
+ChatKit renders items as they stream and reads saved items when a visitor
+reopens a thread. For a new model turn, Turnspan converts the incoming
+message or form and loads its private model history. The number of items on
+a browser history page has no bearing on the number of exchanges the agent
+receives. [Respond to a user message](../guides/respond-to-user-message.md)
 
 ## Core item types
 
 ### User messages
 
-[`UserMessageItem`](../api/turnspan/models.md#turnspan.models.UserMessageItem)s represent end-user input. They may include:
+[`UserMessageItem`](../api/turnspan/models.md#turnspan.models.UserMessageItem) represents end-user input and can include the following.
 
 - Plain text entered by the user
 - Optional `quoted_text` for reply-style UIs
 - Attachment metadata
 
-
 User text is not Markdown-rendered, but it may contain [@-mentions](../guides/accept-rich-user-input.md#-mentions-tag-entities-in-user-messages) if your integration enables them.
-
 
 ### Assistant messages
 
@@ -103,6 +91,7 @@ Actions are configured client-side using the [threadItemActions option](https://
 [`InputConverter`](../api/turnspan/agent_input.md#turnspan.agent_input.InputConverter) converts the current user message or submitted form into native agent input. Supply a factory to the server when your app needs to resolve tagged entities or verified attachments using the caller's permissions. A retry converts the selected message again and restores its original predecessor. For subsequent turns, Turnspan reads prior native exchanges from [model memory](model-memory.md).
 
 ## Related guides
+
 - [Respond to a user message](../guides/respond-to-user-message.md)
 - [Pass extra app context to your model](../guides/pass-extra-app-context-to-your-model.md)
 - [Add annotations in assistant messages](../guides/add-annotations.md)

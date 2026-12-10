@@ -1,37 +1,40 @@
 # Turnspan for ChatKit
 
---8<-- "README.md:start-here"
+--8<-- "README.md:intro"
 
-## Documentation
+## Install Turnspan in an app
 
-These guides and API reference describe the checkout that built this site. For
-a stable install, use the matching source docs linked above. If you are testing
-a local candidate, read the guides from that checkout.
+--8<-- "README.md:stable-install"
 
-- [Try the demo and connect a model](quickstart.md)
-- [Core concepts](concepts/threads.md)
-- [Respond to a user message](guides/respond-to-user-message.md)
-- [Prepare your app for production](guides/prepare-your-app-for-production.md)
-- [API reference](api/turnspan/index.md)
-- [Migrate from Turnspan 14 to the Turnspan 15 candidate](release.md#upgrading-from-turnspan-14)
-- [Upgrade from Turnspan 13 to 14](https://github.com/michaelgiraldo/chatkit-python/blob/2da166e6c7d1390d88765b5fe3e9eab1d93977ea/docs/release.md#upgrading-from-turnspan-13)
-- [ChatKit JS docs](https://openai.github.io/chatkit-js/)
-- [Changelog](release.md)
-- [Upstream status](upstream-status.md)
+## Try the demo
+
+The guides on this site describe the checkout used to build it. In the
+Turnspan 15 candidate, a single `Server(agent, store=store)` runs your
+Agents SDK agent and serves its output to the ChatKit browser.
+
+- [Run the local demo](quickstart.md) to try a widget, stop a streaming reply,
+  or recall a tool result after reloading the page.
+- [Migrate an app from Turnspan 14](release.md#upgrading-from-turnspan-14)
+  for the new imports, server constructor, and SQLite upgrade steps.
+- [Connect your agent and store](guides/respond-to-user-message.md) to an
+  authenticated HTTP endpoint.
 
 ## Project scope
 
-Turnspan connects the ChatKit browser component to an application-owned
-Python backend. It handles ChatKit requests, thread and widget events,
-stream cleanup, and the lifecycle of browser tools. It supplies a SQLite store
-for local and single-host applications and defines the contract for custom stores.
-The server runs an Agents SDK agent and keeps private model history across turns, retries and approved continuations. See [Model memory](concepts/model-memory.md).
+| Turnspan handles | Your application supplies |
+| --- | --- |
+| ChatKit requests, streamed replies, widgets, and browser tool callbacks | The HTTP endpoint, authentication, and authorization for each user |
+| Running the agent and restoring the right model history for follow-ups, retries, and approvals | The agent, prompts, tools, model configuration, and approval policy |
+| The conversation storage contract and a SQLite implementation | A database appropriate for the deployment and storage for uploaded files |
 
-Each application defines its responses, authentication, models, and
-provider configuration. Prompts, lead routing, other business rules, and
-app-specific tests belong with the application.
+The [model memory guide](concepts/model-memory.md) explains what the agent
+can recall. The [threads guide](concepts/threads.md) explains what a visitor
+sees in the browser.
 
-When proposing a change for Turnspan, ask whether a second application
-would need the same ChatKit server behavior. A browser tool result reaching
-the right pending call is a shared SDK behavior. What a business does with
-that result is an application decision.
+## Reference
+
+- [Python API reference](api/turnspan/index.md)
+- [Production setup and diagnostics](guides/prepare-your-app-for-production.md)
+- [Release process, changelog, and earlier migrations](release.md)
+- [Upstream ChatKit changes tracked by Turnspan](upstream-status.md)
+- [ChatKit browser documentation](https://openai.github.io/chatkit-js/)

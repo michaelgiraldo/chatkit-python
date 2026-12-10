@@ -1,57 +1,56 @@
-# Turnspan API Reference
+# Turnspan API reference
+
+Import `Server` from `turnspan` and give it an Agents SDK agent and a
+conversation store. The app supplies an authenticated request context for
+each call. [Server constructor](server.md#turnspan.server.Server)
 
 ## Server and transport
 
-- [`Server`](server.md#turnspan.server.Server) takes a native agent and a conversation store.
-  Call `execute(operation, context)` with a [typed operation](operations.md).
-  [`StreamingResult`](server.md#turnspan.server.StreamingResult) owns the
-  event iterator and exposes its final state.
-- [`turnspan.turns`](turns.md) defines typed inputs, including
-  [`WidgetActionTurn`](turns.md#turnspan.turns.WidgetActionTurn), and streaming widget action outcomes. The `Turn` carries your app's request context. An action can yield
-  [`TextReply`](turns.md#turnspan.turns.TextReply),
-  [`ShowWidget`](turns.md#turnspan.turns.ShowWidget), and
-  [`ReplaceWidget`](turns.md#turnspan.turns.ReplaceWidget) for the server to
-  allocate item IDs and persist changes. Yield `ShowForm(inputs)` to collect a structured answer or `RunAgent(text)` to start one native run.
-- [`turnspan.fastapi`](fastapi.md) parses requests, prepares HTTP responses,
-  and closes streams on disconnect. Install the `fastapi` extra to use it.
-  After applying app request policy to a parsed browser request, call
-  [`process_operation`](fastapi.md#turnspan.fastapi.process_operation). For
-  custom delivery, call `server.process(parsed_request, context)` and manage the result in your route.
-  [Custom HTTP delivery](../../guides/prepare-your-app-for-production.md#own-custom-http-delivery)
-- [`turnspan.protocol`](protocol.md) parses JSON requests and encodes JSON and
-  SSE for transports. It translates [browser requests](requests.md) to
-  [conversation operations](operations.md). See the [stream events](events.md)
-  and [SDK errors](errors.md) for details.
+| Starting point | Entry point |
+| --- | --- |
+| A FastAPI route with a raw HTTP request | Call [`process_request`](fastapi.md#turnspan.fastapi.process_request). It parses the request, returns JSON or a stream, and closes the stream on disconnect. Install the `fastapi` extra. |
+| A FastAPI route that checks the requested action before dispatch | Call [`parse_request`](protocol.md#turnspan.protocol.parse_request), apply your policy, then pass the parsed request to [`process_operation`](fastapi.md#turnspan.fastapi.process_operation). |
+| A custom transport delivering ChatKit requests | Pass a parsed [browser request](requests.md) to [`Server.process`](server.md#turnspan.server.Server.process). Use [`turnspan.protocol`](protocol.md) to encode replies and events. |
+| Python code calling the server directly | Pass a typed [operation](operations.md) and the request context to [`Server.execute`](server.md#turnspan.server.Server.execute). |
 
-[`AgentContext.emit`](agents.md#turnspan.agents.AgentContext.emit) lets a function tool send transient progress or a client effect during streaming delivery. Use `context.stream_widget` or the workflow methods to publish display items. The server projects assistant messages from the native SDK run. Reviewed text delivery withholds intermediate UI events.
+A custom transport that receives a [`StreamingResult`](server.md#turnspan.server.StreamingResult)
+owns the iterator. Use it as an async context manager so early exits close
+the stream. Its `final_state` reports the persisted outcome when available.
+See [custom HTTP delivery](../../guides/prepare-your-app-for-production.md#own-custom-http-delivery),
+[stream events](events.md), and [SDK errors](errors.md).
 
 ## Storage and models
 
-- [`ThreadStore`](store.md#turnspan.store.ThreadStore) persists threads, items,
-  and turn state. [`ClientToolThreadStore`](store.md#turnspan.store.ClientToolThreadStore)
-  adds browser tool callbacks. [`ApprovalThreadStore`](store.md#turnspan.store.ApprovalThreadStore)
-  saves checkpoint-scoped review IDs and resumes the matching turn. [Store checks](store_checks.md)
-  verify the contract against your app's store.
-- [`SQLiteThreadStore`](sqlite.md#turnspan.sqlite.SQLiteThreadStore) implements
-  conversation storage, attachment records, browser callbacks, and reviewed
-  approvals. Install the `sqlite` extra to use it.
-- [`AttachmentService`](attachments.md#turnspan.attachments.AttachmentService)
-  coordinates upload preparation and file verification. An
-  [`AttachmentRecordStore`](attachments.md#turnspan.attachments.AttachmentRecordStore)
-  keeps records with the conversation store so message admission and attachment
-  binding share a transaction.
+- [`SQLiteThreadStore`](sqlite.md#turnspan.sqlite.SQLiteThreadStore) provides
+  owner-scoped storage for threads, model history, attachments, callbacks,
+  and approvals. Install the `sqlite` extra and pass the authenticated
+  owner's ID in `context.user_id`.
+- A custom [`ThreadStore`](store.md#turnspan.store.ThreadStore) persists the
+  browser transcript, turn state, and private [model exchanges](memory.md).
+  [`ClientToolThreadStore`](store.md#turnspan.store.ClientToolThreadStore)
+  adds browser tool callbacks. [Store checks](store_checks.md) exercise each
+  supported contract against your implementation.
+- For tool approvals, [`ApprovalThreadStore`](store.md#turnspan.store.ApprovalThreadStore)
+  saves the checkpoint and review IDs. After authorizing the reviewer, pass
+  decisions keyed by those IDs to [`Server.resume_approval`](server.md#turnspan.server.Server.resume_approval)
+  to open the continuation. [Approval guide](../../guides/respond-to-user-message.md#pause-for-tool-approval)
 - [`turnspan.models`](models.md) defines threads, items, and attachments.
-  [`turnspan.agent_input`](agent_input.md) converts new user content and form submissions for the agent.
-- [Model memory](../../concepts/model-memory.md) explains how the runtime selects
-  a parent exchange, replays native tool results and resumes approvals.
+  [`InputConverter`](agent_input.md#turnspan.agent_input.InputConverter) maps
+  new user content and form answers to model input. The [model memory guide](../../concepts/model-memory.md)
+  explains which previous exchanges the next run receives.
+- The [attachments API](attachments.md) covers file verification, upload
+  preparation, and binding an attachment to a message.
 
 ## Widgets and actions
 
-- [`turnspan.widgets`](widgets.md) provides typed builders.
-  [`turnspan.widget_models`](widget_models.md) represents widget JSON trees,
-  [`turnspan.widget_stream`](widget_stream.md) streams widget updates, and
-  [`turnspan.templates`](templates.md) loads exported `.widget` files.
-- [`turnspan.actions`](actions.md) defines outgoing action configuration and
-  [`IncomingAction`](actions.md#turnspan.actions.IncomingAction), the browser
-  action received by the server. [`turnspan.icons`](icons.md) defines the
-  icon names used in widgets and progress events.
+- Build a [widget](widgets.md) in Python, load a [`.widget` template](templates.md),
+  or supply a [widget JSON tree](widget_models.md). [`turnspan.widget_stream`](widget_stream.md)
+  streams widget updates. [`turnspan.icons`](icons.md) lists the supported icon names.
+- An agent tool can publish a widget through [`AgentContext.stream_widget`](agents.md#turnspan.agents.AgentContext.stream_widget)
+  or send transient progress and client effects through [`AgentContext.emit`](agents.md#turnspan.agents.AgentContext.emit).
+  Reviewed text delivery withholds these intermediate events.
+- [Action configuration](actions.md) connects a widget interaction to an
+  app handler. A streaming handler receives a [`Turn`](turns.md#turnspan.turns.Turn)
+  with the request context and a [`WidgetActionTurn`](turns.md#turnspan.turns.WidgetActionTurn).
+  It can yield `TextReply`, `ShowWidget`, `ReplaceWidget`, `ShowForm`, or
+  `RunAgent`. [Action results](turns.md)

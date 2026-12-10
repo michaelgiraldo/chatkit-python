@@ -12,28 +12,35 @@ record whether Turnspan can take the upstream patch directly.
 | Browser requests, events, widgets, and templates | Transport delivery, public event projection, and typed Python widget construction. | Compare the upstream browser contract first. Adapt the parser, encoder, or widget model where that contract changed. |
 | Turns and storage | Turn ownership, durable interactions, attachment binding, and the packaged SQLite store. | Apply server changes at the affected transition. Exercise the SQLite transaction and installed consumer paths. |
 | Providers | Agents SDK execution, normalized native exchanges, provider response IDs, and stored SDK checkpoints. | Exercise replay, retry, and restored approvals against the SDK. Check the supported SDK ranges and the behavior of saved runs. |
-| Packaging and releases | Python 3.14 and newer, optional extras, and verified GitHub release artifacts. | Review relevant dependency and build changes against Turnspan's install paths. |
+| Packaging and releases | Python 3.14 minimum, wheel verification on 3.14 and 3.15, optional extras, and GitHub releases. | Review relevant dependency and build changes against Turnspan's install paths. |
 
 Start a general upstream contribution from `upstream/main` and keep it to
 the fix and a synthetic regression. When upstream ships an equivalent fix,
 compare it with Turnspan's regression case and retire the duplicated fork
 code when both paths meet the same expectation.
 
+## Review new upstream changes
+
+Before preparing a release, fetch upstream `main` and tags. Compare
+`upstream/main` with the last reviewed upstream commit. Check upstream releases
+and merged pull requests alongside open issues and pull requests. Record the
+reviewed commit range and how Turnspan handled changes that affect the fork.
+
 ## December 9, 2026 follow-up
 
-ChatKit Python `v1.6.6` at `abcac0a` is still the upstream release and
-`main` tip. The current browser type definitions are ChatKit 1.9.0, and
-the React bindings are 1.6.1. The browser demo loads the official ChatKit
-script and runs against the installed Python wheel.
+At this review, ChatKit Python `v1.6.6` at `abcac0a` was both the latest
+upstream release and the tip of `main`. The browser type definitions were
+ChatKit 1.9.0, and the React bindings were 1.6.1. The browser demo loads the
+official ChatKit script and runs against the installed Python wheel.
 [ChatKit Python 1.6.6](https://github.com/openai/chatkit-python/releases/tag/v1.6.6) ·
 [ChatKit JS releases](https://github.com/openai/chatkit-js/releases)
 
-Turnspan adopts Agents SDK 0.27.0 for its fix to nested approvals and
+Turnspan 14 adopted Agents SDK 0.27.0 for its fix to nested approvals and
 changes to guardrail timing. The SDK restores its own run state. Turnspan
 provides app-side message preparation before persistence and review IDs
 that distinguish approvals even when provider call IDs repeat.
 [Agents SDK 0.27.0](https://github.com/openai/openai-agents-python/releases/tag/v0.27.0) ·
-[Turnspan input and approval guide](https://github.com/michaelgiraldo/chatkit-python/blob/2da166e6c7d1390d88765b5fe3e9eab1d93977ea/docs/guides/respond-to-user-message.md)
+[Turnspan 14 input and approval guide](https://github.com/michaelgiraldo/chatkit-python/blob/2da166e6c7d1390d88765b5fe3e9eab1d93977ea/docs/guides/respond-to-user-message.md)
 
 ## December 7, 2026 follow-up
 
@@ -64,13 +71,6 @@ and merged on December 1 Pacific time. Turnspan 11 merges the upstream
 separate metadata store.
 [Upstream PR #143](https://github.com/openai/chatkit-python/pull/143) ·
 [ChatKit 1.6.6](https://github.com/openai/chatkit-python/releases/tag/v1.6.6)
-
-### Review new upstream changes
-
-Before preparing a release, fetch upstream `main` and tags. Compare
-`upstream/main` with the last reviewed upstream commit. Check upstream releases
-and merged pull requests alongside open issues and pull requests. Record the
-reviewed commit range and how Turnspan handled changes that affect the fork.
 
 ## Turnspan 2 audit
 
@@ -110,7 +110,7 @@ changes that fully address the reported need.
 | Added or removed widget properties | Tests confirm that both added and removed dynamic properties produce a replacement with the correct widget data. [PR #134](https://github.com/openai/chatkit-python/pull/134) · [Fix and tests](https://github.com/michaelgiraldo/chatkit-python/commit/362b1e3) |
 | Equal workflow tasks get distinct positions | Appending a task uses its new position even when an earlier task has the same title and content. Tests cover equal and different tasks. [PR #135](https://github.com/openai/chatkit-python/pull/135) · [Fix and tests](https://github.com/michaelgiraldo/chatkit-python/commit/b328f9b) |
 | Agents SDK header overrides | Removing automatic User-Agent tagging eliminated Turnspan's temporary override. Tests checked the SDK default header on Responses and an app-configured header on Chat Completions. [PR #136](https://github.com/openai/chatkit-python/pull/136) · [Removal and tests](https://github.com/michaelgiraldo/chatkit-python/commit/58f57af) |
-| Quickstart backend verification | The quickstart now includes a curl smoke test. We ran its request against the documented FastAPI backend without an API key and got a completed event containing `Hello, world!`. [PR #118](https://github.com/openai/chatkit-python/pull/118) · [Quickstart smoke test](quickstart.md#verify-your-backend) · [Docs change](https://github.com/michaelgiraldo/chatkit-python/commit/1c0b0a2) |
+| Quickstart backend verification | The quickstart now includes a curl smoke test. We ran its request against the documented FastAPI backend without an API key and got a completed event containing `Hello, world!`. [PR #118](https://github.com/openai/chatkit-python/pull/118) · [Turnspan 2 quickstart smoke test](https://github.com/michaelgiraldo/chatkit-python/blob/4c7ba491e885fedf5c8cb97aa0546770e0f64e15/docs/quickstart.md#verify-your-backend) · [Docs change](https://github.com/michaelgiraldo/chatkit-python/commit/1c0b0a2) |
 | Structured output persistence | The guide shows how to save structured tool results after a successful stream, with an upsert keyed to the thread and user message. A scripted Agents SDK run exercised a successful save and verified that a failed turn skips it. [Issue #120](https://github.com/openai/chatkit-python/issues/120) · [Persistence example](https://github.com/michaelgiraldo/chatkit-python/blob/4c7ba491e885fedf5c8cb97aa0546770e0f64e15/docs/guides/respond-to-user-message.md#save-structured-tool-results-after-a-turn) |
 | GitHub Actions setup-uv update | The PR proposes setup-uv v7. Turnspan 2 pinned v10.3.3 by commit and passed CI. The maintained branch builds and publishes docs from the CI workflow. [PR #84](https://github.com/openai/chatkit-python/pull/84) · [Workflow pins](https://github.com/michaelgiraldo/chatkit-python/commit/59aff6e) |
 
@@ -125,7 +125,7 @@ changes that fully address the reported need.
 
 | Topic | What we verified and why it is deferred |
 | --- | --- |
-| Mypy checks on the SDK source | Mypy 2.4.1 on Python 3.14 reports 27 errors in three Turnspan source files. A smoke check importing public types from an installed Turnspan wheel passes, as does the supported Pyright check. Revisit if an app demonstrates a typing blocker or Turnspan adopts mypy as a supported checker. [PR #7](https://github.com/openai/chatkit-python/pull/7) |
+| Mypy checks on the SDK source | At the November audit, mypy 2.4.1 reported 27 errors in three source files on Python 3.14. A smoke check importing public types from the installed wheel and the supported Pyright check both passed. Revisit if an app demonstrates a typing blocker or Turnspan adopts mypy as a supported checker. [PR #7](https://github.com/openai/chatkit-python/pull/7) |
 | Large inline PDF persistence | The mocked transport captured an inline PDF in a request to `/v1/responses` and zero Files API requests. The hosted service's storage behavior and the reported size threshold still need verification on the Responses API side. [Issue #109](https://github.com/openai/chatkit-python/issues/109) |
 | Report without a ChatKit reproduction | The report provides no ChatKit behavior or reproduction steps to test. Upstream issue #130 is no longer publicly available. Revisit when an example identifies a failing SDK operation. |
 

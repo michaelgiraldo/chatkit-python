@@ -27,7 +27,15 @@ the default handler saves pending assistant messages that contain text.
 
 ## Errors
 
-Turnspan translates streaming failures into a browser [`ErrorEvent`](../api/turnspan/events.md#turnspan.events.ErrorEvent). In a streaming widget action, raise [`CustomStreamError`](../api/turnspan/errors.md#turnspan.errors.CustomStreamError) with a user-facing message. Set `allow_retry=True` when repeating the action is safe.
+For a failure during a turn, Turnspan can send an [`ErrorEvent`](../api/turnspan/events.md#turnspan.events.ErrorEvent)
+while the connection is writable. A disconnect or encoding failure can end
+the response before the browser receives an error. Use the turn ID and the
+[`turnspan` log](../guides/prepare-your-app-for-production.md#monitor-your-chatkit-endpoint)
+to investigate.
+
+In a streaming widget action, raise [`CustomStreamError`](../api/turnspan/errors.md#turnspan.errors.CustomStreamError)
+with a message suitable for the visitor. Set `allow_retry=True` when repeating
+the action is safe.
 
 ## Progress updates
 
@@ -62,8 +70,10 @@ it opened. A completed handoff leaves the call pending for the browser.
 If the transport reads from the stream in a separate task, cancel and await
 that task before closing the stream. After the iterator ends or closes,
 `result.final_state` gives the state returned by the store. It is `None` until
-finalization, and stays `None` if the request never accepted a turn or the turn
-record was deleted. An item completion event can arrive before the turn settles.
+finalization and can stay `None` if no turn was accepted, its record was
+deleted, or the store could not confirm the outcome. Check the saved state
+before retrying an operation that may already have taken effect. An item
+completion event can arrive before the turn settles.
 
 For FastAPI or Starlette, use `turnspan.fastapi.process_request`. Its default
 streaming response listens for `http.disconnect` while it waits for the next

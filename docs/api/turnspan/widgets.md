@@ -1,11 +1,16 @@
 # Widget builders
 
-Use `Card` and `ListView` to build [widget roots](widget_models.md#turnspan.widget_models.WidgetRoot),
-and compose them with children such as `Text` and `Button`.
-Builders reject unknown properties. Supply a component object for each child.
-For a complete raw JSON tree, construct a `WidgetRoot` explicitly.
+Build a `Card` from child components such as `Text` and `Button`. For a list,
+give `ListView` a sequence of `ListViewItem` rows. The builders check field
+names and child types. Call `.build()` to get the
+[`WidgetRoot`](widget_models.md#turnspan.widget_models.WidgetRoot) used for
+streaming and storage.
+
+For an existing JSON layout, call `WidgetRoot.model_validate(layout)`.
+It accepts `Card`, `ListView`, and `Basic` roots. An exported `.widget` file
+can be loaded with [`WidgetTemplate`](templates.md#turnspan.templates.WidgetTemplate).
 See the [widget guide](../../guides/build-interactive-responses-with-widgets.md)
-for a complete example that streams a widget and handles an action.
+to stream a card and handle a button click.
 
 ::: turnspan.widgets
     options:

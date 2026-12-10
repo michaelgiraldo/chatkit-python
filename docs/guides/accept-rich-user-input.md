@@ -44,15 +44,11 @@ implement `AttachmentRecordStore` so it can bind records in the transaction
 that accepts the message.
 
 ```python
+from turnspan import Server
 from turnspan.attachments import AttachmentService
 
-from turnspan import Server
-
-server = Server(
-    agent,
-    store=conversation_store,
-    attachments=AttachmentService(files=file_store),
-)
+attachment_service = AttachmentService(files=file_store)
+server = Server(agent, store=conversation_store, attachments=attachment_service)
 ```
 
 This configuration supports direct uploads. Also pass `prepare_upload` to
@@ -298,13 +294,15 @@ Have `read_verified_bytes` raise `NotFoundError` if the verified object is gone
 or the caller cannot read it. The fallback also handles deletion between the
 record lookup and the file read.
 
-Configure the converter with a factory that receives the authenticated request
-context for this turn.
+Pass both the upload service and the converter to the same server. The service
+verifies the uploaded bytes. The converter reads the verified file
+using the authenticated context when the agent needs its contents.
 
 ```python
 server = Server(
     agent,
     store=conversation_store,
+    attachments=attachment_service,
     input_converter=lambda context: MyConverter(conversation_store, context),
 )
 ```

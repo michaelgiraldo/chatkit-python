@@ -1,36 +1,16 @@
 # Turnspan for ChatKit
 
-<!-- --8<-- [start:start-here] -->
+<!-- --8<-- [start:intro] -->
 Turnspan is a maintained fork of [OpenAI's ChatKit Python SDK](https://github.com/openai/chatkit-python)
-for self-hosted ChatKit applications. It connects the official ChatKit browser
-component to a Python backend you control.
-
-This development checkout uses Python 3.14 or newer and Agents SDK 0.27.
-Create `turnspan.Server(agent, store=store)` and point your ChatKit browser at
-the application's authenticated endpoint. The server persists native model
-history and the browser transcript separately. The `fastapi`, `sqlite` and
-`templates` extras add HTTP integration, storage and widget file support.
-
-The stable Turnspan 14 wheel below uses the earlier Python API. Use the
-matching source docs when installing that wheel.
-
-## Try the demo
-
-With Git, `uv`, and `make` installed, clone the fork and run the demo.
-The demo runs the code from your checkout. If you already have the checkout
-you want to try, run `make demo` there.
-
-```sh
-git clone https://github.com/michaelgiraldo/chatkit-python.git turnspan-demo
-cd turnspan-demo
-make demo
-```
-
-Open [the demo on port 8000](http://127.0.0.1:8000/) and send `hello`.
-The demo uses sample replies and runs without a model API key.
+for apps that use the official ChatKit browser with their own Python backend.
+Your app authenticates the user and defines how to respond. Turnspan handles
+the browser protocol, streams replies, and saves conversations through your
+store.
+<!-- --8<-- [end:intro] -->
 
 ## Install Turnspan in an app
 
+<!-- --8<-- [start:stable-install] -->
 <!-- BEGIN GENERATED STABLE INSTALL -->
 
 [Turnspan 14](https://github.com/michaelgiraldo/chatkit-python/releases/tag/v1.6.6%2Bturnspan.14)
@@ -48,125 +28,108 @@ for the matching Python and storage contracts.
 
 <!-- END GENERATED STABLE INSTALL -->
 
-**Upgrading from Turnspan 13?** Follow the
+Moving an app from Turnspan 13 to the stable wheel? Use the
 [Turnspan 14 migration guide](https://github.com/michaelgiraldo/chatkit-python/blob/2da166e6c7d1390d88765b5fe3e9eab1d93977ea/docs/release.md#upgrading-from-turnspan-13)
-for pre-save message checks, approval review IDs, and the Agents SDK lockfile.
+for the changes to message checks and saved approvals.
+<!-- --8<-- [end:stable-install] -->
 
-**Upgrading from Turnspan 12?** Follow the
-[Turnspan 13 migration guide](https://github.com/michaelgiraldo/chatkit-python/blob/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs/release.md#upgrading-from-turnspan-12)
-for server setup, storage, attachments, approvals, widget actions, and
-custom HTTP delivery.
+## Try the Turnspan 15 candidate
 
-**Upgrading from Turnspan 11 to 12?** Follow the
-[migration guide](https://github.com/michaelgiraldo/chatkit-python/blob/0fa1d4181b1ade8a07420e6b4516f9179fb7abfc/docs/release.md#upgrading-from-turnspan-11)
-for attachment setup, browser callbacks, typed widget actions, and custom
-FastAPI streaming.
+This checkout runs an Agents SDK 0.27 agent behind the same ChatKit browser.
+A follow-up can use an earlier tool result even if the visitor only saw
+“Saved.” Turnspan stores the agent’s history separately from the visible
+transcript and restores the appropriate history when a visitor retries a message.
 
-**Upgrading from Turnspan 10?** Apps using the `agents` extra should refresh
-their lockfile for Agents SDK 0.26.2. The release notes explain how to upgrade
-workers that resume saved approvals.
+Turnspan 15 requires Python 3.14 or newer. Its Python entry point is
+`turnspan.Server(agent, store=store)`. If you have a Turnspan 14 app, start
+with the [14 to 15 migration guide](docs/release.md#upgrading-from-turnspan-14)
+before opening an existing database with the candidate.
 
-**Upgrading from Turnspan 7?** Apps using the `agents` extra need Agents SDK
-0.26. Update any 0.25 pin and refresh your app's lockfile. The browser component
-and the storage contract are unchanged for this upgrade.
+### Try the demo
 
-**Coming from Turnspan 6?** Also check your thread store's history queries
-and form handling. Apps using Agents SDK tool approvals also need to save
-paused runs. The [app migration checklist](https://michaelgiraldo.github.io/chatkit-python/release/#upgrading-an-app-from-turnspan-6)
-covers the affected integrations. The ChatKit browser component can stay on
-its current version for this upgrade.
+From the root of this checkout, with `uv` and `make` installed, start the server.
 
-## Install a development checkout
+```sh
+make demo
+```
 
-Run this from the root of the checkout whose code you want to test. Use its
-guides and `docs/release.md` for migration instructions. This command installs
-the extras used by the model-backed quickstart.
+Open [the local demo](http://127.0.0.1:8000/). Send `remember`, reload the
+page, reopen the thread, and send `recall`. The demo uses a scripted model
+and needs no model API key. The [quickstart](docs/quickstart.md) also shows
+how to connect a live model.
+
+### Install a development checkout
+
+In your app’s Python environment, install from the root of this checkout.
 
 ```sh
 python -m pip install '.[fastapi,sqlite]'
 ```
-<!-- --8<-- [end:start-here] -->
+
+The OpenAI Python and Agents SDKs are included in the base package. Choose
+`fastapi` for HTTP, `sqlite` for the packaged store, and `templates` for
+exported `.widget` files.
 
 ## Documentation
 
-The [rendered guides](https://michaelgiraldo.github.io/chatkit-python/) and
-[API reference](https://michaelgiraldo.github.io/chatkit-python/api/turnspan/)
-follow `main` and may describe unreleased changes.
-Use the [release notes](https://github.com/michaelgiraldo/chatkit-python/releases)
-and their pinned source links for version-specific instructions.
+| What you want to do | Where to start |
+| --- | --- |
+| Connect an agent, store, and browser endpoint | [Server integration guide](docs/guides/respond-to-user-message.md) |
+| Understand follow-ups, approvals, and retries | [Model memory](docs/concepts/model-memory.md) |
+| Diagnose a failed turn | [Production diagnostics and recovery](docs/guides/prepare-your-app-for-production.md#monitor-your-chatkit-endpoint) |
+| Look up a Python entry point | [API reference](docs/api/turnspan/index.md) |
+| Upgrade an older app | [Release notes and migration guides](docs/release.md) |
+
+These links follow this checkout. The [rendered documentation](https://michaelgiraldo.github.io/chatkit-python/)
+follows `main`. Each [published release](https://github.com/michaelgiraldo/chatkit-python/releases)
+links to the source for that version.
 
 ## Develop Turnspan
 
-Port an app from the stable wheel using the
-[Turnspan 14 to 15 migration guide](docs/release.md#upgrading-from-turnspan-14). The
-[project scope](docs/index.md#project-scope) explains what the SDK and each
-application own.
+Start with `make sync` to install the locked environment and `make check`
+to run formatting checks, lint, Pyright, tests, and the strict docs build.
 
-The fork's `main` branch is the maintained Turnspan branch. Its CI workflow
-publishes the rendered documentation after checks pass.
+| To check | Run |
+| --- | --- |
+| One failing case | `make test TESTS='tests/test_fastapi.py -k missing_thread'` |
+| The minimum supported SDK versions | `make sdk-min-check` |
+| A specific SDK version | `make sdk-check OPENAI_VERSION=3.57.0` |
+| Imports, types, and extras in an installed wheel | `make wheel-check` |
+| The working tree as an installed app on Python 3.14 and 3.15 | `make candidate-check` |
+| The official ChatKit browser against the working tree | `make browser-install` once, then `make browser-check` |
+| The release wheel built from the exact committed `HEAD` | `make browser-install` once, then `make release-check` |
+| Documentation during editing | `make serve-docs` to preview, `make docs-check` to build |
 
-Run `make sync` to install the locked development environment and `make check`
-to run formatting, lint, type checks, tests, and the strict docs build. Use
-`make test TESTS='tests/test_fastapi.py -k missing_thread'` for a focused run.
+For `sdk-check`, set `OPENAI_VERSION`, `AGENTS_VERSION`, or both. An omitted
+SDK uses its locked version. Add `FULL=1` to run the full suite for that
+pair. The [free-threaded Python workflow](.github/workflows/free-threaded.yml)
+runs the suite on CPython 3.14t when you select `run_canary` and checks that
+the GIL stays disabled.
 
-To test OpenAI Python 3.57.0 without changing the lockfile, run
-`make sdk-check OPENAI_VERSION=3.57.0`. Set `AGENTS_VERSION` to test the
-Agents SDK, or supply both versions to try a pair. An omitted SDK uses its
-locked version. The command reports the installed versions and runs the
-provider integration tests in an isolated environment with synthetic traffic.
-Add `FULL=1` to run the entire suite for that version pair.
-Run `make sdk-min-check` to test the versions at the lower bounds in
-`pyproject.toml`.
-
-When changing modules, imports, or optional dependencies, run `make wheel-check`.
-It checks imports and typing against a freshly installed core wheel, then tests the FastAPI, SQLite, and template extras together in another environment.
-CI runs the same command.
-Run `make candidate-check` to build a wheel from the working tree and exercise
-it on Python 3.14 and 3.15. The smoke tests use synthetic provider traffic and
-include a signed Uvicorn app backed by SQLite. The check closes a live HTTP
-stream and verifies that the app can reload a partial reply or continue after
-a cancelled widget action. See the
-[local candidate guide](docs/guides/pin-the-fork.md) to test your own app.
-
-Run `make browser-install` once and `make browser-check` to test the demo in
-Chromium with the official ChatKit component and a freshly installed wheel.
-
-For release verification, install Chromium with `make browser-install` and run
-`make release-check`. It builds from the exact committed `HEAD` and tests that
-wheel, including the official ChatKit browser, on Python 3.14 and 3.15. See the
-[release process](docs/release.md#verify-and-publish-a-release) for the GitHub
-bundle and stable install steps.
-
-To check the locked dependencies and test suite with the GIL disabled, run the
-[Free-threaded Python canary](.github/workflows/free-threaded.yml) in Actions
-with `run_canary` enabled. It uses CPython 3.14t and checks whether dependencies
-enable the GIL during imports or tests.
-
-Run `make serve-docs` to preview the Zensical site and `make docs-check` to
-build it into `site/`. Zensical generates the API reference from `turnspan/`.
-Add new public modules to the API navigation in [zensical.toml](zensical.toml).
+The [local candidate guide](docs/guides/pin-the-fork.md) covers testing
+your own app. Follow the [release process](docs/release.md#verify-and-publish-a-release)
+to publish a verified wheel and update the stable install command.
+When adding a public module, update the API navigation in [zensical.toml](zensical.toml).
 
 ### Where to start a fix
 
-When a stream stalls in a local reproduction, use Python 3.14's
-`python -m asyncio ps PID` to list the server process's tasks and
-`python -m asyncio pstree PID` to inspect their await chains. Look for
-`chatkit-http-send` when inspecting SSE writes, `chatkit-http-disconnect`
-for the disconnect listener, `turnspan-turn` for the response producer,
-and `turnspan-turn-owner` for checks that the turn still owns the reply.
-In Agents SDK streams, `chatkit-agent-event` and `chatkit-context-event`
-read the two event sources.
-[Python's asyncio introspection guide](https://docs.python.org/3.14/library/asyncio-tools.html)
-
-| Symptom | Code to read first | Regression to run |
+| Symptom | Implementation | Regression tests |
 | --- | --- | --- |
-| A reply is doubled or missing after a disconnect | [Partial-item assembly](turnspan/_pending_items.py) builds the text. [Server cancellation](turnspan/server.py) decides what to save. | [Partial replies](tests/test_stream_lifecycle.py) and [disconnect, reload, and next turn](tests/test_http_disconnect.py) |
-| A private item appears in chat or a thread reopens with missing messages | [Browser output](turnspan/_browser_output.py) checks visibility. [Request handling](turnspan/server.py) reads the first page and handles continuation requests. | [Browser history requests](tests/test_fastapi.py), especially `test_browser_reopens_thread_and_continues_from_first_page_cursor` |
-| A later question loses a tool result or a retry uses the discarded branch | [Agent runtime](turnspan/_agent_runtime.py) selects the model input. [Model history](turnspan/memory.py) records the replay boundary. | [Native history](tests/test_native_history.py) and [filtered handoffs](tests/test_model_handoffs.py) |
-| A provider citation, image preview, or reply ID is wrong | [Agent output conversion](turnspan/_agent_output.py) turns provider events into ChatKit items. | [Output conversion](tests/test_agent_output.py) and [both SDK model paths](tests/test_openai_sdk_stream.py) |
-| A custom store skips or repeats items across pages | [ThreadStore](turnspan/store.py) defines cursor behavior. [Store checks](turnspan/store_checks.py) exercise the app’s implementation. | [Store regressions](tests/test_store.py), especially `test_core_store_check_detects_repeated_visible_page` |
-| A turn finishes with the wrong state or releases an event too early | [Turn execution](turnspan/_turn_execution.py) records the outcome. [Event delivery](turnspan/_turn_events.py) applies the persistence and visibility rules. | [Turn outcomes](tests/test_turns.py) and [reviewed delivery](tests/test_reviewed_delivery.py) |
-| An approval fails after restoring its saved state | [Agents checkpoints](turnspan/_agent_checkpoints.py) encode and restore SDK state. | [Approval pause and resume](tests/test_agent_approvals.py) |
+| A disconnect duplicates or loses part of a reply | [Partial items](turnspan/_pending_items.py), [turn execution](turnspan/_turn_execution.py) | [Stream lifecycle](tests/test_stream_lifecycle.py), [HTTP disconnect](tests/test_http_disconnect.py) |
+| Reopening a thread exposes private items or skips a page | [Browser output](turnspan/_browser_output.py), [requests](turnspan/server.py) | [Browser history](tests/test_fastapi.py) |
+| A follow-up forgets a tool result or a retry uses the discarded reply | [Agent runtime](turnspan/_agent_runtime.py), [model history](turnspan/memory.py) | [Native history](tests/test_native_history.py), [handoffs](tests/test_model_handoffs.py) |
+| A citation, image preview, or reply ID is wrong | [Agent output](turnspan/_agent_output.py) | [Output conversion](tests/test_agent_output.py), [SDK streaming](tests/test_openai_sdk_stream.py) |
+| A custom store skips or repeats items | [Store contract](turnspan/store.py), [store checks](turnspan/store_checks.py) | [Store regressions](tests/test_store.py) |
+| The browser sees an event before its write finishes | [Turn execution](turnspan/_turn_execution.py), [event delivery](turnspan/_turn_events.py) | [Turn outcomes](tests/test_turns.py), [reviewed delivery](tests/test_reviewed_delivery.py) |
+| An approval fails after a restart | [Approval checkpoints](turnspan/_agent_checkpoints.py) | [Approval pause and resume](tests/test_agent_approvals.py) |
+
+For a stalled stream, use `python -m asyncio ps PID` and
+`python -m asyncio pstree PID` to inspect the server process. Look for
+`chatkit-http-send` and `chatkit-http-disconnect` at the HTTP boundary,
+`turnspan-turn` and `turnspan-turn-owner` during execution, and
+`chatkit-agent-event` and `chatkit-context-event` while reading agent events.
+[Python asyncio introspection](https://docs.python.org/3.14/library/asyncio-tools.html)
 
 ## License
-This project is licensed under the [Apache License 2.0](LICENSE).
+
+Turnspan is licensed under the [Apache License 2.0](LICENSE).

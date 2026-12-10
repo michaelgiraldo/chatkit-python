@@ -4,7 +4,7 @@ site_url = "https://michaelgiraldo.github.io/chatkit-python/"
 repo_name = "michaelgiraldo/chatkit-python"
 repo_url = "https://github.com/michaelgiraldo/chatkit-python"
 exclude_docs = "**/__pycache__/"
-watch = ["turnspan"]
+watch = ["turnspan", "README.md"]
 nav = [
   { "Overview" = "index.md" },
   { "Quick start" = "quickstart.md" },
@@ -60,7 +60,7 @@ nav = [
       { "widgets" = "api/turnspan/widgets.md" },
     ] },
   ] },
-  { "Release process / changelog" = "release.md" },
+  { "Releases and migration" = "release.md" },
   { "Upstream status" = "upstream-status.md" },
   { "ChatKit JS Docs" = "https://openai.github.io/chatkit-js/" },
 ]
@@ -85,8 +85,8 @@ check_paths = true
 [project.plugins.mkdocs-autoapi]
 autoapi_dir = "turnspan"
 autoapi_file_patterns = ["*.py"]
-# Omit internal logging and use the curated reference for widgets.
-autoapi_ignore = ["**/_*.py", "**/logger.py", "**/widgets.py"]
+# Attachments and widgets have hand-written reference pages.
+autoapi_ignore = ["**/_*.py", "**/attachments.py", "**/logger.py", "**/widgets.py"]
 autoapi_add_nav_entry = false
 autoapi_root = "api"
 

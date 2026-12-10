@@ -25,9 +25,10 @@ from turnspan.turns import (
 from turnspan.widgets import Button, Card, Text
 
 _CANNED_INSTRUCTIONS = (
-    "Try <code>hello</code> for a sample reply, <code>widget</code> for a button, "
-    "or <code>slow</code> to test Stop. Send <code>remember</code>, then <code>recall</code> to try tool memory. After reloading, reopen your thread from "
-    "Conversation history."
+    "Send <code>hello</code> for a sample reply, <code>widget</code> for a button, "
+    "or <code>slow</code> to try Stop. To test tool memory, send "
+    "<code>remember</code>, reload, and reopen the same thread from Conversation "
+    "history. Send <code>recall</code> to see the code the tool returned."
 )
 _SAVE_WIDGET = "demo.save_widget"
 _SLOW_STEP_SECONDS = 1

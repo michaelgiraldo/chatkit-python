@@ -1,10 +1,15 @@
 # Releases and changelog
 
-Turnspan keeps the OpenAI ChatKit base version and increments the
-`+turnspan.N` suffix for fork builds. Get published builds from
-[Turnspan's GitHub releases](https://github.com/michaelgiraldo/chatkit-python/releases).
-The `openai-chatkit` package on PyPI is published by the
-[original OpenAI project](https://github.com/openai/chatkit-python/releases).
+The [latest published Turnspan release](https://github.com/michaelgiraldo/chatkit-python/releases/latest)
+includes the verified wheel, its installation command, and migration notes.
+This changelog follows the source checkout and can include an upcoming version.
+
+Turnspan keeps the upstream ChatKit version and increments the
+`+turnspan.N` suffix for each fork release. Both projects use the distribution
+name `openai-chatkit`. Turnspan publishes its wheels on GitHub. The package on
+PyPI comes from [upstream ChatKit](https://github.com/openai/chatkit-python/releases).
+
+For maintainers, see [Verify and publish a release](#verify-and-publish-a-release).
 
 ## Turnspan 15 (`1.6.6+turnspan.15`)
 
@@ -15,12 +20,13 @@ A retry restores the model history that preceded the selected message.
 
 ### Upgrading from Turnspan 14
 
-**Install and construct the server.** The distribution name is still
-`openai-chatkit`. Rebuild the app environment with the candidate wheel and
-remove the `agents` and `openai` extras from its dependency declaration.
+#### Install Turnspan and construct the server
+
+Rebuild the app environment with the Turnspan 15 wheel. Keep the distribution
+name `openai-chatkit` and remove the `agents` and `openai` extras.
 The base wheel requires both Agents SDK 0.27 and the OpenAI Python SDK.
-Keep the extras your app uses, such as `fastapi`, `sqlite`, or `templates`.
-Keep your authenticated ChatKit endpoint and browser component.
+Retain the extras your app uses, such as `fastapi`, `sqlite`, or `templates`.
+Your existing ChatKit browser can use the same authenticated endpoint.
 
 Turnspan 14 bound a responder to the store. This example uses the app's
 configured `agent`, `store`, and SDK `run_config`.
@@ -50,9 +56,10 @@ review before any text reaches the browser, select `delivery="reviewed_text"`.
 [Runnable model example](examples/model_quickstart.py) ·
 [Agent server guide](guides/respond-to-user-message.md)
 
-**Move existing threads.** Finish or expire pending reviews, browser tool
-calls, and forms on Turnspan 14, then stop all old writers. Take a consistent
-backup. Rehearse the upgrade on a copy before opening the production database
+#### Migrate existing threads
+
+Finish or expire pending reviews, browser tool calls, and forms on Turnspan
+14. Stop all old writers and take a consistent backup. Rehearse the upgrade on a copy before opening the production database
 with Turnspan 15. The packaged SQLite store upgrades schema version 1 to 2
 when constructed. Existing threads and display items remain readable.
 Their first new message starts fresh model history. A retry of a pre-upgrade
@@ -61,9 +68,11 @@ cannot be recovered from the visible transcript. Verify all three behaviors
 on the copy and restart a worker before testing a follow-up.
 [Model memory and upgrades](concepts/model-memory.md#storage-and-upgrades)
 
-**Port a custom store.** Implement `load_model_history`,
-`stage_model_exchange`, and `commit_model_reply`. Save the final browser
-reply and its private exchange in one transaction. Scope them to the
+#### Port a custom store
+
+Implement `load_model_history`, `stage_model_exchange`, and
+`commit_model_reply`. Save the final browser reply and its private exchange
+in one transaction. Scope them to the
 authenticated owner, save each new message's original parent for retry,
 and delete private history with the thread. For apps with browser tools or
 forms, record the accepted successor so repeating the same submission can
@@ -72,12 +81,13 @@ replacing it. Exercise the store checks with two owners and independent
 connections to a disposable database.
 [Store contracts and checks](guides/respond-to-user-message.md#implement-your-chatkit-data-store)
 
-**Check identifiers and memory policy.** Persist references to the public
-item IDs emitted by Turnspan wherever the app later addresses a browser
-item. Model response IDs identify provider state. Start with the default
-local model history. Choose `memory="responses"` only for a compatible
-OpenAI Responses configuration that permits provider storage. Keep local
-history for reviewed text or filtered handoffs.
+#### Choose IDs and a memory policy
+
+Use Turnspan's public item IDs when an app needs to address an item in the
+browser. Provider response IDs identify model history. Keep the default local
+history for reviewed text, output guardrails, or filtered handoffs. For an app
+that permits provider storage and uses a compatible OpenAI Responses model,
+`memory="responses"` lets follow-ups reference a stored response ID.
 [Model memory options](concepts/model-memory.md#continue-from-an-openai-responses-id)
 
 ### Streaming and turn outcomes
@@ -85,8 +95,7 @@ history for reviewed text or filtered handoffs.
 - If a model or guardrail fails, the turn records `FAILED` even when the
   browser closes immediately after receiving the error. Monitoring and
   completion hooks can distinguish it from a visitor pressing Stop.
-  For unexpected turn exceptions, Turnspan logs the error class before
-  sending the browser an error. Exception messages can contain private inputs.
+  If the store cannot confirm the final state, the stream leaves it unknown.
 - Cancelling a streaming turn preserves visible partial text without saving
   a hidden cancellation instruction. The next model run reads the last
   committed exchange.
@@ -99,84 +108,20 @@ history for reviewed text or filtered handoffs.
 - Failure records on the `turnspan` logger identify the operation, exception
   class, and turn ID when available. Expected request conflicts keep their
   existing HTTP status codes. Completion hooks receive the outcome confirmed
-  by storage. An internally cancelled Agents SDK run records a failure, while
-  a legitimate empty reply still completes. [Operator guide](guides/prepare-your-app-for-production.md#monitor-your-chatkit-endpoint)
-- Streaming guardrail rejection retracts thread items from the rejected run before delivering
-  removal events. SQLite removes the batch in one transaction. Custom stores
-  can override `delete_thread_items` to provide atomic removal. Use reviewed
-  text when an app must withhold output until its guardrails pass.
+  by storage. If a worker fails during cancellation, Turnspan preserves the
+  original cancellation and logs the failing operation without its exception
+  text. An internally cancelled Agents SDK run records a failure. A valid
+  empty reply completes. [Operator guide](guides/prepare-your-app-for-production.md#monitor-your-chatkit-endpoint)
+- When a streaming guardrail rejects output, Turnspan retracts that run's
+  thread items before sending removal events. SQLite removes the batch in one
+  transaction. Custom stores can override `delete_thread_items` for the same
+  guarantee. A visitor may already have seen streamed content. Choose
+  `delivery="reviewed_text"` to withhold candidate output until guardrails pass.
 - Client effects accept JSON data with finite numbers. Convert native Python
   objects to JSON values before constructing a `ClientEffectEvent`.
   [Client effects](guides/update-client-during-response.md#stream-a-client-effect-from-your-server)
 - Thread and item listings reject negative page sizes during validation.
   Zero and an omitted limit still select the default page size.
-
-## Verify and publish a release
-
-1. Review [new upstream changes](upstream-status.md#review-new-upstream-changes).
-   Bump the fork suffix in `pyproject.toml`, regenerate `uv.lock` with
-   `uv lock`, and move the release notes into a changelog section for the
-   exact package version. Include migration instructions for apps.
-   Run `make check`, then run `make candidate-check` to exercise a wheel from
-   the working tree on Python 3.14 and 3.15. Install Chromium with
-   `make browser-install`, commit the candidate, then run `make release-check`.
-   It checks the public release tag and runs the official ChatKit browser
-   against a wheel built from the exact commit at `HEAD`. Set `RELEASE_OUTPUT_DIR` to a new directory if you want to keep
-   the local wheel, notes, and manifest.
-2. Open a pull request to `main` and wait for PR CI to pass before merging.
-   Wait for CI on the resulting commit on `main`, then run the
-   **Verify Turnspan release** workflow with that full commit SHA. It checks
-   the main-branch CI result, builds one wheel from that commit, and verifies
-   its import profiles and installed behavior on both supported Python
-   versions. The synthetic checks exercise the app routes, attachments,
-   browser-tool continuations, and saved approvals. The release workflow also runs the official
-   ChatKit browser against that wheel, including restart and retry.
-   If the release tag already points to a different commit, bump the version
-   before verifying.
-
-   ```sh
-   gh workflow run turnspan-release.yml --ref main -f sha=COMMIT_SHA
-   ```
-
-3. Wait for verification to pass, then download the bundle from the exact
-   workflow run. It contains the verified wheel, JSON manifest, and Markdown
-   release notes. Check the bundle locally before creating the GitHub draft.
-   Substitute the values from the manifest for `COMMIT_SHA` and `vPACKAGE_VERSION`.
-
-   ```sh
-   gh run download RUN_ID -n turnspan-release-COMMIT_SHA -D verified
-   uv run --no-project python scripts/check-release.py --bundle verified --expected-sha COMMIT_SHA
-   gh release create vPACKAGE_VERSION verified/*.whl verified/turnspan-release.json \
-     --target COMMIT_SHA --notes-file verified/turnspan-release-notes.md --draft
-   ```
-
-   If the tag already exists, verify that it points to the tested commit.
-   Review the draft and publish it when ready. Keep the wheel from the bundle
-   as the release asset so users install the bytes the workflow exercised.
-
-4. After publishing, generate the stable record and README install snippet
-   from the published manifest. The docs landing page renders the same
-   snippet. Commit the generated changes in a stable-link PR.
-
-   ```sh
-   make stable-install-write TURNSPAN_VERSION=PACKAGE_VERSION EXPECTED_SHA=COMMIT_SHA
-   make stable-install-check EXPECTED_SHA=COMMIT_SHA
-   ```
-
-   Both commands confirm the public tag and wheel digest. In the same PR,
-   update the stable upgrade links in the README and docs landing page, and
-   the migration instructions in the pinning guide. Keep release-specific
-   guides linked to the published commit.
-
-The manifest ties the source commit and wheel digest to the passing CI run
-and records the resolved SDK versions for each Python consumer. The notes
-include a hash-pinned installation command and links to docs at that commit.
-
-When changing the Agents SDK range, test the supported minimum and the newest
-supported release before publishing. CI tests the versions in `uv.lock` and
-the declared SDK minimums. Use `make sdk-check AGENTS_VERSION=VERSION` for
-focused adapter feedback, or add `FULL=1` to run the entire suite for that
-SDK version pair.
 
 ## Turnspan 14 (`1.6.6+turnspan.14`)
 
@@ -578,3 +523,83 @@ show intermediate events or use interactive browser tools.
   updates, workflow task indexes, and streamed citation handling.
 
 [OpenAI ChatKit release history](https://github.com/openai/chatkit-python/releases)
+
+## Verify and publish a release
+
+### Prepare the candidate locally
+
+Review [new upstream changes](upstream-status.md#review-new-upstream-changes).
+Bump the fork suffix in `pyproject.toml`, run `uv lock`, and add a changelog
+section for the exact version. Include migration steps for affected apps.
+
+1. Run `make check` for formatting, lint, type checks, tests, and docs.
+2. Run `make candidate-check` to exercise a wheel built from the working
+   tree on Python 3.14 and 3.15.
+3. Install Chromium with `make browser-install` and commit the candidate.
+   Run `make release-check` to build from that commit and exercise the official
+   ChatKit browser. Set `RELEASE_OUTPUT_DIR` to a new directory to keep the
+   local wheel, manifest, and notes.
+
+When changing the Agents SDK range, test the supported minimum and the newest
+supported release. CI exercises the lockfile and the declared SDK minimums.
+Use `make sdk-check AGENTS_VERSION=VERSION` for the integration tests or add
+`FULL=1` for the complete suite.
+
+### Verify the merged commit
+
+Open a PR to `main`, wait for CI, and merge it. When CI passes on the
+resulting commit on `main`, run **Verify Turnspan release** using its full
+40-character SHA in place of `COMMIT_SHA`.
+
+```sh
+gh workflow run turnspan-release.yml --repo michaelgiraldo/chatkit-python \
+  --ref main -f sha=COMMIT_SHA
+```
+
+The workflow builds one wheel from the verified commit and tests it on both
+Python versions. Checks include imports, app routes, attachments, browser
+tools, saved approvals, and restart and retry in the official browser. If the
+release tag already points to a different commit, bump the version first.
+
+### Publish the verified wheel
+
+After verification passes, use its GitHub Actions run ID in place of
+`RUN_ID`. Download the bundle into a fresh directory, then verify it against
+the same SHA. The manifest records the source commit, passing CI run, wheel
+digest, and SDK versions used by each Python consumer.
+
+```sh
+gh run download RUN_ID --repo michaelgiraldo/chatkit-python \
+  -n turnspan-release-COMMIT_SHA -D verified
+uv --no-config run --no-project --isolated --python 3.14 python scripts/check-release.py \
+  --bundle verified --expected-sha COMMIT_SHA
+```
+
+Use the manifest's `tag` in place of `vPACKAGE_VERSION`. If the tag already
+exists, confirm that it points to the verified commit. Attach the tested
+wheel and manifest, and use the generated release notes. Those notes include
+the hash-pinned install command and documentation links for the release.
+
+```sh
+gh release create vPACKAGE_VERSION verified/*.whl verified/turnspan-release.json \
+  --repo michaelgiraldo/chatkit-python --target COMMIT_SHA \
+  --notes-file verified/turnspan-release-notes.md --draft
+```
+
+Review the GitHub draft and publish it when ready.
+
+### Update the stable install links
+
+After publication, open a separate PR. Use the manifest's package version
+(without the tag's leading `v`) in place of `PACKAGE_VERSION`.
+
+```sh
+make stable-install-write TURNSPAN_VERSION=PACKAGE_VERSION EXPECTED_SHA=COMMIT_SHA
+make stable-install-check EXPECTED_SHA=COMMIT_SHA
+```
+
+These commands check the public tag and wheel digest. Commit the generated
+stable record and README snippet.
+Update the migration link below the stable install command in the README
+and the instructions in the [pinning guide](guides/pin-the-fork.md). The docs
+landing page includes the README’s stable install command and migration link.
