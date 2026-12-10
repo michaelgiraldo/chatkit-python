@@ -65,7 +65,7 @@ candidate-check:
 	$(UV) run --no-project --isolated python scripts/check-release.py --working-tree
 
 release-check:
-	$(UV) run --no-project --isolated python scripts/check-release.py --sha "$(shell git rev-parse HEAD)" $(if $(RELEASE_OUTPUT_DIR),--output-dir "$(RELEASE_OUTPUT_DIR)")
+	$(UV) run --no-project --isolated python scripts/check-release.py --sha "$(shell git rev-parse HEAD)" --browser $(if $(RELEASE_OUTPUT_DIR),--output-dir "$(RELEASE_OUTPUT_DIR)")
 
 stable-install-check:
 	$(UV) run --no-project --isolated python scripts/check-release.py --stable-install --expected-sha "$$EXPECTED_SHA"

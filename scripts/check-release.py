@@ -135,6 +135,7 @@ def check_consumer(
             *tests,
             "tests/test_native_history.py",
             "tests/test_model_handoffs.py",
+            "tests/test_agents.py",
             "tests/test_native_completion.py",
             "tests/test_widget_revisions.py",
         )
@@ -522,7 +523,7 @@ def check_release(
         version, locked = package_versions(source)
         section = release_section(source, version, sha)
         tag = f"v{version}"
-        if ci_url and (target := public_tag_target(tag)) and target != sha:
+        if (target := public_tag_target(tag)) and target != sha:
             raise ValueError(f"Release tag {tag} points to {target}. Bump the version.")
 
         wheel = build_wheel(source, scratch / "dist", version)
