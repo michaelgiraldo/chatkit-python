@@ -17,7 +17,8 @@ A retry restores the model history that preceded the selected message.
 
 **Install and construct the server.** The distribution name is still
 `openai-chatkit`. Rebuild the app environment with the candidate wheel and
-remove the `agents` extra. Agents SDK 0.27 is now a required dependency.
+remove the `agents` and `openai` extras from its dependency declaration.
+The base wheel requires both Agents SDK 0.27 and the OpenAI Python SDK.
 Keep the extras your app uses, such as `fastapi`, `sqlite`, or `templates`.
 Keep your authenticated ChatKit endpoint and browser component.
 

@@ -28,9 +28,10 @@ that archive.
 openai-chatkit = { url = "https://github.com/michaelgiraldo/chatkit-python/archive/COMMIT_SHA.tar.gz" }
 ```
 
-For the released Turnspan 14 wheel, add `agents`, `fastapi`, or `sqlite` to your dependency extras as needed. In the development
-checkout, Agents SDK is a core dependency. Use `fastapi` for the HTTP adapter,
-`sqlite` for the packaged store and `templates` for exported widget files.
+In Turnspan 14, apps selected `agents` for the Agents SDK or `openai` for
+the OpenAI Python SDK alone. Turnspan 15 installs both with the base wheel.
+Use `fastapi` for the HTTP adapter, `sqlite` for the packaged store and
+`templates` for exported widget files.
 
 Refresh the lock and install it with Python 3.14.
 
