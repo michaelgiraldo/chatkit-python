@@ -97,7 +97,8 @@ and their pinned source links for version-specific instructions.
 
 ## Develop Turnspan
 
-The [changelog](docs/release.md) records the current API changes. The
+Port an app from the stable wheel using the
+[Turnspan 14 to 15 migration guide](docs/release.md#upgrading-from-turnspan-14). The
 [project scope](docs/index.md#project-scope) explains what the SDK and each
 application own.
 
@@ -130,8 +131,9 @@ a cancelled widget action. See the
 Run `make browser-install` once and `make browser-check` to test the demo in
 Chromium with the official ChatKit component and a freshly installed wheel.
 
-For release verification, `make release-check` builds from the exact committed
-`HEAD` and tests the same wheel on Python 3.14 and 3.15. See the
+For release verification, install Chromium with `make browser-install` and run
+`make release-check`. It builds from the exact committed `HEAD` and tests that
+wheel, including the official ChatKit browser, on Python 3.14 and 3.15. See the
 [release process](docs/release.md#verify-and-publish-a-release) for the GitHub
 bundle and stable install steps.
 
@@ -150,8 +152,8 @@ When a stream stalls in a local reproduction, use Python 3.14's
 `python -m asyncio ps PID` to list the server process's tasks and
 `python -m asyncio pstree PID` to inspect their await chains. Look for
 `chatkit-http-send` when inspecting SSE writes, `chatkit-http-disconnect`
-for the disconnect listener, `chatkit-responder` for the response producer,
-and `chatkit-responder-owner` for checks that the turn still owns the reply.
+for the disconnect listener, `turnspan-turn` for the response producer,
+and `turnspan-turn-owner` for checks that the turn still owns the reply.
 In Agents SDK streams, `chatkit-agent-event` and `chatkit-context-event`
 read the two event sources.
 [Python's asyncio introspection guide](https://docs.python.org/3.14/library/asyncio-tools.html)

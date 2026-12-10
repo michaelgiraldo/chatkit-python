@@ -13,6 +13,7 @@ a local candidate, read the guides from that checkout.
 - [Respond to a user message](guides/respond-to-user-message.md)
 - [Prepare your app for production](guides/prepare-your-app-for-production.md)
 - [API reference](api/turnspan/index.md)
+- [Migrate from Turnspan 14 to the Turnspan 15 candidate](release.md#upgrading-from-turnspan-14)
 - [Upgrade from Turnspan 13 to 14](https://github.com/michaelgiraldo/chatkit-python/blob/2da166e6c7d1390d88765b5fe3e9eab1d93977ea/docs/release.md#upgrading-from-turnspan-13)
 - [ChatKit JS docs](https://openai.github.io/chatkit-js/)
 - [Changelog](release.md)

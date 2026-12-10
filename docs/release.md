@@ -6,30 +6,92 @@ Turnspan keeps the OpenAI ChatKit base version and increments the
 The `openai-chatkit` package on PyPI is published by the
 [original OpenAI project](https://github.com/openai/chatkit-python/releases).
 
-## Unreleased
+## Turnspan 15 (`1.6.6+turnspan.15`)
+
+Turnspan 15 runs an Agents SDK agent directly behind the ChatKit browser.
+The Python API moves to `turnspan`. A follow-up can use the result of an
+earlier tool call even if the browser showed only a short acknowledgement.
+A retry restores the model history that preceded the selected message.
 
 ### Upgrading from Turnspan 14
 
-- Install the candidate wheel in a fresh environment. Application imports move
-  from `chatkit` to `turnspan`. Instantiate `Server(agent, store=store)`.
-  Remove responder subclasses, manually composed runners and `AgentResponder.bind`.
-  Agents SDK 0.27 is a runtime dependency. Set the agent's tools, handoffs and
-  guardrails directly. Register widget actions, admission checks, and a turn
-  completion callback on the server. An agent tool uses `context.emit` for
-  progress or client effects, and the widget and workflow helpers for UI items.
-- Private native exchanges now determine model input. ChatKit still reloads
-  the visible transcript. Existing transcripts cannot reconstruct earlier private tool
-  outputs. Start native history at cutover. Finish or expire pending reviews,
-  callbacks and forms before replacing old workers. Back up SQLite and test an
-  upgrade against a copy. Update custom stores for branch selection, ownership,
-  callback receipts, widget revisions and scoped deletion.
-- Update application code that equated provider message IDs with public item
-  IDs. Return a typed durable widget replacement to save and publish it.
-  Resubmitting the same accepted callback or form can recover its successor.
-  A retry starts from the original message's parent.
-- Read the [agent server guide](guides/respond-to-user-message.md) and
-  [model memory guide](concepts/model-memory.md) for delivery and retention.
-  These changes apply to development builds. The README links to the published Turnspan 14 wheel.
+**Install and construct the server.** The distribution name is still
+`openai-chatkit`. Rebuild the app environment with the candidate wheel and
+remove the `agents` extra. Agents SDK 0.27 is now a required dependency.
+Keep the extras your app uses, such as `fastapi`, `sqlite`, or `templates`.
+Keep your authenticated ChatKit endpoint and browser component.
+
+Turnspan 14 bound a responder to the store. This example uses the app's
+configured `agent`, `store`, and SDK `run_config`.
+
+```python
+from chatkit.agents import AgentResponder
+from chatkit.server import ChatKitServer
+
+responder = AgentResponder(agent, run_config=run_config)
+server = ChatKitServer(store, responder=responder.bind(store))
+```
+
+Turnspan 15 takes the same configuration directly.
+
+```python
+from turnspan import Server
+
+server = Server(agent, store=store, run_config=run_config)
+```
+
+Update the rest of the app's imports, including `AgentContext` from
+`turnspan.agents` and `process_request` from `turnspan.fastapi`. Port custom
+response generators to agent tools or widget action handlers. A function
+tool can emit progress through `ctx.context.emit`. Register app-side checks,
+widget actions and turn completion on the server. For output that must pass
+review before any text reaches the browser, select `delivery="reviewed_text"`.
+[Runnable model example](examples/model_quickstart.py) ·
+[Agent server guide](guides/respond-to-user-message.md)
+
+**Move existing threads.** Finish or expire pending reviews, browser tool
+calls, and forms on Turnspan 14, then stop all old writers. Take a consistent
+backup. Rehearse the upgrade on a copy before opening the production database
+with Turnspan 15. The packaged SQLite store upgrades schema version 1 to 2
+when constructed. Existing threads and display items remain readable.
+Their first new message starts fresh model history. A retry of a pre-upgrade
+message starts with that selected message. Earlier private tool results
+cannot be recovered from the visible transcript. Verify all three behaviors
+on the copy and restart a worker before testing a follow-up.
+[Model memory and upgrades](concepts/model-memory.md#storage-and-upgrades)
+
+**Port a custom store.** Implement `load_model_history`,
+`stage_model_exchange`, and `commit_model_reply`. Save the final browser
+reply and its private exchange in one transaction. Scope them to the
+authenticated owner, save each new message's original parent for retry,
+and delete private history with the thread. For apps with browser tools or
+forms, record the accepted successor so repeating the same submission can
+recover it. For durable widget actions, check the widget revision before
+replacing it. Exercise the store checks with two owners and independent
+connections to a disposable database.
+[Store contracts and checks](guides/respond-to-user-message.md#implement-your-chatkit-data-store)
+
+**Check identifiers and memory policy.** Persist references to the public
+item IDs emitted by Turnspan wherever the app later addresses a browser
+item. Model response IDs identify provider state. Start with the default
+local model history. Choose `memory="responses"` only for a compatible
+OpenAI Responses configuration that permits provider storage. Keep local
+history for reviewed text or filtered handoffs.
+[Model memory options](concepts/model-memory.md#continue-from-an-openai-responses-id)
+
+### Streaming and turn outcomes
+
+- If a model or guardrail fails, the turn records `FAILED` even when the
+  browser closes immediately after receiving the error. Monitoring and
+  completion hooks can distinguish it from a visitor pressing Stop.
+  For unexpected turn exceptions, Turnspan logs the error class before
+  sending the browser an error. Exception messages can contain private inputs.
+- Cancelling a streaming turn preserves visible partial text without saving
+  a hidden cancellation instruction. The next model run reads the last
+  committed exchange.
+- Queued workflow events preserve the task state at emission. The browser
+  sees tasks arrive and update in order even when a tool publishes several
+  changes before the stream consumes them.
 
 ## Verify and publish a release
 
@@ -38,9 +100,10 @@ The `openai-chatkit` package on PyPI is published by the
    `uv lock`, and move the release notes into a changelog section for the
    exact package version. Include migration instructions for apps.
    Run `make check`, then run `make candidate-check` to exercise a wheel from
-   the working tree on Python 3.14 and 3.15. Commit the candidate and run
-   `make release-check` to verify a wheel built from the exact commit at
-   `HEAD`. Set `RELEASE_OUTPUT_DIR` to a new directory if you want to keep
+   the working tree on Python 3.14 and 3.15. Install Chromium with
+   `make browser-install`, commit the candidate, then run `make release-check`.
+   It checks the public release tag and runs the official ChatKit browser
+   against a wheel built from the exact commit at `HEAD`. Set `RELEASE_OUTPUT_DIR` to a new directory if you want to keep
    the local wheel, notes, and manifest.
 2. Open a pull request to `main` and wait for PR CI to pass before merging.
    Wait for CI on the resulting commit on `main`, then run the
@@ -48,7 +111,8 @@ The `openai-chatkit` package on PyPI is published by the
    the main-branch CI result, builds one wheel from that commit, and verifies
    its import profiles and installed behavior on both supported Python
    versions. The synthetic checks exercise the app routes, attachments,
-   browser-tool continuations, and saved approvals. For development builds the release workflow runs the official ChatKit browser against that same wheel, including restart and retry.
+   browser-tool continuations, and saved approvals. The release workflow also runs the official
+   ChatKit browser against that wheel, including restart and retry.
    If the release tag already points to a different commit, bump the version
    before verifying.
 
@@ -231,7 +295,7 @@ requests, replies, and SSE events.
   release ancestry and CI verification.
 - Update quickstart guidance for ChatKit JS `1.9.0` and ChatKit React `1.6.1`.
   Show GPT-Image 2.6 Flare in the app's Responses image-generation example.
-  [Browser quickstart](quickstart.md) ·
+  [Browser quickstart](https://github.com/michaelgiraldo/chatkit-python/blob/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs/quickstart.md) ·
   [Image generation](https://github.com/michaelgiraldo/chatkit-python/blob/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs/guides/stream-generated-images.md)
 
 ### Release checks

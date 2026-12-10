@@ -45,6 +45,12 @@ manifest before committing the lockfile. Commit both
 `pyproject.toml` and `uv.lock` in the app repository. Use `uv sync --locked` in
 your build so it installs the reviewed dependency graph.
 
+## Upgrade from Turnspan 14
+
+When testing the Turnspan 15 candidate, follow the [migration from Turnspan
+14](../release.md#upgrading-from-turnspan-14) to port the Python imports,
+construct the native agent server and rehearse the database cutover.
+
 ## Upgrade from Turnspan 13
 
 Review the [published Turnspan 14 migration notes](https://github.com/michaelgiraldo/chatkit-python/blob/2da166e6c7d1390d88765b5fe3e9eab1d93977ea/docs/release.md#upgrading-from-turnspan-13)

@@ -140,9 +140,10 @@ changes that fully address the reported need.
 
 ### PR #21 — API reference URLs and Pylint
 
-**Reviewed, no fix needed.** We kept `/api/chatkit/` because the navigation,
-reference overview, and guides link to modules at that path. It also matches
-OpenAI's published reference. Zensical generates the same routes on Turnspan.
+**Reviewed in Turnspan 2.** That release served its Python modules under
+`/api/chatkit/`, matching the upstream reference and its own guide links.
+The [current Turnspan API reference](api/turnspan/index.md) documents the
+new `turnspan` package.
 The PR proposes moving the generated pages to `/chatkit/chatkit/`. Its
 separate Pylint workflow targets Python 3.8–3.10, below Turnspan's Python 3.14
 baseline.

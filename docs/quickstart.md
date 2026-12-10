@@ -96,7 +96,7 @@ The example defaults to `gpt-6.2-sol`. To use a different model available to you
 project, pass its ID to `create_app`.
 
 ```sh
-uv run --locked --isolated --no-dev --group demo --extra fastapi uvicorn docs.examples.model_quickstart:app --host 127.0.0.1 --port 8000
+uv run --locked --isolated --no-dev --group demo --extra fastapi --extra sqlite uvicorn docs.examples.model_quickstart:app --host 127.0.0.1 --port 8000
 ```
 
 Open [the model demo](http://127.0.0.1:8000/) and send a message, then a

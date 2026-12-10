@@ -10,7 +10,10 @@ At a high level:
 
 ## Server tools
 
-Server tools are Python functions registered with an agent or inference pipeline. Your inference integration runs the function and returns its result to the model. With the Agents SDK, ChatKit can convert run events into updates for the conversation.
+Register a Python function tool on your Agents SDK agent. The SDK runs it
+and feeds its result back to the model. Turnspan projects the run's public
+events into the ChatKit thread and saves the completed exchange in model
+history.
 
 Use server tools to:
 

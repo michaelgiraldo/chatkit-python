@@ -72,7 +72,9 @@ Before publishing the final assistant item from a completed SDK run, Turnspan
 saves the item and its native exchange together. A disconnect at that event
 leaves the reply available to the next model turn after a restart. Streaming
 text deltas still reach the browser as they arrive. The browser may retain
-partial streamed text from a cancelled turn.
+partial streamed text from a cancelled turn. On the next request, the agent
+continues from the last committed exchange. Cancellation adds no model
+instruction.
 
 A tool can change external state before the database records a reply. Give
 such tools their own idempotency and reconciliation strategy.

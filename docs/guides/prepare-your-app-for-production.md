@@ -165,8 +165,13 @@ On the **backend**, you should still capture basic logs around your ChatKit endp
 - Incoming HTTP request (path, method, user id, thread id).
 - Calls to `Server.process` and your `ThreadStore` implementation.
 - Outbound calls to OpenAI or other model providers.
-- Any errors raised from tools or your own business logic.
+- Errors from tools or business logic. Record the operation and error class.
+  Scrub exception messages before sending them to telemetry.
 
+When an unexpected exception interrupts a turn, Turnspan logs its class before
+sending the browser an error. A store or provider exception can contain private
+conversation data. Use your app's request ID to correlate failures with your
+own diagnostics.
 
 ## Security and authentication
 
@@ -338,7 +343,7 @@ After deploying, list threads through the same HTTPS endpoint the browser uses.
 A health check or successful sign-in can pass while the app's chat server or
 store still fails to initialize. Turnspan handles `threads.list` by calling
 `store.load_threads` with the authenticated request context. This reads history
-without creating a thread or invoking the responder.
+without creating a thread or running the agent.
 
 Use your app's normal session flow to obtain a short-lived credential for a
 fresh test visitor whose history is empty. Session issuance and the credential

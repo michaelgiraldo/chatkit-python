@@ -43,6 +43,10 @@ user's message. A parallel guardrail can overlap model execution. A blocking
 guardrail can prevent the first model call, but the submitted message is already
 in the browser thread. Use the preparation callback when admission itself must
 depend on your check. A failed run does not advance completed model history.
+These input and output guardrails come with the Agents SDK. Turnspan requires
+neither the separate `openai-guardrails` package nor Presidio. If your app
+uses a separate PII detector, call it in `prepare_user_message` when a match
+should prevent storage of the original input.
 
 ### Observe the turn outcome
 
@@ -212,7 +216,7 @@ between the two operations. Keep network and model calls outside these
 transactions. Submit agent tools or widget actions through `Server` for fenced
 SDK writes, and pass `turn.id` to any app-managed store writes that belong
 to that response. A new turn on the same server instance can stop an older
-responder while it waits for a model event. While forwarding transient
+run while it waits for a model event. While forwarding transient
 updates, the server checks ownership at most once per 250 ms of emitted
 updates, with fresh checks at durable event boundaries. A transient frame
 already in flight can still reach the browser when a newer turn takes ownership.
@@ -278,7 +282,7 @@ model-history access and retention rules to that record.
 - Expose `load_client_tool_status` and `load_client_tool_invocation` only
   through the authorized store. From the invocation, use its
   `continuation_turn_id` with `load_turn_state` to tell whether the
-  accepted callback's responder ran.
+  accepted callback's agent ran.
 - In `truncate_after`, cancel the pending call as part of the retry.
   In `delete_thread_item`, cancel the pending call if its item is deleted.
   Keep lifecycle records after retry or item deletion so
@@ -373,8 +377,8 @@ that two workers cannot start the same approved continuation.
 Run these checks against a disposable database. Each creates a synthetic thread.
 When `check_thread_deletion=False`, dispose of the database to remove it.
 
-If your request context holds mutable state, pass a `context_factory` to each
-check. It receives the visitor's template and returns a new context with the
+If your request context holds mutable state, pass a `context_factory` to the
+thread, browser tool, and approval checks. It receives the visitor's template and returns a new context with the
 same user and tenant identity. Two submissions from one visitor then have
 separate request state. Operations within a single simulated turn share their
 context. Omitting the factory reuses the supplied contexts.
@@ -386,6 +390,7 @@ from turnspan.store_checks import (
     check_approval_store,
     check_client_tool_store,
     check_thread_store,
+    check_widget_store,
 )
 
 
@@ -406,7 +411,8 @@ async def test_app_store(tmp_path):
     await check_approval_store(
         store, user, other_context=other, peer=peer, context_factory=new_request
     )
-    # Include this check for stores that support browser tools.
+    # Include these checks for stores that support widget edits or browser tools.
+    await check_widget_store(store, user, other_context=other, peer=peer)
     await check_client_tool_store(
         store, user, other_context=other, peer=peer, context_factory=new_request
     )
