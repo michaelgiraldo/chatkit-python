@@ -26,8 +26,12 @@ the verified wheel in your app's Python environment.
 python -m pip install 'openai-chatkit[agents,fastapi,sqlite] @ https://github.com/michaelgiraldo/chatkit-python/releases/download/v1.6.6%2Bturnspan.14/openai_chatkit-1.6.6%2Bturnspan.14-py3-none-any.whl#sha256=306207ec9124018b391bf6c9c79988c992b70fb62ebcb3cf26a32127dfcc2e95'
 ```
 
-Omit `[agents,fastapi,sqlite]` to install the core server. Add `templates` if your app
-loads `.widget` files.
+The names in brackets select optional integrations.
+`agents` adds the OpenAI Agents SDK for model replies and tool calls.
+`fastapi` helps your FastAPI app receive ChatKit requests and stream replies.
+`sqlite` adds the option to save conversations in a local database file.
+Add `templates` inside the brackets to load `.widget` designs exported from the
+[ChatKit Widget Builder](https://widgets.chatkit.studio/).
 
 <!-- END GENERATED STABLE INSTALL -->
 <!-- --8<-- [end:stable-install] -->

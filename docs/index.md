@@ -19,6 +19,8 @@ extras used by the quickstart from the repository root.
 python -m pip install '.[fastapi,sqlite]'
 ```
 
+[Choose install extras](guides/pin-the-fork.md#choose-install-extras) for your app.
+
 ## Project scope
 
 | Turnspan handles | Your app supplies |

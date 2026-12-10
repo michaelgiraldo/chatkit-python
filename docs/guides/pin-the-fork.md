@@ -5,6 +5,25 @@ notes. The release manifest identifies the source commit that produced the
 wheel. For development checkouts and older releases, pin the full source
 commit.
 
+## Choose install extras
+
+The brackets in `openai-chatkit[fastapi,sqlite]` list optional dependencies
+that Python installs alongside Turnspan. Each extra supplies a different
+part of the app.
+
+| Extra | Choose it when |
+| --- | --- |
+| `fastapi` | Your web app uses FastAPI and you want Turnspan’s adapter to handle ChatKit requests and stream replies. With another web framework, wire the [ChatKit protocol into your own route](prepare-your-app-for-production.md#own-custom-http-delivery). |
+| `sqlite` | You want the included store to save conversations in a local SQLite file. If your app owns storage, use the [custom-store guide](custom-store.md). |
+| `templates` | You load exported `.widget` files and fill in their layout with your app’s data. You can also [build cards and forms directly in Python](build-interactive-responses-with-widgets.md#build-widgets-in-python) using the base package. |
+
+**Agents SDK.** Turnspan 14 needed the `agents` extra when the app used
+the packaged Agents SDK responder. Turnspan 15 installs the OpenAI Agents
+SDK and OpenAI Python SDK with the base package. Its equivalent starting
+point for a FastAPI app that stores its conversations in SQLite is
+`openai-chatkit[fastapi,sqlite]`. Add `templates` within the same brackets
+when the app loads widget templates. [Migrate from 14 to 15](../migrations/14-to-15.md)
+
 ## Lock the fork as an app dependency
 
 Choose a version from the [published releases](https://github.com/michaelgiraldo/chatkit-python/releases).
@@ -27,10 +46,6 @@ that archive.
 [tool.uv.sources]
 openai-chatkit = { url = "https://github.com/michaelgiraldo/chatkit-python/archive/COMMIT_SHA.tar.gz" }
 ```
-
-Turnspan 15 includes the OpenAI Python and Agents SDKs in the base wheel.
-Use `fastapi` for the HTTP adapter, `sqlite` for the packaged store and
-`templates` for exported widget files.
 
 Refresh the lock and install it with Python 3.14.
 

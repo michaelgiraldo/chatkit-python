@@ -390,6 +390,11 @@ def sync_stable_install(
         extras = str(record.get("extras", "agents,fastapi,sqlite"))
 
     release = version.rsplit(".", 1)[-1]
+    agents_note = (
+        "`agents` adds the OpenAI Agents SDK for model replies and tool calls.\n"
+        if "agents" in extras.split(",")
+        else ""
+    )
     snippet = f"""
 [Turnspan {release}]({GITHUB_REPO}/releases/tag/{quote(tag, safe="")})
 is the latest stable release (`openai-chatkit {version}`). {description}
@@ -398,8 +403,11 @@ is the latest stable release (`openai-chatkit {version}`). {description}
 python -m pip install 'openai-chatkit[{extras}] @ {install_url}'
 ```
 
-Omit `[{extras}]` to install the core server. Add `templates` if your app
-loads `.widget` files.
+The names in brackets select optional integrations.
+{agents_note}`fastapi` helps your FastAPI app receive ChatKit requests and stream replies.
+`sqlite` adds the option to save conversations in a local database file.
+Add `templates` inside the brackets to load `.widget` designs exported from the
+[ChatKit Widget Builder](https://widgets.chatkit.studio/).
 
 """
     readme_path = root / "README.md"
