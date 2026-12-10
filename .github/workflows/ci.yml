@@ -52,20 +52,23 @@ jobs:
       - name: Test minimum SDK versions
         run: make sdk-min-check
 
-      - name: Build docs
+      - name: Build and check checkout docs
         run: make docs-check
+
+      - name: Build and check the stable manual
+        run: make stable-docs
 
       - name: Build and verify installed distributions
         run: make wheel-check
 
-      - name: Upload validated docs
+      - name: Upload verified stable manual
         if: >-
           github.repository == 'michaelgiraldo/chatkit-python' &&
           github.ref == 'refs/heads/main' &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: site
+          path: build/stable-docs
 
   test-python-315:
     name: Tests (Python 3.15)
@@ -105,6 +108,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Deploy validated docs
+      - name: Deploy stable manual
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

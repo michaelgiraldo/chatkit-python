@@ -25,6 +25,7 @@ to run formatting checks, lint, Pyright, tests, and the strict docs build.
 | The working tree as an installed app on Python 3.14 and 3.15 | `make candidate-check` |
 | The official ChatKit browser against the working tree | `make browser-install` once, then `make browser-check` |
 | The release wheel built from the exact committed `HEAD` | `make browser-install` once, then `make release-check` |
+| The public release manual and its install link | `make stable-docs` (output in `build/stable-docs/`) |
 | Documentation during editing | `make serve-docs` to preview, `make docs-check` to build |
 
 For `sdk-check`, set `OPENAI_VERSION`, `AGENTS_VERSION`, or both. An omitted
