@@ -72,6 +72,47 @@ the declared SDK minimums. Use `make sdk-check AGENTS_VERSION=VERSION` for
 focused adapter feedback, or add `FULL=1` to run the entire suite for that
 SDK version pair.
 
+## Turnspan 14 (`1.6.6+turnspan.14`)
+
+Turnspan 14 makes pre-save user message checks available through the server
+constructor and gives each pending tool approval its own review ID.
+
+### Upgrading from Turnspan 13
+
+1. **Configure checks on new messages.** Replace a
+   `ChatKitServer.prepare_user_message` override with an async callback
+   passed as `prepare_user_message=` to `ChatKitServer`. Keep the callback's
+   thread, proposed message, and authenticated request context parameters.
+   Return the accepted message with its original identity and attachment
+   IDs. Raise `InvalidOperationError` to reject input before saving it,
+   binding attachments, or starting inference. Use this callback for
+   policy decisions that should keep rejected messages out of subsequent
+   model history. Existing messages, retries, and continuations use stored
+   input. [Pre-save message checks](guides/respond-to-user-message.md#prepare-new-messages-before-saving-them)
+2. **Submit decisions by review ID.** Read IDs with
+   `store.load_pending_approval(thread_id, turn_id, context)`. Pass one
+   boolean for each returned ID to `server.approve` or
+   `server.resume_approval`. On custom stores, persist the complete new
+   `ApprovalCheckpoint` and return `pending_review_ids` in their stored
+   order. The checkpoint's SDK payload and binding belong in private
+   storage. Complete or expire pending reviews on Turnspan 13 before
+   upgrading. Existing review records use the earlier call-ID format.
+   [Tool approval flow](guides/respond-to-user-message.md#pause-for-tool-approval)
+3. **Refresh your app's lockfile.** The `agents` extra requires
+   `openai-agents>=0.27.0,<0.28`. Update any 0.26 application pin, install
+   the verified Turnspan wheel, and re-lock the app. Run a pause and resume
+   in both delivery modes your app uses.
+   [Agents SDK 0.27.0 release](https://github.com/openai/openai-agents-python/releases/tag/v0.27.0)
+
+### Dependencies and release checks
+
+- Refresh the lock to FastAPI `0.166.0` and platformdirs `4.14.10`.
+- Disable persisted checkout credentials in the test workflows.
+- Exercise pre-save message rejection and nested approvals with repeated
+  provider call IDs against the installed wheel on Python 3.14 and 3.15.
+  The approval checks open a fresh SQLite store before reviewing each run
+  and verify both streaming and reviewed-text delivery.
+
 ## Turnspan 13 (`1.6.6+turnspan.13`)
 
 Turnspan 13 packages a SQLite conversation store and an Agents SDK responder.
