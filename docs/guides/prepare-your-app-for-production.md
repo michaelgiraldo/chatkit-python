@@ -405,6 +405,7 @@ rejects the request according to your app's authentication policy.
 Because ChatKit threads and items can contain user text, attachments, and tool output:
 
 - **Set retention for both histories.** Private native exchanges can contain tool arguments, results, and attachment content that never appeared in the browser. Include exchanges, pending continuations, transcript items, attachments, and any provider-stored responses in your policy.
+- **Treat item removal as a display change.** Deleting one transcript item does not erase content already saved in a native model exchange. For erasure, delete the thread and remove its attachments and provider-stored responses separately.
 - **Avoid storing unnecessary PII** in thread metadata or tool return values.
 - **Encrypt data at rest** using your database’s built‑in features or application‑level encryption where needed.
 

@@ -16,6 +16,8 @@ const chatkit = useChatKit({
 ## Register a feedback handler
 
 Pass an async callback as `feedback=handler` when creating the server. The request supplies the thread and item IDs. Resolve them with the authenticated request context before recording feedback.
+Turnspan passes those IDs to the callback without loading the targets; the callback
+must check ownership and the allowed item types before recording anything.
 
 ```python
 from turnspan.models import AssistantMessageItem, FeedbackKind
