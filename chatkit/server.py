@@ -94,6 +94,9 @@ DEFAULT_PAGE_SIZE = 20
 
 
 type Responder[TContext] = Callable[[Turn[TContext]], AsyncIterator[ResponderEvent]]
+type UserMessagePreparer[TContext] = Callable[
+    [ThreadMetadata, UserMessageItem, TContext], Awaitable[UserMessageItem]
+]
 type SyncActionHandler[TContext] = Callable[
     [ThreadMetadata, Action[str, Any], WidgetItem | None, TContext],
     Awaitable[SyncCustomActionResponse],
@@ -170,6 +173,7 @@ class ChatKitServer[TContext = Any]:
         store: ThreadStore[TContext],
         *,
         responder: Responder[TContext] | None = None,
+        prepare_user_message: UserMessagePreparer[TContext] | None = None,
         stream_actions: Mapping[str, Responder[TContext]] | None = None,
         sync_actions: Mapping[str, SyncActionHandler[TContext]] | None = None,
         feedback: Callable[[str, list[str], FeedbackKind, TContext], Awaitable[None]]
@@ -182,10 +186,18 @@ class ChatKitServer[TContext = Any]:
 
         Provide a responder callback or override `respond`. Register widget
         action handlers by name with `stream_actions` or `sync_actions`.
+
+        Use `prepare_user_message` to check or enrich new messages before
+        acceptance. The callback receives the thread snapshot, the proposed
+        message with resolved attachments, and the app's request context. It
+        must preserve the message identity and verified attachment IDs.
+        Raise `InvalidOperationError` to reject the message before saving it
+        or starting a turn. Retries and continuations use their stored inputs.
         """
         if responder is None and type(self).respond is ChatKitServer.respond:
             raise TypeError("ChatKitServer requires a responder.")
         self._responder = responder
+        self._prepare_user_message = prepare_user_message
         self._stream_actions = dict(stream_actions or {})
         self._sync_actions = dict(sync_actions or {})
         self._feedback = feedback
@@ -265,22 +277,6 @@ class ChatKitServer[TContext = Any]:
         for changed in self._local_responses.get(thread_id, ()):
             changed.set()
 
-    async def prepare_user_message(
-        self, thread: ThreadMetadata, item: UserMessageItem, context: TContext
-    ) -> UserMessageItem:
-        """Validate or enrich a new user message before the server saves it.
-
-        The thread snapshot and resolved attachments are available. For a new
-        thread, the snapshot has an ID and has yet to be saved. Return the item
-        with its original ID, thread ID, and creation time.
-
-        Raise `InvalidOperationError` for a request error (HTTP 422 with the
-        FastAPI adapter), or `CustomStreamError` for a user-facing error event.
-        A rejected message produces no thread, attachment, or message writes.
-        Retries and continuations use their stored inputs.
-        """
-        return item
-
     async def approve(
         self,
         thread_id: str,
@@ -291,8 +287,9 @@ class ChatKitServer[TContext = Any]:
         """Record the review and return the durable successor's ID and state.
 
         Call this from an application endpoint after authenticating and
-        authorizing the reviewer. Retrying the same decisions returns the
-        same successor.
+        authorizing the reviewer. Key the decisions by the IDs returned by
+        the store's `load_pending_approval`. Retrying the same decisions
+        returns the same successor.
         """
         store = _require_approval_store(self.store)
         review = MappingProxyType(dict(decisions))
@@ -807,7 +804,13 @@ class ChatKitServer[TContext = Any]:
             created_at=datetime.now(UTC),
         )
         identity = (item.id, item.thread_id, item.created_at)
-        prepared = await self.prepare_user_message(thread, item, context)
+        prepared = (
+            await self._prepare_user_message(
+                thread.model_copy(deep=True), item.model_copy(deep=True), context
+            )
+            if self._prepare_user_message is not None
+            else item
+        )
         if (prepared.id, prepared.thread_id, prepared.created_at) != identity:
             raise ValueError("prepare_user_message must preserve message identity")
         if [attachment.id for attachment in prepared.attachments] != input.attachments:

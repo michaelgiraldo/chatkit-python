@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -57,7 +58,7 @@ from chatkit.store import (
     ConflictError,
     NotFoundError,
 )
-from chatkit.turns import Turn
+from chatkit.turns import Turn, TurnState
 from tests._types import RequestContext
 from tests.helpers.mock_store import SQLiteStore, seed_thread
 from tests.helpers.server import DEFAULT_CONTEXT
@@ -404,15 +405,18 @@ async def test_deletion_claim_blocks_resolve_and_already_verified_message_admiss
     removing_file = asyncio.Event()
     finish_removing = asyncio.Event()
 
-    class PausingServer(AttachmentTestServer):
-        async def prepare_user_message(
-            self, thread: ThreadMetadata, item: UserMessageItem, context: RequestContext
-        ) -> UserMessageItem:
-            verifying.set()
-            await admit.wait()
-            return item
+    async def prepare_user_message(
+        thread: ThreadMetadata, item: UserMessageItem, context: RequestContext
+    ) -> UserMessageItem:
+        verifying.set()
+        await admit.wait()
+        return item
 
-    server = PausingServer(threads, attachments=uploads.service())
+    server = AttachmentTestServer(
+        threads,
+        attachments=uploads.service(),
+        prepare_user_message=prepare_user_message,
+    )
     deleting_server = AttachmentTestServer(peer, attachments=uploads.service())
     if ready:
         uploads.files.add(attachment.id)
@@ -469,37 +473,33 @@ async def test_prepare_user_message_persists_resolved_changes(
     store = SQLiteStore(tmp_path / "prepare.sqlite")
     prepared_messages: list[UserMessageItem] = []
 
-    class PreparingServer(AttachmentTestServer):
-        async def prepare_user_message(
-            self, thread: ThreadMetadata, item: UserMessageItem, context: RequestContext
-        ) -> UserMessageItem:
-            assert context is DEFAULT_CONTEXT
-            assert thread.id == item.thread_id
-            (attachment,) = item.attachments
-            assert attachment.thread_id == thread.id
-            saved = await store.load_attachment(attachment.id, context)
-            assert saved.thread_id is None and saved.metadata is None
-            if existing_thread:
-                items = await store.load_thread_items(
-                    thread.id, None, 10, "asc", context
-                )
-                assert not items.data
-            else:
-                with pytest.raises(NotFoundError):
-                    await store.load_thread(thread.id, context)
+    async def prepare_user_message(
+        thread: ThreadMetadata, item: UserMessageItem, context: RequestContext
+    ) -> UserMessageItem:
+        assert context is DEFAULT_CONTEXT
+        assert thread.id == item.thread_id
+        (attachment,) = item.attachments
+        assert attachment.thread_id == thread.id
+        saved = await store.load_attachment(attachment.id, context)
+        assert saved.thread_id is None and saved.metadata is None
+        if existing_thread:
+            items = await store.load_thread_items(thread.id, None, 10, "asc", context)
+            assert not items.data
+        else:
+            with pytest.raises(NotFoundError):
+                await store.load_thread(thread.id, context)
 
-            prepared = item.model_copy(
-                update={
-                    "attachments": [
-                        attachment.model_copy(update={"metadata": {"verified": True}})
-                    ],
-                    "content": [UserMessageTextContent(text="Prepared message")],
-                }
-            )
-            prepared_messages.append(prepared)
-            return prepared
+        thread.title = "Change to the local snapshot"
+        attachment.metadata = {"verified": True}
+        item.content = [UserMessageTextContent(text="Prepared message")]
+        prepared_messages.append(item)
+        return item
 
-    server = PreparingServer(store, attachments=UploadGateway().service())
+    server = AttachmentTestServer(
+        store,
+        attachments=UploadGateway().service(),
+        prepare_user_message=prepare_user_message,
+    )
     await server.process(CREATE_ATTACHMENT, DEFAULT_CONTEXT)
     request: ThreadsCreateReq | ThreadsAddUserMessageReq = CREATE_THREAD
     if existing_thread:
@@ -523,6 +523,7 @@ async def test_prepare_user_message_persists_resolved_changes(
         await store.load_item(prepared.thread_id, prepared.id, DEFAULT_CONTEXT)
         == prepared
     )
+    assert (await store.load_thread(prepared.thread_id, DEFAULT_CONTEXT)).title is None
     assert prepared.attachments == [
         await store.load_attachment("file-example", DEFAULT_CONTEXT)
     ]
@@ -542,27 +543,40 @@ async def test_prepare_user_message_persists_resolved_changes(
 
 
 @pytest.mark.parametrize("existing_thread", [False, True])
-@pytest.mark.parametrize("stream_error", [False, True])
+@pytest.mark.parametrize("rejection", ["invalid", "stream", "failure"])
 async def test_prepare_user_message_rejects_before_writes(
-    tmp_path: Path, existing_thread: bool, stream_error: bool
+    tmp_path: Path,
+    existing_thread: bool,
+    rejection: Literal["invalid", "stream", "failure"],
 ):
     store = SQLiteStore(tmp_path / "rejection.sqlite")
 
-    class RejectingServer(AttachmentTestServer):
-        async def prepare_user_message(
-            self, thread: ThreadMetadata, item: UserMessageItem, context: RequestContext
-        ) -> UserMessageItem:
-            if stream_error:
-                raise CustomStreamError("The file cannot be used.", allow_retry=True)
+    async def prepare_user_message(
+        thread: ThreadMetadata, item: UserMessageItem, context: RequestContext
+    ) -> UserMessageItem:
+        if rejection == "invalid":
             raise InvalidOperationError("The file cannot be used.")
+        if rejection == "stream":
+            raise CustomStreamError("The file cannot be used.")
+        raise RuntimeError("Synthetic moderation service failure")
 
-    server = RejectingServer(store, attachments=UploadGateway().service())
+    server = AttachmentTestServer(
+        store,
+        attachments=UploadGateway().service(),
+        prepare_user_message=prepare_user_message,
+    )
     attachment = await server.process(CREATE_ATTACHMENT, DEFAULT_CONTEXT)
     request: ThreadsCreateReq | ThreadsAddUserMessageReq = CREATE_THREAD
     if existing_thread:
-        await seed_thread(
-            store,
-            ThreadMetadata(id="existing", created_at=datetime.now(UTC)),
+        await store.begin_turn(
+            "existing",
+            "prior",
+            DEFAULT_CONTEXT,
+            create_thread=ThreadMetadata(id="existing", created_at=datetime.now(UTC)),
+        )
+        await store.start_turn(
+            "existing",
+            "prior",
             DEFAULT_CONTEXT,
         )
         request = ThreadsAddUserMessageReq(
@@ -571,25 +585,38 @@ async def test_prepare_user_message_rejects_before_writes(
             )
         )
 
-    if stream_error:
+    if rejection == "stream":
         stream = await server.process(request, DEFAULT_CONTEXT)
         assert isinstance(stream, StreamingResult)
+        assert stream.thread_id is stream.turn_id is stream.final_state is None
         assert [event async for event in stream] == [
-            ErrorEvent(message="The file cannot be used.", allow_retry=True)
+            ErrorEvent(message="The file cannot be used.", allow_retry=False)
         ]
+    elif rejection == "invalid":
+        response = await process_operation(server, request, DEFAULT_CONTEXT)
+        assert response.status_code == 422
+        assert response.body == b'{"detail":"The file cannot be used."}'
     else:
-        with pytest.raises(InvalidOperationError, match="The file cannot be used."):
+        with pytest.raises(RuntimeError, match="Synthetic moderation service failure"):
             await server.process(request, DEFAULT_CONTEXT)
 
     assert isinstance(attachment, FileAttachment)
     assert await store.load_attachment(
         "file-example", DEFAULT_CONTEXT
     ) == attachment.model_copy(update={"upload_descriptor": None})
+    assert isinstance(
+        await store.load_attachment_record("file-example", DEFAULT_CONTEXT),
+        PendingAttachment,
+    )
     threads = await store.load_threads(10, None, "asc", DEFAULT_CONTEXT)
     assert [thread.id for thread in threads.data] == (
         ["existing"] if existing_thread else []
     )
     if existing_thread:
+        assert (
+            await store.load_turn_state("existing", "prior", DEFAULT_CONTEXT)
+            is TurnState.RUNNING
+        )
         items = await store.load_thread_items(
             "existing", None, 10, "asc", DEFAULT_CONTEXT
         )

@@ -674,7 +674,7 @@ class SQLiteThreadStore[TContext: UserContext](
             checkpoint = self._require_pending_approval(
                 conn, thread_id, context.user_id, turn_id
             )
-            return checkpoint.pending_call_ids
+            return checkpoint.pending_review_ids
 
     async def claim_approval(
         self,

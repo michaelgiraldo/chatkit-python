@@ -19,6 +19,22 @@ the fix and a synthetic regression. When upstream ships an equivalent fix,
 compare it with Turnspan's regression case and retire the duplicated fork
 code when both paths meet the same expectation.
 
+## December 9, 2026 follow-up
+
+ChatKit Python `v1.6.6` at `abcac0a` is still the upstream release and
+`main` tip. The current browser type definitions are ChatKit 1.9.0, and
+the React bindings are 1.6.1. The browser demo loads the official ChatKit
+script and runs against the installed Python wheel.
+[ChatKit Python 1.6.6](https://github.com/openai/chatkit-python/releases/tag/v1.6.6) ·
+[ChatKit JS releases](https://github.com/openai/chatkit-js/releases)
+
+Turnspan adopts Agents SDK 0.27.0 for its fix to nested approvals and
+changes to guardrail timing. The SDK restores its own run state. Turnspan
+provides app-side message preparation before persistence and review IDs
+that distinguish approvals even when provider call IDs repeat.
+[Agents SDK 0.27.0](https://github.com/openai/openai-agents-python/releases/tag/v0.27.0) ·
+[Turnspan input and approval guide](guides/respond-to-user-message.md)
+
 ## December 7, 2026 follow-up
 
 Turnspan 12 uses ChatKit `v1.6.6`, the `abcac0a` commit included in

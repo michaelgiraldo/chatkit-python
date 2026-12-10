@@ -31,7 +31,7 @@
 - [`ThreadStore`](store.md#chatkit.store.ThreadStore) persists threads, items,
   and turn state. [`ClientToolThreadStore`](store.md#chatkit.store.ClientToolThreadStore)
   adds browser tool callbacks. [`ApprovalThreadStore`](store.md#chatkit.store.ApprovalThreadStore)
-  supports durable reviews and resuming the matching turn. [Store checks](store_checks.md)
+  saves checkpoint-scoped review IDs and resumes the matching turn. [Store checks](store_checks.md)
   verify the contract against your app's store.
 - [`SQLiteThreadStore`](sqlite.md#chatkit.sqlite.SQLiteThreadStore) implements
   conversation storage, attachment records, browser callbacks, and reviewed

@@ -1,4 +1,5 @@
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from pathlib import Path
@@ -22,8 +23,8 @@ from agents.tool_context import ToolContext
 from fastapi import FastAPI, Request
 from starlette.types import Message, Scope
 
-from chatkit.agents import AgentContext, stream_agent_response
-from chatkit.errors import CustomStreamError, ErrorCode
+from chatkit.agents import AgentContext, AgentResponder, stream_agent_response
+from chatkit.errors import CustomStreamError, ErrorCode, InvalidOperationError
 from chatkit.events import (
     ErrorEvent,
     ProgressUpdateEvent,
@@ -36,6 +37,8 @@ from chatkit.models import (
     AssistantMessageItem,
     AssistantMessagePhase,
     Thread,
+    ThreadMetadata,
+    UserMessageItem,
     UserMessageTextContent,
 )
 from chatkit.protocol import encode_message
@@ -45,8 +48,10 @@ from chatkit.requests import (
     ThreadsAddUserMessageReq,
     ThreadsGetByIdReq,
 )
+from chatkit.server import ChatKitServer, StreamingResult
 from chatkit.turns import ResponderEvent, Turn, TurnOutcome, UserMessageTurn
 from tests._types import RequestContext
+from tests.helpers.mock_store import SQLiteStore
 from tests.helpers.provider import client_tool_stream, mock_client, responses_stream
 from tests.helpers.server import DEFAULT_CONTEXT, decode_event
 from tests.helpers.turn_server import RecordingServer, create_thread
@@ -79,6 +84,94 @@ def make_reviewed_server(path: Path, agent: Agent) -> RecordingServer:
 
     server = RecordingServer(path, respond)
     return server
+
+
+@pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
+async def test_rejected_new_message_stays_out_of_later_model_input(
+    tmp_path: Path, delivery: Literal["streaming", "reviewed_text"]
+):
+    rejected_text = "Synthetic rejected input"
+    provider_inputs: list[list[dict[str, object]]] = []
+    store = SQLiteStore(tmp_path / "prepare.sqlite")
+
+    async def prepare_user_message(
+        thread: ThreadMetadata, item: UserMessageItem, context: RequestContext
+    ) -> UserMessageItem:
+        (part,) = item.content
+        assert isinstance(part, UserMessageTextContent)
+        if part.text == rejected_text:
+            raise InvalidOperationError("Message declined.")
+        return item
+
+    @output_guardrail
+    async def approve(_context, _agent, _output: str) -> GuardrailFunctionOutput:
+        return GuardrailFunctionOutput(output_info=None, tripwire_triggered=False)
+
+    def provider(request: httpx2.Request) -> httpx2.Response:
+        provider_inputs.append(json.loads(request.content)["input"])
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            text=responses_stream(len(provider_inputs), phase="final_answer"),
+        )
+
+    async with mock_client(provider) as client:
+        responder = AgentResponder(
+            Agent[AgentContext[RequestContext]](
+                name="Synthetic",
+                model=OpenAIResponsesModel("gpt-6-luna", client),
+                model_settings=ModelSettings(store=False),
+                output_guardrails=[approve],
+            ),
+            delivery=delivery,
+            run_config=RunConfig(tracing_disabled=True),
+        )
+        server = ChatKitServer(
+            store,
+            responder=responder.bind(store),
+            prepare_user_message=prepare_user_message,
+        )
+        create = create_thread()
+        first = await server.process(create, DEFAULT_CONTEXT)
+        assert isinstance(first, StreamingResult)
+        assert first.thread_id is not None
+        thread_id = first.thread_id
+        async with first:
+            assert [event async for event in first]
+
+        def add_message(text: str) -> ThreadsAddUserMessageReq:
+            return ThreadsAddUserMessageReq(
+                params=ThreadAddUserMessageParams(
+                    thread_id=thread_id,
+                    input=create.params.input.model_copy(
+                        update={"content": [UserMessageTextContent(text=text)]}
+                    ),
+                )
+            )
+
+        with pytest.raises(InvalidOperationError, match="Message declined"):
+            await server.process(add_message(rejected_text), DEFAULT_CONTEXT)
+        assert len(provider_inputs) == 1
+        next_stream = await server.process(
+            add_message("Accepted follow-up"), DEFAULT_CONTEXT
+        )
+        assert isinstance(next_stream, StreamingResult)
+        async with next_stream:
+            assert [event async for event in next_stream]
+
+    assert len(provider_inputs) == 2
+    assert [item.get("role") for item in provider_inputs[1]].count("user") == 2
+    assert "Hello" in json.dumps(provider_inputs[1])
+    assert "Accepted follow-up" in json.dumps(provider_inputs[1])
+    assert rejected_text not in json.dumps(provider_inputs)
+    page = await store.load_thread_items(thread_id, None, 20, "asc", DEFAULT_CONTEXT)
+    assert [
+        part.text
+        for item in page.data
+        if isinstance(item, UserMessageItem)
+        for part in item.content
+        if isinstance(part, UserMessageTextContent)
+    ] == ["Hello", "Accepted follow-up"]
 
 
 @pytest.mark.parametrize(

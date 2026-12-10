@@ -762,7 +762,8 @@ async def resume_agent_response[TContext](
     Authorize the reviewer in your app and call ChatKitServer.resume_approval
     to claim the checkpoint and admit the continuation. In the resulting
     ApprovalTurn, pass the claimed checkpoint and decisions to this helper
-    with the original agent definition and a fresh AgentContext.
+    with the original agent definition and a fresh AgentContext. Decisions
+    are keyed by the checkpoint's pending review IDs.
     """
     state = await restore_approval_checkpoint(agent, context, checkpoint, decisions)
     result = Runner.run_streamed(agent, state, run_config=run_config, session=session)

@@ -3,9 +3,9 @@
 from collections.abc import AsyncIterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Literal, Protocol
+from typing import Annotated, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .actions import IncomingAction
 from .events import ThreadStreamEvent
@@ -95,8 +95,20 @@ class ApprovalCheckpoint(BaseModel):
 
     sdk_version: str = Field(min_length=1)
     payload: str = Field(min_length=1, repr=False)
-    pending_call_ids: tuple[str, ...] = Field(min_length=1)
+    pending_review_ids: tuple[Annotated[str, Field(min_length=1)], ...] = Field(
+        min_length=1
+    )
+    review_binding: str = Field(pattern=r"^[0-9a-f]{64}$", repr=False)
     delivery: Literal["streaming", "reviewed_text"]
+
+    @field_validator("pending_review_ids")
+    @classmethod
+    def _require_distinct_review_ids(
+        cls, review_ids: tuple[str, ...]
+    ) -> tuple[str, ...]:
+        if len(set(review_ids)) != len(review_ids):
+            raise ValueError("Pending review IDs must be distinct.")
+        return review_ids
 
 
 @dataclass(frozen=True, slots=True)
