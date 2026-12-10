@@ -451,12 +451,12 @@ class ClientToolThreadStore[TContext = Any](ThreadStore[TContext]):
 def validate_approval_decisions(
     checkpoint: ApprovalCheckpoint, decisions: Mapping[str, bool]
 ) -> None:
-    """Require precisely one boolean decision for every pending tool call."""
-    if decisions.keys() != set(checkpoint.pending_call_ids) or any(
+    """Require precisely one boolean decision for every pending review ID."""
+    if decisions.keys() != set(checkpoint.pending_review_ids) or any(
         type(decision) is not bool for decision in decisions.values()
     ):
         raise InvalidOperationError(
-            "Provide exactly one boolean decision for each pending tool call."
+            "Provide exactly one boolean decision for each pending review ID."
         )
 
 
@@ -491,7 +491,7 @@ class ApprovalThreadStore[TContext = Any](ThreadStore[TContext]):
     async def load_pending_approval(
         self, thread_id: str, turn_id: str, context: TContext
     ) -> tuple[str, ...]:
-        """Read the pending call IDs of the current waiting turn in scope.
+        """Read the pending review IDs of the current waiting turn in scope.
 
         Raise `NotFoundError` for an unavailable thread and `ConflictError` if
         the expected approval is unavailable. Keep the SDK payload private.

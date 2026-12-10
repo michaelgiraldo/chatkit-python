@@ -23,10 +23,11 @@ OWNER = RequestContext(user_id="example-owner")
 CHECKPOINT = ApprovalCheckpoint(
     sdk_version="1.0.0",
     payload="opaque example",
-    pending_call_ids=("example-call",),
+    pending_review_ids=("example-review",),
+    review_binding="0" * 64,
     delivery="streaming",
 )
-DECISIONS = {"example-call": True}
+DECISIONS = {"example-review": True}
 
 
 async def start_turn[TContext](
@@ -65,7 +66,7 @@ async def test_invalid_or_stale_claim_does_not_consume_approval(approval_store):
         )
     assert (
         await store.load_pending_approval(thread.id, "original", context)
-        == CHECKPOINT.pending_call_ids
+        == CHECKPOINT.pending_review_ids
     )
 
     await store.begin_turn(thread.id, "newer-message", context)
@@ -142,7 +143,7 @@ async def test_sqlite_approval_allows_exactly_one_successor_across_connections(
         await second.claim_approval(
             thread.id,
             "original",
-            {"example-call": False},
+            {"example-review": False},
             OWNER,
             next_turn_id="changed",
         )
@@ -185,7 +186,7 @@ async def test_migrating_pre_package_store_preserves_a_pending_review(tmp_path: 
     assert await migrated.load_thread(thread.id, OWNER) == thread
     assert (
         await migrated.load_pending_approval(thread.id, "original", OWNER)
-        == CHECKPOINT.pending_call_ids
+        == CHECKPOINT.pending_review_ids
     )
     receipt = await migrated.claim_approval(
         thread.id, "original", DECISIONS, OWNER, next_turn_id="after-upgrade"

@@ -140,9 +140,10 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
         (checkpoint,) = emitted_checkpoints
         assert checkpoint.sdk_version == version("openai-agents")
         assert checkpoint.delivery == delivery
-        assert checkpoint.pending_call_ids == (
-            "call_client_read_1",
-            "call_server_lookup_1",
+        assert len(set(checkpoint.pending_review_ids)) == 2
+        assert all(
+            review_id.startswith("review_")
+            for review_id in checkpoint.pending_review_ids
         )
         # Reopen the independently persisted checkpoint before the review.
         server.store = SQLiteStore(tmp_path / "turns.sqlite")
@@ -151,7 +152,7 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
             await server.store.load_pending_approval(
                 turn.thread.id, turn.id, turn.context
             )
-            == checkpoint.pending_call_ids
+            == checkpoint.pending_review_ids
         )
         assert "synthetic-opaque-reasoning" in checkpoint.payload
         assert "synthetic-opaque-reasoning" not in repr(checkpoint)
@@ -167,7 +168,11 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
         browser_messages = [encode_message(item) for item in [*events, thread]]
         assert all(
             b"synthetic-opaque-reasoning" not in message
-            and b"pending_call_ids" not in message
+            and b"pending_review_ids" not in message
+            and all(
+                review_id.encode() not in message
+                for review_id in checkpoint.pending_review_ids
+            )
             for message in browser_messages
         )
         if delivery == "reviewed_text":
@@ -179,20 +184,18 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
             request_context=turn.context,
             resume_from=None,
         )
-        first, second = checkpoint.pending_call_ids
+        first, second = checkpoint.pending_review_ids
         decisions = {first: True, second: False}
         assert provider_calls == 1
         mismatched_checkpoint = checkpoint.model_copy(
-            update={"pending_call_ids": (first, "unexpected")}
+            update={"pending_review_ids": (second, first)}
         )
         async with aclosing(
             resume_agent_response(
                 context, agent, mismatched_checkpoint, decisions, run_config=run_config
             )
         ) as events:
-            with pytest.raises(
-                ValueError, match="does not match its pending tool call IDs"
-            ):
+            with pytest.raises(ValueError, match="does not match its pending reviews"):
                 await anext(events)
         for invalid in (
             {first: True},
@@ -209,7 +212,7 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
                 )
             ) as events:
                 with pytest.raises(
-                    ValueError, match="one boolean decision for each pending tool call"
+                    ValueError, match="one boolean decision for each pending review ID"
                 ):
                     await anext(events)
         assert calls == []
@@ -285,7 +288,8 @@ async def test_turn_fails_when_approval_checkpoint_cannot_be_saved(
             ApprovalCheckpoint(
                 sdk_version=version("openai-agents"),
                 payload="private-checkpoint",
-                pending_call_ids=("call_1",),
+                pending_review_ids=("example-review",),
+                review_binding="0" * 64,
                 delivery="streaming",
             )
         )
@@ -322,7 +326,8 @@ async def test_approval_becomes_claimable_only_after_responder_closes(
     checkpoint = ApprovalCheckpoint(
         sdk_version=version("openai-agents"),
         payload="example checkpoint",
-        pending_call_ids=("example-call",),
+        pending_review_ids=("example-review",),
+        review_binding="0" * 64,
         delivery="streaming",
     )
 
@@ -378,12 +383,12 @@ async def test_approval_becomes_claimable_only_after_responder_closes(
                 await server.store.load_pending_approval(
                     stream.thread_id, stream.turn_id, DEFAULT_CONTEXT
                 )
-                == checkpoint.pending_call_ids
+                == checkpoint.pending_review_ids
             )
             async with await server.resume_approval(
                 stream.thread_id,
                 stream.turn_id,
-                {"example-call": True},
+                {"example-review": True},
                 DEFAULT_CONTEXT,
             ) as continuation:
                 pass
@@ -391,7 +396,7 @@ async def test_approval_becomes_claimable_only_after_responder_closes(
             receipt = await server.approve(
                 stream.thread_id,
                 stream.turn_id,
-                {"example-call": True},
+                {"example-review": True},
                 DEFAULT_CONTEXT,
             )
             assert receipt.turn_id == continuation.turn_id
@@ -406,7 +411,8 @@ async def test_cancelling_delivery_after_approval_commit_keeps_review_pending(
     checkpoint = ApprovalCheckpoint(
         sdk_version=version("openai-agents"),
         payload="example checkpoint",
-        pending_call_ids=("example-call",),
+        pending_review_ids=("example-review",),
+        review_binding="0" * 64,
         delivery="streaming",
     )
 
@@ -437,5 +443,5 @@ async def test_cancelling_delivery_after_approval_commit_keeps_review_pending(
     assert outcome is TurnOutcome.WAITING
     assert (
         await server.store.load_pending_approval(turn.thread.id, turn.id, turn.context)
-        == checkpoint.pending_call_ids
+        == checkpoint.pending_review_ids
     )

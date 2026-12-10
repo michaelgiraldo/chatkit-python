@@ -287,8 +287,9 @@ class ChatKitServer[TContext = Any]:
         """Record the review and return the durable successor's ID and state.
 
         Call this from an application endpoint after authenticating and
-        authorizing the reviewer. Retrying the same decisions returns the
-        same successor.
+        authorizing the reviewer. Key the decisions by the IDs returned by
+        the store's `load_pending_approval`. Retrying the same decisions
+        returns the same successor.
         """
         store = _require_approval_store(self.store)
         review = MappingProxyType(dict(decisions))
