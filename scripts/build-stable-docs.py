@@ -22,21 +22,22 @@ def prepare_pages(source: Path, version: str) -> None:
         if f"### {heading}\n" in (docs / migration).read_text(encoding="utf-8"):
             migration += f"#upgrading-from-turnspan-{number - 1}"
 
-    # The release commit predates publication, so its README pins the prior wheel.
-    shutil.copyfile(ROOT / "README.md", source / "published-install.md")
+    # Share the repo introduction and current install with the released API docs.
+    shutil.copyfile(ROOT / "README.md", source / "published-readme.md")
     (docs / "index.md").write_text(
         f"""# Turnspan {number} for ChatKit
 
-Turnspan connects the ChatKit browser to a Python backend you control.
+--8<-- "published-readme.md:intro"
+
 This manual describes the published `openai-chatkit {version}` wheel.
 
-- [Run the quickstart](quickstart.md) to send your first message.
+- [Run the quickstart](quickstart.md) to send a message and try a widget.
 - [Read the Python API reference]({api_index.relative_to(docs).as_posix()}).
 - [Upgrade an existing app]({migration}).
 
 ## Install Turnspan in an app
 
---8<-- "published-install.md:stable-install"
+--8<-- "published-readme.md:stable-install"
 """,
         encoding="utf-8",
     )

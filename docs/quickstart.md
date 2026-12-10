@@ -1,7 +1,7 @@
 # Quick start
 
-Run the Turnspan 15 demo from this checkout to try a complete conversation
-with the ChatKit browser. The demo runs a scripted agent and needs no model
+Run the local demo to send a message, try an interactive widget, and reopen a
+conversation in ChatKit. The demo runs a scripted agent and needs no model
 API key. To install a wheel in an app, use the command from the
 [corresponding GitHub release](https://github.com/michaelgiraldo/chatkit-python/releases).
 
@@ -14,7 +14,7 @@ make demo
 ```
 
 Open [the demo on port 8000](http://127.0.0.1:8000/). The page loads the
-official ChatKit browser client from its CDN and sends requests to
+ChatKit web component from OpenAI’s CDN and sends requests to
 `/chatkit` on the same local server. To use a different port, run
 `make demo DEMO_PORT=8001` and open that port in the browser.
 

@@ -1,15 +1,17 @@
 # Turnspan for ChatKit
 
 <!-- --8<-- [start:intro] -->
-Turnspan is a Python backend for apps that use the official ChatKit browser.
-Your app authenticates users and decides how to respond. Turnspan streams
-replies, saves conversations, and lets visitors reopen a thread and continue
-where they left off. It is a maintained fork of
+Turnspan is a Python server for apps built with
+[OpenAI ChatKit](https://openai.github.io/chatkit-js/#overview). It streams
+replies and interactive widgets such as cards and forms, handles the actions
+visitors take in them, and saves conversations. You run the server and supply
+your app’s authentication and business logic. Turnspan is a maintained fork of
 [OpenAI’s ChatKit Python SDK](https://github.com/openai/chatkit-python).
 <!-- --8<-- [end:intro] -->
 
-**New to Turnspan?** [Run your first chat](https://michaelgiraldo.github.io/chatkit-python/quickstart/)
-with a local demo that needs no model API key.
+Send a message, click a widget button, and reopen the saved conversation in
+[the local demo](https://michaelgiraldo.github.io/chatkit-python/quickstart/).
+The demo needs no model API key.
 
 ## Install Turnspan in an app
 
