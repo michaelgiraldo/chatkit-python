@@ -398,10 +398,8 @@ is the latest stable release (`openai-chatkit {version}`). {description}
 python -m pip install 'openai-chatkit[{extras}] @ {install_url}'
 ```
 
-Omit `[{extras}]` for the core server alone. Add `templates` to the
-extras if your app loads `.widget` files. See the
-[source docs at the release commit]({GITHUB_REPO}/tree/{sha}/docs)
-for the matching Python and storage contracts.
+Omit `[{extras}]` to install the core server. Add `templates` if your app
+loads `.widget` files.
 
 """
     readme_path = root / "README.md"

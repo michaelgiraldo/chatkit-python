@@ -2,39 +2,34 @@
 
 --8<-- "README.md:intro"
 
+## Start here
+
+These guides cover Turnspan 15. Follow the [quickstart](quickstart.md) to run
+a local chat, try a widget, and reopen a conversation. Then
+[connect your agent and store](guides/respond-to-user-message.md) to your
+own authenticated endpoint.
+
 ## Install Turnspan in an app
 
---8<-- "README.md:stable-install"
+For the current published wheel, use the [stable manual](https://michaelgiraldo.github.io/chatkit-python/).
+To try this checkout in a Python 3.14 or 3.15 environment, install the
+extras used by the quickstart from the repository root.
 
-## Try the demo
-
-The guides on this site describe the checkout used to build it. In the
-Turnspan 15 candidate, a single `Server(agent, store=store)` runs your
-Agents SDK agent and serves its output to the ChatKit browser.
-
-- [Run the local demo](quickstart.md) to try a widget, stop a streaming reply,
-  or recall a tool result after reloading the page.
-- [Migrate an app from Turnspan 14](release.md#upgrading-from-turnspan-14)
-  for the new imports, server constructor, and SQLite upgrade steps.
-- [Connect your agent and store](guides/respond-to-user-message.md) to an
-  authenticated HTTP endpoint.
+```sh
+python -m pip install '.[fastapi,sqlite]'
+```
 
 ## Project scope
 
-| Turnspan handles | Your application supplies |
+| Turnspan handles | Your app supplies |
 | --- | --- |
-| ChatKit requests, streamed replies, widgets, and browser tool callbacks | The HTTP endpoint, authentication, and authorization for each user |
-| Running the agent and restoring the right model history for follow-ups, retries, and approvals | The agent, prompts, tools, model configuration, and approval policy |
-| The conversation storage contract and a SQLite implementation | A database appropriate for the deployment and storage for uploaded files |
+| ChatKit requests, streamed replies, widgets, and browser tool callbacks | An HTTP endpoint, authentication, and authorization |
+| Agent runs, conversation history, retries, and resumed approvals | An agent, tools, model configuration, and approval policy |
+| A conversation store interface and a SQLite implementation | Storage appropriate for your deployment and a place for uploaded files |
 
-The [model memory guide](concepts/model-memory.md) explains what the agent
-can recall. The [threads guide](concepts/threads.md) explains what a visitor
-sees in the browser.
+## Choose a guide
 
-## Reference
-
-- [Python API reference](api/turnspan/index.md)
-- [Production setup and diagnostics](guides/prepare-your-app-for-production.md)
-- [Release process, changelog, and earlier migrations](release.md)
-- [Upstream ChatKit changes tracked by Turnspan](upstream-status.md)
-- [ChatKit browser documentation](https://openai.github.io/chatkit-js/)
+- [Understand model memory](concepts/model-memory.md) and [what the visitor sees](concepts/threads.md).
+- [Prepare an app for production](guides/prepare-your-app-for-production.md).
+- [Look up a Python entry point](api/turnspan/index.md).
+- [Upgrade from Turnspan 14](release.md#upgrading-from-turnspan-14) or read the [changelog](release.md).
