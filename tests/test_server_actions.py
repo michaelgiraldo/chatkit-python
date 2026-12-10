@@ -1,6 +1,7 @@
 import asyncio
+import sqlite3
 from collections.abc import AsyncIterator
-from contextlib import suppress
+from contextlib import closing, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -9,11 +10,12 @@ from unittest.mock import patch
 import pytest
 
 from tests._types import RequestContext
-from tests.helpers.mock_store import seed_thread
+from tests.helpers.mock_store import SQLiteStore, seed_thread
 from tests.helpers.server import (
     DEFAULT_CONTEXT,
     make_server,
 )
+from tests.helpers.storage_contract import make_thread, tool_invocation
 from tests.helpers.turn_server import RecordingServer
 from turnspan.actions import Action, IncomingAction
 from turnspan.errors import ErrorCode, StreamError, UnsupportedOperationError
@@ -57,6 +59,7 @@ from turnspan.requests import (
     ThreadsCustomActionReq,
     ThreadsSyncCustomActionReq,
 )
+from turnspan.store import NotFoundError
 from turnspan.turns import (
     ClientToolRequest,
     ClientToolTurn,
@@ -754,3 +757,55 @@ async def test_add_feedback():
         assert called[1][0] == thread.id
         assert called[1][1] == ["widget_1"]
         assert called[1][2] == "negative"
+
+
+@pytest.mark.parametrize(
+    "status", ["pending", "cancelled", "completed", "unregistered"]
+)
+async def test_feedback_respects_client_tool_visibility(status, tmp_path: Path):
+    calls = []
+    thread = make_thread()
+    path = tmp_path / "feedback.sqlite"
+    store = SQLiteStore(path)
+    tool = ClientToolCallItem(
+        id="tool",
+        thread_id=thread.id,
+        name="choose",
+        arguments={},
+        created_at=thread.created_at,
+    )
+    with make_server(
+        store=store, handle_feedback=lambda *args: calls.append(args)
+    ) as server:
+        await store.begin_turn(thread.id, "turn", DEFAULT_CONTEXT, create_thread=thread)
+        await store.start_turn(thread.id, "turn", DEFAULT_CONTEXT)
+        await store.register_client_tool_call(
+            thread.id, tool, tool_invocation(tool, "turn"), DEFAULT_CONTEXT
+        )
+        if status == "cancelled":
+            await store.cancel_client_tool_call(
+                thread.id, tool.id, DEFAULT_CONTEXT, turn_id="turn"
+            )
+        elif status == "completed":
+            await store.claim_client_tool(
+                thread.id, tool.id, "chosen", DEFAULT_CONTEXT, next_turn_id="next"
+            )
+        elif status == "unregistered":
+            # Older databases can contain pending display items without a callback record.
+            with closing(sqlite3.connect(path)) as conn, conn:
+                conn.execute(
+                    "DELETE FROM client_tool_callbacks WHERE id = ?", (tool.id,)
+                )
+
+        request = ItemsFeedbackReq(
+            params=ItemFeedbackParams(
+                thread_id=thread.id, item_ids=[tool.id], kind="positive"
+            )
+        )
+        if status in {"cancelled", "unregistered"}:
+            with pytest.raises(NotFoundError):
+                await server.process_non_streaming(request)
+            assert calls == []
+        else:
+            await server.process_non_streaming(request)
+            assert calls == [(thread.id, [tool.id], "positive", DEFAULT_CONTEXT)]

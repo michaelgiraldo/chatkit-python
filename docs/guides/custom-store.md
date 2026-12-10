@@ -22,6 +22,12 @@ Use `patch_thread` to update saved fields. Yield the result of
 `load_thread_items(..., include_hidden=False)`, filter private items before
 computing the page and its cursor.
 
+When feedback is enabled, `require_feedback_targets` checks the thread,
+each distinct item, and the registration of any pending client tool under
+the caller's context. If your store applies additional visibility rules in
+browser listings, enforce those rules in this method too. A store can batch
+the reads and raise `NotFoundError` if any requested target is unavailable.
+
 ## Admit a turn and commit its reply
 
 Keep one current turn ID per authenticated thread. `begin_turn` saves the

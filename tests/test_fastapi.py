@@ -67,6 +67,103 @@ def client() -> Iterator[TestClient]:
         yield test_client
 
 
+def test_feedback_without_handler_is_a_noop(client: TestClient):
+    response = client.post(
+        "/chatkit",
+        json={
+            "type": "items.feedback",
+            "params": {"thread_id": "no-thread", "item_ids": [], "kind": "positive"},
+        },
+    )
+    assert response.status_code == 200
+    assert response.json() == {}
+
+
+async def test_feedback_only_reaches_app_for_visible_items_in_callers_thread():
+    calls = []
+    thread = make_thread("feedback")
+    other = make_thread("unrelated")
+    peer = make_thread("second-thread")
+
+    def record(thread_id, item_ids, kind, context):
+        calls.append((thread_id, item_ids, kind, context))
+
+    with make_server(handle_feedback=record) as server, make_client(server) as http:
+
+        def submit(thread_id, item_ids):
+            return http.post(
+                "/chatkit",
+                json={
+                    "type": "items.feedback",
+                    "params": {
+                        "thread_id": thread_id,
+                        "item_ids": item_ids,
+                        "kind": "positive",
+                    },
+                },
+            )
+
+        for owner, target in (
+            (DEFAULT_CONTEXT, thread),
+            (DEFAULT_CONTEXT, peer),
+            (RequestContext(user_id="another-owner"), other),
+        ):
+            await seed_thread(server.store, target, owner)
+            await server.store.add_thread_item(
+                target.id,
+                AssistantMessageItem(
+                    id=f"reply-{target.id}",
+                    thread_id=target.id,
+                    created_at=target.created_at,
+                    content=[AssistantMessageContent(text="Example")],
+                ),
+                owner,
+            )
+        await server.store.add_thread_item(
+            thread.id,
+            AssistantMessageItem(
+                id="second-reply",
+                thread_id=thread.id,
+                created_at=thread.created_at,
+                content=[AssistantMessageContent(text="Follow-up")],
+            ),
+            DEFAULT_CONTEXT,
+        )
+        for hidden_type in (HiddenContextItem, SDKHiddenContextItem):
+            await server.store.add_thread_item(
+                thread.id,
+                hidden_type(
+                    id=hidden_type.__name__,
+                    thread_id=thread.id,
+                    created_at=thread.created_at,
+                    content="Synthetic context",
+                ),
+                DEFAULT_CONTEXT,
+            )
+
+        visible = f"reply-{thread.id}"
+        for thread_id, item_ids in (
+            (thread.id, [visible, "absent"]),
+            (thread.id, [visible, HiddenContextItem.__name__]),
+            (thread.id, [SDKHiddenContextItem.__name__]),
+            (thread.id, [f"reply-{peer.id}"]),
+            (other.id, [f"reply-{other.id}"]),
+            (other.id, []),
+            ("missing", []),
+        ):
+            response = submit(thread_id, item_ids)
+            assert response.status_code == 404
+            assert response.json() == {"detail": "ChatKit resource not found."}
+        assert calls == []
+        selected = ["second-reply", visible, "second-reply"]
+        assert submit(thread.id, selected).status_code == 200
+        assert submit(thread.id, []).status_code == 200
+        assert calls == [
+            (thread.id, selected, "positive", DEFAULT_CONTEXT),
+            (thread.id, [], "positive", DEFAULT_CONTEXT),
+        ]
+
+
 def test_process_request_streams_and_returns_json(client: TestClient):
     streamed = client.post(
         "/chatkit",

@@ -63,6 +63,9 @@ the SQLite schema upgrade on a backup before switching writers.
   [Client effects](guides/update-client-during-response.md#stream-a-client-effect-from-your-server)
 - Thread and item listings reject negative page sizes during validation.
   Zero and an omitted limit still select the default page size.
+- Turnspan checks the caller's access to the thread and every feedback target
+  before running the app's feedback handler. An unavailable target prevents
+  the whole submission. [Feedback guide](guides/handle-feedback.md)
 
 ## Turnspan 14 (`1.6.6+turnspan.14`)
 

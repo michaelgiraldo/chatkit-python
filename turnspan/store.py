@@ -430,6 +430,26 @@ class ThreadStore[TContext = Any](ABC):
         """Load an item in the given thread or raise `NotFoundError`."""
         pass
 
+    async def require_feedback_targets(
+        self, thread_id: str, item_ids: tuple[str, ...], context: TContext
+    ) -> None:
+        """Require a readable thread and browser-visible items within it.
+
+        Stores with additional browser visibility rules must apply them here too.
+        Stores may perform the scoped lookups in a batch.
+        """
+        await self.load_thread(thread_id, context)
+        for item_id in dict.fromkeys(item_ids):
+            item = await self.load_item(thread_id, item_id, context)
+            if item.type in HIDDEN_ITEM_TYPES:
+                raise NotFoundError("Feedback target is unavailable.")
+            if isinstance(item, ClientToolCallItem) and item.status == "pending":
+                if not isinstance(self, ClientToolThreadStore) or (
+                    await self.load_client_tool_status(thread_id, item_id, context)
+                    != "pending"
+                ):
+                    raise NotFoundError("Feedback target is unavailable.")
+
     async def delete_thread(self, thread_id: str, context: TContext) -> None:
         """Delete a thread and its records, if caller-initiated deletion is supported."""
         raise UnsupportedOperationError("Thread deletion is unavailable.")

@@ -139,6 +139,7 @@ def check_consumer(
             "tests/test_turns.py",
             "tests/test_native_completion.py",
             "tests/test_widget_revisions.py",
+            "tests/test_server_actions.py",
         )
     env = {
         name: os.environ[name]

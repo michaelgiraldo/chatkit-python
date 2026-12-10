@@ -485,11 +485,15 @@ class Server[TContext = Any]:
                     after=threads.after,
                     data=[browser_thread(thread) for thread in threads.data],
                 )
-            case operations.RecordFeedback():
+            case operations.RecordFeedback(
+                thread_id=thread_id, item_ids=ids, kind=kind
+            ):
                 if self._feedback is not None:
-                    await self._feedback(
-                        request.thread_id, request.item_ids, request.kind, context
+                    item_ids = tuple(ids)
+                    await self.store.require_feedback_targets(
+                        thread_id, item_ids, context
                     )
+                    await self._feedback(thread_id, list(item_ids), kind, context)
                 return EmptyResult()
             case operations.PrepareAttachmentUpload():
                 service, records = self._require_attachments()
