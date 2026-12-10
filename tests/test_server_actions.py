@@ -8,9 +8,16 @@ from unittest.mock import patch
 
 import pytest
 
-from chatkit.actions import Action, IncomingAction
-from chatkit.errors import ErrorCode, StreamError, UnsupportedOperationError
-from chatkit.events import (
+from tests._types import RequestContext
+from tests.helpers.mock_store import seed_thread
+from tests.helpers.server import (
+    DEFAULT_CONTEXT,
+    make_server,
+)
+from tests.helpers.turn_server import RecordingServer
+from turnspan.actions import Action, IncomingAction
+from turnspan.errors import ErrorCode, StreamError, UnsupportedOperationError
+from turnspan.events import (
     ErrorEvent,
     ProgressUpdateEvent,
     StreamOptionsEvent,
@@ -18,11 +25,9 @@ from chatkit.events import (
     ThreadCreatedEvent,
     ThreadItemDoneEvent,
     ThreadItemReplacedEvent,
-    ThreadItemUpdatedEvent,
     ThreadStreamEvent,
-    WidgetRootUpdated,
 )
-from chatkit.models import (
+from turnspan.models import (
     AssistantMessageContent,
     AssistantMessageItem,
     ClientToolCallItem,
@@ -36,7 +41,7 @@ from chatkit.models import (
     UserMessageTextContent,
     WidgetItem,
 )
-from chatkit.requests import (
+from turnspan.requests import (
     ClientToolCallbackResult,
     ItemFeedbackParams,
     ItemsFeedbackReq,
@@ -52,29 +57,23 @@ from chatkit.requests import (
     ThreadsCustomActionReq,
     ThreadsSyncCustomActionReq,
 )
-from chatkit.turns import (
+from turnspan.turns import (
     ClientToolRequest,
     ClientToolTurn,
-    ResponderEvent,
+    ReplaceWidget,
     StructuredInputTurn,
     Turn,
     TurnOutcome,
     TurnState,
     UserMessageTurn,
     WidgetActionTurn,
+    _RunEvent,
 )
-from chatkit.widgets import Card, Text
-from tests._types import RequestContext
-from tests.helpers.mock_store import seed_thread
-from tests.helpers.server import (
-    DEFAULT_CONTEXT,
-    make_server,
-)
-from tests.helpers.turn_server import RecordingServer
+from turnspan.widgets import Card, Text
 
 
 async def test_respond_with_tool_call():
-    async def responder(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    async def responder(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         thread = turn.thread
         if isinstance(turn.input, UserMessageTurn):
             yield ClientToolRequest(
@@ -147,18 +146,13 @@ async def test_respond_with_tool_call():
 
 
 async def test_calls_action(tmp_path: Path):
-    async def responder(turn: Turn[RequestContext]) -> AsyncIterator[ThreadStreamEvent]:
+    async def responder(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         thread = turn.thread
         if isinstance(turn.input, WidgetActionTurn):
             sender = turn.input.sender
             assert sender is not None
             yield await server.update_thread(turn, {"title": "Updated by action"})
-            yield ThreadItemUpdatedEvent(
-                item_id=sender.id,
-                update=WidgetRootUpdated(
-                    widget=Card(children=[Text(value="Email sent!")]).build()
-                ),
-            )
+            yield ReplaceWidget(sender, Card(children=[Text(value="Email sent!")]))
             return
 
         yield ThreadItemDoneEvent(
@@ -224,11 +218,10 @@ async def test_calls_action(tmp_path: Path):
     assert isinstance(stream_options, StreamOptionsEvent)
     assert thread_updated.type == "thread.updated"
     assert thread_updated.thread.title == "Updated by action"
-    assert isinstance(widget_updated, ThreadItemUpdatedEvent)
-    assert widget_updated.update.type == "widget.root.updated"
+    assert isinstance(widget_updated, ThreadItemReplacedEvent)
+    assert isinstance(widget_updated.item, WidgetItem)
     assert (
-        widget_updated.update.widget
-        == Card(children=[Text(value="Email sent!")]).build()
+        widget_updated.item.widget == Card(children=[Text(value="Email sent!")]).build()
     )
 
 
@@ -237,7 +230,7 @@ async def test_widget_action_finalization(tmp_path: Path, outcome: TurnOutcome):
     paused = asyncio.Event()
     responder_closed = asyncio.Event()
 
-    async def responder(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    async def responder(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         assert isinstance(turn.input, WidgetActionTurn)
         assert turn.input.sender is None
         try:
@@ -635,21 +628,11 @@ async def test_calls_action_sync():
         action: Action[str, Any],
         sender: WidgetItem | None,
         context: Any,
-    ) -> SyncCustomActionResponse:
+    ) -> ReplaceWidget:
         sync_actions.append((action, sender))
         assert sender
 
-        return SyncCustomActionResponse(
-            updated_item=sender.model_copy(
-                update={
-                    "widget": Card(
-                        children=[
-                            Text(value="Email sent!"),
-                        ]
-                    ).build()
-                }
-            )
-        )
+        return ReplaceWidget(sender, Card(children=[Text(value="Email sent!")]))
 
     with make_server(responder, sync_action_callback=sync_action) as server:
         events = await server.process_streaming(

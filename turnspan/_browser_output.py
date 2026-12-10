@@ -1,4 +1,4 @@
-"""Project stored threads and responder events into browser-visible ChatKit output."""
+"""Project stored threads and execution events into browser-visible ChatKit output."""
 
 from collections.abc import Iterable
 

@@ -5,8 +5,10 @@ from datetime import UTC, datetime
 
 import pytest
 
-from chatkit.errors import ErrorCode
-from chatkit.events import (
+from tests._types import RequestContext
+from tests.helpers.server import DEFAULT_CONTEXT, make_server
+from turnspan.errors import ErrorCode
+from turnspan.events import (
     AssistantMessageContentPartAdded,
     AssistantMessageContentPartAnnotationAdded,
     AssistantMessageContentPartDone,
@@ -20,7 +22,7 @@ from chatkit.events import (
     ThreadItemUpdatedEvent,
     ThreadStreamEvent,
 )
-from chatkit.models import (
+from turnspan.models import (
     Annotation,
     AssistantMessageContent,
     AssistantMessageItem,
@@ -31,14 +33,12 @@ from chatkit.models import (
     UserMessageItem,
     UserMessageTextContent,
 )
-from chatkit.requests import ThreadCreateParams, ThreadsCreateReq
-from chatkit.server import ChatKitServer, StreamingResult
-from chatkit.turns import Turn, TurnState
-from tests._types import RequestContext
-from tests.helpers.server import DEFAULT_CONTEXT, make_server
+from turnspan.requests import ThreadCreateParams, ThreadsCreateReq
+from turnspan.server import Server, StreamingResult
+from turnspan.turns import Turn, TurnState
 
 
-async def start_stream(server: ChatKitServer[RequestContext]) -> StreamingResult:
+async def start_stream(server: Server[RequestContext]) -> StreamingResult:
     request = ThreadsCreateReq(
         params=ThreadCreateParams(
             input=UserMessageInput(
@@ -77,7 +77,7 @@ def partial_message(thread: ThreadMetadata) -> ThreadItemAddedEvent:
 
 
 async def assert_cancelled_turn(
-    server: ChatKitServer[RequestContext], thread_id: str, expected_text: str
+    server: Server[RequestContext], thread_id: str, expected_text: str
 ) -> None:
     items = await server.store.load_thread_items(
         thread_id, None, 10, "desc", DEFAULT_CONTEXT

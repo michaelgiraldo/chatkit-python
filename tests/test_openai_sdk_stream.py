@@ -1,6 +1,7 @@
 import json
 from collections.abc import AsyncIterator
 from contextlib import aclosing
+from pathlib import Path
 from typing import Literal
 from unittest.mock import AsyncMock
 
@@ -20,13 +21,21 @@ from agents.tool_context import ToolContext
 from openai.types.responses.response_input_item_param import ResponseInputItemParam
 from pydantic import TypeAdapter
 
-from chatkit.agent_input import (
-    ClientToolRunInput,
-    prepare_client_tool_run,
-    simple_to_agent_input,
+from tests._types import RequestContext
+from tests.helpers.provider import (
+    chat_completions_stream,
+    client_tool_stream,
+    mock_client,
+    responses_stream,
 )
-from chatkit.agents import AgentContext, AgentResponder, stream_agent_response
-from chatkit.events import (
+from tests.helpers.server import DEFAULT_CONTEXT, make_server
+from turnspan import Server
+from turnspan._agent_stream import stream_agent_response
+from turnspan.agent_input import (
+    InputConverter,
+)
+from turnspan.agents import AgentContext
+from turnspan.events import (
     AssistantMessageContentPartAnnotationAdded,
     AssistantMessageContentPartTextDelta,
     ErrorEvent,
@@ -36,17 +45,20 @@ from chatkit.events import (
     ThreadItemUpdatedEvent,
     ThreadStreamEvent,
 )
-from chatkit.models import (
+from turnspan.models import (
     AssistantMessageItem,
     ClientToolCallItem,
     InferenceOptions,
     Thread,
+    ThreadItem,
     URLSource,
     UserMessageInput,
+    UserMessageItem,
     UserMessageTextContent,
 )
-from chatkit.protocol import encode_message, encode_sse, parse_request
-from chatkit.requests import (
+from turnspan.protocol import encode_message, encode_sse, parse_request
+from turnspan.requests import (
+    StreamingReq,
     ThreadAddUserMessageParams,
     ThreadCreateParams,
     ThreadGetByIdParams,
@@ -55,21 +67,34 @@ from chatkit.requests import (
     ThreadsCreateReq,
     ThreadsGetByIdReq,
 )
-from chatkit.store import ClientToolThreadStore
-from chatkit.turns import (
-    ClientToolTurn,
-    ResponderEvent,
+from turnspan.server import StreamingResult
+from turnspan.sqlite import SQLiteThreadStore
+from turnspan.store import ClientToolThreadStore
+from turnspan.turns import (
     Turn,
     UserMessageTurn,
+    _RunEvent,
 )
-from tests._types import RequestContext
-from tests.helpers.provider import (
-    chat_completions_stream,
-    client_tool_stream,
-    mock_client,
-    responses_stream,
-)
-from tests.helpers.server import DEFAULT_CONTEXT, make_server
+
+
+async def _text_transcript(items: list[ThreadItem]) -> list[ResponseInputItemParam]:
+    """Synthetic manual-history control for the low-level SDK transport tests."""
+    result: list[ResponseInputItemParam] = []
+    for item in items:
+        if isinstance(item, UserMessageItem):
+            result.extend(await InputConverter().convert(item))
+        elif isinstance(item, AssistantMessageItem):
+            from openai.types.responses import EasyInputMessageParam
+
+            message = EasyInputMessageParam(
+                type="message",
+                role="assistant",
+                content="".join(part.text for part in item.content),
+            )
+            if item.phase is not None:
+                message["phase"] = item.phase
+            result.append(message)
+    return result
 
 
 def _message_input(text: str) -> UserMessageInput:
@@ -155,7 +180,7 @@ async def test_responses_stream_preserves_headers_citations_and_turn_context(
 
         async def respond(
             turn: Turn[RequestContext],
-        ) -> AsyncIterator[ResponderEvent]:
+        ) -> AsyncIterator[_RunEvent]:
             nonlocal response_id
             assert isinstance(turn.input, UserMessageTurn)
             context = AgentContext(
@@ -168,9 +193,9 @@ async def test_responses_stream_preserves_headers_citations_and_turn_context(
                 history = await server.store.load_thread_items(
                     turn.thread.id, None, 20, "asc", turn.context
                 )
-                inputs = await simple_to_agent_input(history.data)
+                inputs = await _text_transcript(history.data)
             else:
-                inputs = await simple_to_agent_input(turn.input.message)
+                inputs = await InputConverter().convert(turn.input.message)
             result = Runner.run_streamed(
                 agent,
                 inputs,
@@ -212,6 +237,7 @@ async def test_responses_stream_preserves_headers_citations_and_turn_context(
                 ThreadsGetByIdReq(params=ThreadGetByIdParams(thread_id=thread_id))
             )
 
+        browser_ids = []
         for turn, events in enumerate((first_turn, second_turn), start=1):
             assert all(b'"phase"' not in encode_sse(event) for event in events)
             annotations = [
@@ -226,7 +252,9 @@ async def test_responses_stream_preserves_headers_citations_and_turn_context(
             assert isinstance(source, URLSource)
             assert source.url == "https://example.com/source"
             reply = _completed_reply(events)
-            assert (reply.id, reply.content[0].text) == (f"msg_{turn}", "Example reply")
+            assert reply.id != f"msg_{turn}"
+            assert reply.content[0].text == "Example reply"
+            browser_ids.append(reply.id)
             (started_reply,) = [
                 event.item
                 for event in events
@@ -237,6 +265,7 @@ async def test_responses_stream_preserves_headers_citations_and_turn_context(
 
     assert previous_ids == [None, None if replay_transcript else "resp_1"]
     assert completed_ids == ["resp_1", "resp_2"]
+    assert len(set(browser_ids)) == 2
     assert isinstance(loaded, Thread)
     assert b'"phase"' not in encode_message(loaded)
     assert [
@@ -244,8 +273,8 @@ async def test_responses_stream_preserves_headers_citations_and_turn_context(
         for item in loaded.items.data
         if isinstance(item, AssistantMessageItem)
     ] == [
-        ("msg_1", "commentary", "Example reply"),
-        ("msg_2", "final_answer", "Example reply"),
+        (browser_ids[0], "commentary", "Example reply"),
+        (browser_ids[1], "final_answer", "Example reply"),
     ]
 
 
@@ -293,7 +322,7 @@ async def test_chat_completions_stream_preserves_headers_and_persists_distinct_r
 
         async def respond(
             turn: Turn[RequestContext],
-        ) -> AsyncIterator[ResponderEvent]:
+        ) -> AsyncIterator[_RunEvent]:
             assert isinstance(turn.input, UserMessageTurn)
             context = AgentContext(
                 thread=turn.thread,
@@ -306,7 +335,7 @@ async def test_chat_completions_stream_preserves_headers_and_persists_distinct_r
             )
             result = Runner.run_streamed(
                 agent,
-                await simple_to_agent_input(history.data),
+                await _text_transcript(history.data),
                 context=context,
                 run_config=RunConfig(tracing_disabled=True),
             )
@@ -359,30 +388,18 @@ async def test_chat_completions_stream_preserves_headers_and_persists_distinct_r
 
 
 @pytest.mark.parametrize(
-    ("mode", "use_agent_responder"),
-    [
-        ("local_responses", False),
-        ("local_chat_completions", False),
-        ("previous_response", False),
-        ("conversation", False),
-        ("local_responses", True),
-        ("local_chat_completions", True),
-        ("previous_response", True),
-    ],
+    "mode", ["local_responses", "local_chat_completions", "previous_response"]
 )
 async def test_client_tool_handoff_uses_invocation_id_and_survives_reload(
-    mode: Literal[
-        "local_responses", "local_chat_completions", "previous_response", "conversation"
-    ],
-    use_agent_responder: bool,
+    tmp_path: Path,
+    mode: Literal["local_responses", "local_chat_completions", "previous_response"],
 ):
     api: Literal["responses", "chat_completions"] = (
         "chat_completions" if mode == "local_chat_completions" else "responses"
     )
     continuation: Literal["local", "responses"] = (
-        "responses" if mode in {"previous_response", "conversation"} else "local"
+        "responses" if mode == "previous_response" else "local"
     )
-    conversation_id = "conv_tool" if mode == "conversation" else None
     provider_requests = 0
     server_calls: list[str] = []
     model_arguments = '{"source": "model"}'
@@ -404,7 +421,7 @@ async def test_client_tool_handoff_uses_invocation_id_and_survives_reload(
         )
         if api == "responses":
             assert body.get("store") == (continuation == "responses")
-            assert body.get("conversation") == conversation_id
+            assert body.get("conversation") is None
             assert body.get("previous_response_id") == (
                 f"resp_tool_{turn}"
                 if mode == "previous_response" and is_callback
@@ -420,6 +437,18 @@ async def test_client_tool_handoff_uses_invocation_id_and_survives_reload(
                     "function_call_output",
                 ]
             else:
+                users = [
+                    index
+                    for index, item in enumerate(inputs)
+                    if item.get("role") == "user"
+                ]
+                assert len(users) == (2 if turn == 2 else 1)
+                if len(users) == 2:
+                    assert any(
+                        item.get("call_id") == "call_server_lookup_1"
+                        for item in inputs[: users[-1]]
+                    )
+                inputs = inputs[users[-1] :]
                 assert [item["type"] for item in inputs] == [
                     "message",
                     "reasoning",
@@ -451,6 +480,18 @@ async def test_client_tool_handoff_uses_invocation_id_and_survives_reload(
             stream = responses_stream(turn)
         else:
             messages = body["messages"]
+            users = [
+                index
+                for index, message in enumerate(messages)
+                if message["role"] == "user"
+            ]
+            assert len(users) == (2 if turn == 2 else 1)
+            if len(users) == 2:
+                assert any(
+                    message.get("tool_call_id") == "call_server_lookup_1"
+                    for message in messages[: users[-1]]
+                )
+            messages = messages[users[-1] :]
             assert messages[0]["role"] == "user"
             assert [
                 (call["id"], call["function"]["name"], call["function"]["arguments"])
@@ -493,7 +534,6 @@ async def test_client_tool_handoff_uses_invocation_id_and_survives_reload(
             ctx,
             name=browser_name,
             arguments=browser_arguments,
-            continuation=None if use_agent_responder else continuation,
         )
 
     @function_tool
@@ -517,142 +557,110 @@ async def test_client_tool_handoff_uses_invocation_id_and_survives_reload(
             tool_use_behavior=StopAtTools(stop_at_tool_names=[client_read.name]),
         )
         run_config = RunConfig(tracing_disabled=True)
-        adapter = AgentResponder(
-            agent,
-            history_limit=1,
-            run_config=run_config,
-            client_tool_continuation=continuation,
-        )
 
-        async def respond(
-            turn: Turn[RequestContext],
-        ) -> AsyncIterator[ResponderEvent]:
-            if use_agent_responder:
-                async with aclosing(adapter.bind(server.store)(turn)) as events:
-                    async for event in events:
-                        yield event
-                return
-            context = AgentContext(
-                thread=turn.thread,
-                store=server.store,
-                request_context=turn.context,
-                resume_from=None,
-            )
-            run_input: ClientToolRunInput
-            if isinstance(turn.input, ClientToolTurn):
-                assert turn.input.invocation.continuation_turn_id == turn.id
-                run_input = prepare_client_tool_run(
-                    turn.input, conversation_id=conversation_id
-                )
-            else:
-                assert isinstance(turn.input, UserMessageTurn)
-                run_input = {"input": await simple_to_agent_input(turn.input.message)}
-                if conversation_id is not None:
-                    run_input["conversation_id"] = conversation_id
-            result = Runner.run_streamed(
+        def reopen() -> Server[RequestContext]:
+            return Server(
                 agent,
-                context=context,
+                store=SQLiteThreadStore[RequestContext](tmp_path / "history.db"),
+                max_exchanges=1,
                 run_config=run_config,
-                **run_input,
+                client_tool_continuation=continuation,
             )
-            async with aclosing(stream_agent_response(context, result)) as events:
-                async for event in events:
-                    yield event
 
-        with make_server(respond) as server:
-            events = await server.process_streaming(
-                ThreadsCreateReq(
-                    params=ThreadCreateParams(input=_message_input("Example question"))
-                )
+        server = reopen()
+
+        async def stream(request: StreamingReq) -> list[ThreadStreamEvent]:
+            result = await server.process(request, DEFAULT_CONTEXT)
+            assert isinstance(result, StreamingResult)
+            return [event async for event in result]
+
+        events = await stream(
+            ThreadsCreateReq(
+                params=ThreadCreateParams(input=_message_input("Example question"))
             )
-            thread_id = next(
-                event.thread.id
-                for event in events
-                if isinstance(event, ThreadCreatedEvent)
-            )
-            for turn in (1, 2):
-                if turn == 2:
-                    events = await server.process_streaming(
-                        ThreadsAddUserMessageReq(
-                            params=ThreadAddUserMessageParams(
-                                thread_id=thread_id,
-                                input=_message_input("Another question"),
-                            )
+        )
+        thread_id = next(
+            event.thread.id for event in events if isinstance(event, ThreadCreatedEvent)
+        )
+        for turn in (1, 2):
+            if turn == 2:
+                events = await stream(
+                    ThreadsAddUserMessageReq(
+                        params=ThreadAddUserMessageParams(
+                            thread_id=thread_id,
+                            input=_message_input("Another question"),
                         )
                     )
-                assert not any(isinstance(event, ErrorEvent) for event in events)
-                (pending_event,) = [
-                    event
-                    for event in events
-                    if isinstance(event, ThreadItemDoneEvent)
-                    and isinstance(event.item, ClientToolCallItem)
-                ]
-                pending = pending_event.item
-                assert isinstance(pending, ClientToolCallItem)
-                assert isinstance(server.store, ClientToolThreadStore)
-                assert (pending.name, pending.status) == (browser_name, "pending")
-                invocation = await server.store.load_client_tool_invocation(
-                    thread_id, pending.id, DEFAULT_CONTEXT
                 )
-                assert invocation.call_id == f"call_client_read_{turn}"
-                assert invocation.model_continuation is not None
-                assert invocation.model_continuation.adapter == "openai.responses"
-                assert invocation.model_continuation.version == 1
-                pending_items.append(pending)
-                expected_arguments = {"item_id": pending.id, "input": browser_arguments}
-                assert pending.arguments == browser_arguments
-                frame = json.loads(encode_sse(pending_event).removeprefix(b"data: "))
-                assert frame["item"]["arguments"] == expected_arguments
-                for public_item in (
-                    pending.model_dump(),
-                    pending_event.model_dump()["item"],
-                    frame["item"],
-                ):
-                    assert {"model_continuation", "call_id"}.isdisjoint(public_item)
-
-                loaded_pending = await server.process_non_streaming(
-                    ThreadsGetByIdReq(params=ThreadGetByIdParams(thread_id=thread_id))
-                )
-                assert isinstance(loaded_pending, Thread)
-                (pending_from_history,) = [
-                    item
-                    for item in json.loads(encode_message(loaded_pending))["items"][
-                        "data"
-                    ]
-                    if item["id"] == pending.id
-                ]
-                assert pending_from_history["arguments"] == expected_arguments
-                assert {"model_continuation", "call_id"}.isdisjoint(
-                    pending_from_history
-                )
-
-                callback = parse_request(
-                    json.dumps({
-                        "type": "threads.add_client_tool_output",
-                        "params": {
-                            "thread_id": thread_id,
-                            "result": {
-                                "item_id": frame["item"]["arguments"]["item_id"],
-                                "output": None if turn == 1 else {"selection": turn},
-                            },
-                        },
-                    })
-                )
-                assert isinstance(callback, ThreadsAddClientToolOutputReq)
-                resumed = await server.process_streaming(callback)
-                assert _completed_reply(resumed).content[0].text == "Example reply"
-            loaded = await server.process_non_streaming(
-                ThreadsGetByIdReq(params=ThreadGetByIdParams(thread_id=thread_id))
+            assert not any(isinstance(event, ErrorEvent) for event in events)
+            (pending_event,) = [
+                event
+                for event in events
+                if isinstance(event, ThreadItemDoneEvent)
+                and isinstance(event.item, ClientToolCallItem)
+            ]
+            pending = pending_event.item
+            assert isinstance(pending, ClientToolCallItem)
+            assert isinstance(server.store, ClientToolThreadStore)
+            assert (pending.name, pending.status) == (browser_name, "pending")
+            invocation = await server.store.load_client_tool_invocation(
+                thread_id, pending.id, DEFAULT_CONTEXT
             )
+            assert invocation.call_id == f"call_client_read_{turn}"
+            assert invocation.model_continuation is not None
+            assert invocation.model_continuation.adapter == "openai.responses"
+            assert invocation.model_continuation.version == 1
+            pending_items.append(pending)
+            expected_arguments = {"item_id": pending.id, "input": browser_arguments}
+            assert pending.arguments == browser_arguments
+            frame = json.loads(encode_sse(pending_event).removeprefix(b"data: "))
+            assert frame["item"]["arguments"] == expected_arguments
+            for public_item in (
+                pending.model_dump(),
+                pending_event.model_dump()["item"],
+                frame["item"],
+            ):
+                assert {"model_continuation", "call_id"}.isdisjoint(public_item)
+
+            loaded_pending = await server.process(
+                ThreadsGetByIdReq(params=ThreadGetByIdParams(thread_id=thread_id)),
+                DEFAULT_CONTEXT,
+            )
+            assert isinstance(loaded_pending, Thread)
+            (pending_from_history,) = [
+                item
+                for item in json.loads(encode_message(loaded_pending))["items"]["data"]
+                if item["id"] == pending.id
+            ]
+            assert pending_from_history["arguments"] == expected_arguments
+            assert {"model_continuation", "call_id"}.isdisjoint(pending_from_history)
+
+            callback = parse_request(
+                json.dumps({
+                    "type": "threads.add_client_tool_output",
+                    "params": {
+                        "thread_id": thread_id,
+                        "result": {
+                            "item_id": frame["item"]["arguments"]["item_id"],
+                            "output": None if turn == 1 else {"selection": turn},
+                        },
+                    },
+                })
+            )
+            assert isinstance(callback, ThreadsAddClientToolOutputReq)
+            server = reopen()
+            resumed = await stream(callback)
+            assert _completed_reply(resumed).content[0].text == "Example reply"
+        loaded = await server.process(
+            ThreadsGetByIdReq(params=ThreadGetByIdParams(thread_id=thread_id)),
+            DEFAULT_CONTEXT,
+        )
 
     assert provider_requests == 4
     assert server_calls == ["call_server_lookup_1", "call_server_lookup_2"]
     ids = [item.id for item in pending_items]
-    if api == "responses":
-        assert ids == ["fc_client_read_1", "fc_client_read_2"]
-    else:
-        assert ids[0] != ids[1]
-        assert all(item_id.startswith("tc_") for item_id in ids)
+    assert ids[0] != ids[1]
+    assert all(item_id.startswith("tc_") for item_id in ids)
     assert isinstance(loaded, Thread)
     assert [
         (item.id, item.status, item.output)

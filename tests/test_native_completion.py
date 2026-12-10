@@ -1,0 +1,144 @@
+"""The final browser reply, native exchange and turn state share one commit."""
+
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from typing import Literal
+
+import pytest
+from agents import Agent, RunConfig
+from agents.testing import ScriptedModel, assistant_message
+
+from tests._types import RequestContext
+from tests.helpers.mock_store import seed_thread
+from tests.test_native_history import OWNER, allow_text, message, run
+from turnspan.actions import IncomingAction
+from turnspan.models import AssistantMessageItem, ThreadMetadata
+from turnspan.operations import AddUserMessage, CreateThread, StreamWidgetAction
+from turnspan.server import Server, StreamingResult
+from turnspan.sqlite import SQLiteThreadStore
+from turnspan.turns import RunAgent, TextReply, TurnOutcome, TurnState
+
+
+@pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
+async def test_close_on_final_done_preserves_native_history(
+    tmp_path: Path, delivery: Literal["streaming", "reviewed_text"]
+):
+    path = tmp_path / "chat.db"
+    outcomes = []
+
+    async def finished(turn, outcome):
+        outcomes.append(outcome)
+
+    def reopen(model):
+        return Server(
+            Agent(name="Agent", model=model, output_guardrails=[allow_text]),
+            store=SQLiteThreadStore[RequestContext](path),
+            on_turn_finished=finished,
+            delivery=delivery,
+            run_config=RunConfig(tracing_disabled=True),
+        )
+
+    server = reopen(ScriptedModel([[assistant_message("Visible verdict.")]]))
+    stream = await server.execute(CreateThread(input=message("First question.")), OWNER)
+    assert isinstance(stream, StreamingResult) and stream.thread_id and stream.turn_id
+    deltas = []
+    async for event in stream:
+        if event.type == "thread.item.updated":
+            deltas.append(event)
+        if event.type == "thread.item.done" and isinstance(
+            event.item, AssistantMessageItem
+        ):
+            assert event.item.content[0].text == "Visible verdict."
+            break
+    else:
+        pytest.fail("Missing final assistant reply")
+    assert bool(deltas) == (delivery == "streaming")
+    restarted = reopen(model := ScriptedModel([[assistant_message("Follow-up.")]]))
+    assert (
+        await restarted.store.load_turn_state(stream.thread_id, stream.turn_id, OWNER)
+        is TurnState.COMPLETED
+    )
+    await stream.aclose()
+    assert stream.final_state is TurnState.COMPLETED
+    assert outcomes == [TurnOutcome.COMPLETED]
+
+    follow = await restarted.execute(
+        AddUserMessage(thread_id=stream.thread_id, input=message("Next?")), OWNER
+    )
+    assert isinstance(follow, StreamingResult)
+    await run(follow)
+    private = json.dumps(model.calls[0].input)
+    assert "Visible verdict." in private and "First question." in private
+
+
+async def test_atomic_reply_rolls_back_if_settling_fails(tmp_path: Path):
+    path = tmp_path / "chat.db"
+    store = SQLiteThreadStore[RequestContext](path)
+    server = Server(
+        Agent(
+            name="Agent",
+            model=ScriptedModel([[assistant_message("Checked.")]]),
+            output_guardrails=[allow_text],
+        ),
+        store=store,
+        delivery="reviewed_text",
+        run_config=RunConfig(tracing_disabled=True),
+    )
+    stream = await server.execute(CreateThread(input=message("Question.")), OWNER)
+    assert isinstance(stream, StreamingResult) and stream.thread_id
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("""CREATE TRIGGER refuse_completion BEFORE UPDATE ON thread_turns
+                      WHEN NEW.state = 'completed' BEGIN SELECT RAISE(ABORT, 'simulated store failure'); END""")
+    events = await run(stream, expected=TurnState.FAILED)
+    assert all(
+        e.type != "thread.item.done" or not isinstance(e.item, AssistantMessageItem)
+        for e in events
+    )
+    assert any(e.type == "error" for e in events)
+    with closing(sqlite3.connect(path)) as db, db:
+        assert db.execute("SELECT COUNT(*) FROM model_exchanges").fetchone() == (0,)
+    items = await store.load_thread_items(stream.thread_id, None, 10, "asc", OWNER)
+    assert [i.type for i in items.data] == ["user_message"]
+
+
+async def test_embedded_agent_can_finish_before_the_widget_action(tmp_path: Path):
+    from datetime import UTC, datetime
+
+    model = ScriptedModel([
+        [assistant_message("Model answer.")],
+        [assistant_message("Next.")],
+    ])
+    store = SQLiteThreadStore[RequestContext](tmp_path / "action.db")
+    thread = ThreadMetadata(id="thread", created_at=datetime.now(UTC))
+    await seed_thread(store, thread, OWNER)
+
+    async def action(_turn):
+        yield RunAgent("Model input.")
+        yield TextReply("App follow-up.")
+
+    server = Server(
+        Agent(name="Agent", model=model),
+        store=store,
+        stream_actions={"ask": action},
+        run_config=RunConfig(tracing_disabled=True),
+    )
+    stream = await server.execute(
+        StreamWidgetAction(thread_id=thread.id, action=IncomingAction(type="ask")),
+        OWNER,
+    )
+    assert isinstance(stream, StreamingResult)
+    replies = [
+        e.item.content[0].text
+        for e in await run(stream)
+        if e.type == "thread.item.done" and isinstance(e.item, AssistantMessageItem)
+    ]
+    assert replies == ["Model answer.", "App follow-up."]
+    follow = await server.execute(
+        AddUserMessage(thread_id=thread.id, input=message("Next?")), OWNER
+    )
+    assert isinstance(follow, StreamingResult)
+    await run(follow)
+    private = json.dumps(model.calls[1].input)
+    assert "Model answer." in private and "App follow-up." not in private

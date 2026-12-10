@@ -3,42 +3,43 @@
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
-from chatkit.events import (
+from tests._types import RequestContext
+from tests.helpers.mock_store import SQLiteStore
+from tests.helpers.server import DEFAULT_CONTEXT, EventServer
+from turnspan.events import (
     ThreadStreamEvent,
 )
-from chatkit.models import (
+from turnspan.models import (
     InferenceOptions,
     ThreadItem,
     UserMessageInput,
     UserMessageTextContent,
 )
-from chatkit.requests import (
+from turnspan.requests import (
     StreamingReq,
     ThreadCreateParams,
     ThreadsCreateReq,
 )
-from chatkit.server import ChatKitServer, StreamingResult
-from chatkit.turns import (
-    ResponderEvent,
+from turnspan.server import StreamingResult
+from turnspan.turns import (
     Turn,
     TurnOutcome,
+    _RunEvent,
 )
-from tests._types import RequestContext
-from tests.helpers.mock_store import SQLiteStore
-from tests.helpers.server import DEFAULT_CONTEXT
 
 
-class RecordingServer(ChatKitServer[RequestContext]):
+class RecordingServer(EventServer[RequestContext]):
     def __init__(
         self,
         path: Path,
-        responder: Callable[[Turn[RequestContext]], AsyncIterator[ResponderEvent]],
+        responder: Callable[[Turn[RequestContext]], AsyncIterator[_RunEvent]],
         *,
         stream_action_names: tuple[str, ...] = (),
     ):
         super().__init__(
             SQLiteStore(str(path / "turns.sqlite")),
-            stream_actions={name: self.respond for name in stream_action_names},
+            on_turn_finished=self.on_turn_finished,
+            stream_actions={name: self._run_agent for name in stream_action_names},
         )
         self.responder = responder
         self.received: list[Turn[RequestContext]] = []
@@ -46,7 +47,7 @@ class RecordingServer(ChatKitServer[RequestContext]):
             tuple[Turn[RequestContext], TurnOutcome, list[ThreadItem]]
         ] = []
 
-    def respond(self, turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    def _run_agent(self, turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         self.received.append(turn)
         return self.responder(turn)
 

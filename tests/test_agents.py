@@ -3,7 +3,7 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -46,13 +46,15 @@ from openai.types.responses.response_output_text import (
 from openai.types.responses.response_text_delta_event import ResponseTextDeltaEvent
 from pydantic import ValidationError
 
-from chatkit.agents import (
-    AgentContext,
-    accumulate_text,
-    stream_agent_response,
-)
-from chatkit.events import (
+from tests.helpers.agent_stream import RunResult, all_events, make_thread_and_store
+from tests.helpers.mock_store import SQLiteStore, seed_thread
+from tests.helpers.server import DEFAULT_CONTEXT
+from turnspan._agent_stream import stream_agent_response
+from turnspan.agents import AgentContext, accumulate_text
+from turnspan.events import (
     AssistantMessageContentPartAnnotationAdded,
+    ClientEffectEvent,
+    ProgressUpdateEvent,
     ThreadItemAddedEvent,
     ThreadItemDoneEvent,
     ThreadItemReplacedEvent,
@@ -60,7 +62,7 @@ from chatkit.events import (
     WorkflowTaskAdded,
     WorkflowTaskUpdated,
 )
-from chatkit.models import (
+from turnspan.models import (
     Annotation,
     AssistantMessageContent,
     AssistantMessageItem,
@@ -77,11 +79,8 @@ from chatkit.models import (
     Workflow,
     WorkflowItem,
 )
-from chatkit.turns import PersistWorkflow
-from chatkit.widgets import Card, Text
-from tests.helpers.agent_stream import RunResult, all_events, make_thread_and_store
-from tests.helpers.mock_store import SQLiteStore, seed_thread
-from tests.helpers.server import DEFAULT_CONTEXT
+from turnspan.turns import PersistWorkflow
+from turnspan.widgets import Card, Text
 
 thread, mock_store = make_thread_and_store()
 
@@ -369,13 +368,9 @@ async def test_duplicate_client_tool_requests_fail_the_handoff():
             ),
         )
 
-    context.request_client_tool(
-        tool_context(1), name="get_selection", arguments={}, continuation="local"
-    )
+    context.request_client_tool(tool_context(1), name="get_selection", arguments={})
     with pytest.raises(ValueError, match="Only one client tool"):
-        context.request_client_tool(
-            tool_context(2), name="get_selection", arguments={}, continuation="local"
-        )
+        context.request_client_tool(tool_context(2), name="get_selection", arguments={})
 
     # The SDK can turn a callback exception into a tool result and complete.
     result = RunResult()
@@ -413,11 +408,13 @@ async def test_client_tool_handoff_requires_native_continuation(
         tool_call_id=call.call_id,
         tool_call=call,
     )
+    context._client_tool_continuation = (
+        "responses" if defect == "chat_completions" else "local"
+    )
     context.request_client_tool(
         tool_context,
         name="read_canvas_selection",
         arguments={"kind": "selection"},
-        continuation="responses" if defect == "chat_completions" else "local",
     )
     output = {
         "type": "function_call_output",
@@ -485,27 +482,22 @@ async def test_accumulate_text():
     ]
 
 
-async def test_stream_agent_response_yields_context_events_without_streaming_events():
+@pytest.mark.parametrize(
+    "event",
+    [
+        ProgressUpdateEvent(text="Loading"),
+        ClientEffectEvent(name="highlight", data={"index": 2}),
+    ],
+)
+async def test_agent_tool_effect_reaches_the_browser_while_the_model_is_silent(event):
     context = AgentContext(
         thread=thread, store=mock_store, request_context=None, resume_from=None
     )
     result = RunResult()
 
-    event = ThreadItemAddedEvent(
-        item=WidgetItem(
-            id="123",
-            created_at=datetime.now(),
-            thread_id=thread.id,
-            widget=Card(children=[Text(id="text", value="Hello, world!")]).build(),
-        ),
-    )
-
-    await context.stream(event)
-
+    await context.emit(event)
     response_streamer = stream_agent_response(context, result)
-    event = await response_streamer.__anext__()
-
-    assert isinstance(event, ThreadItemAddedEvent)
+    assert await anext(response_streamer) == event
 
     future = asyncio.ensure_future(response_streamer.__anext__())
     assert future.done() is False
@@ -527,16 +519,7 @@ async def test_stream_agent_response_maps_events():
     )
     result = RunResult()
 
-    event = ThreadItemAddedEvent(
-        item=WidgetItem(
-            id="123",
-            created_at=datetime.now(),
-            thread_id=thread.id,
-            widget=Card(children=[Text(id="text", value="Hello, world!")]).build(),
-        ),
-    )
-
-    await context.stream(event)
+    await context.emit(ProgressUpdateEvent(text="Working"))
     result.add_event(
         RawResponsesStreamEvent(
             type="raw_response_event",
@@ -557,7 +540,7 @@ async def test_stream_agent_response_maps_events():
     event2 = await response_streamer.__anext__()
 
     assert {getattr(event1, "type", None), getattr(event2, "type", None)} == {
-        "thread.item.added",
+        "progress_update",
         "thread.item.updated",
     }
 
@@ -573,6 +556,21 @@ async def test_stream_agent_response_maps_events():
         pass
 
     assert future.done() is True
+
+
+async def test_tool_cannot_publish_an_assistant_message_as_a_ui_effect():
+    context = AgentContext(
+        thread=thread, store=mock_store, request_context=None, resume_from=None
+    )
+    message = AssistantMessageItem(
+        id="untrusted-id",
+        thread_id=thread.id,
+        created_at=datetime.now(UTC),
+        content=[AssistantMessageContent(text="This did not come from the model.")],
+    )
+    with pytest.raises(TypeError, match="progress updates and client effects"):
+        await context.emit(cast(Any, ThreadItemDoneEvent(item=message)))
+    assert context._events.empty()
 
 
 @pytest.mark.parametrize("throw_guardrail", ["input", "output"])
@@ -608,7 +606,7 @@ async def test_stream_agent_response_yields_item_removed_event(throw_guardrail):
             ),
         )
     )
-    await context.stream(
+    await context._events.put(
         ThreadItemAddedEvent(
             item=AssistantMessageItem(
                 id="2",
@@ -619,7 +617,7 @@ async def test_stream_agent_response_yields_item_removed_event(throw_guardrail):
         )
     )
 
-    await context.stream(
+    await context._events.put(
         ThreadItemDoneEvent(
             item=WidgetItem(
                 id="3",
@@ -639,7 +637,7 @@ async def test_stream_agent_response_yields_item_removed_event(throw_guardrail):
             events.append(event)
             if isinstance(event, (ThreadItemAddedEvent, ThreadItemDoneEvent)):
                 seen.add(event.item.id)
-            if seen == {"1", "2", "3"}:
+            if seen == {"message_id", "2", "3"}:
                 break
 
     if throw_guardrail == "input":
@@ -659,7 +657,7 @@ async def test_stream_agent_response_yields_item_removed_event(throw_guardrail):
     deleted_item_ids = {
         event.item_id for event in events if event.type == "thread.item.removed"
     }
-    assert deleted_item_ids == {"1", "2", "3"}
+    assert deleted_item_ids == {"message_id", "2", "3"}
     assert any(
         isinstance(event, ThreadItemReplacedEvent) and event.item.id == previous.id
         for event in events
@@ -700,12 +698,13 @@ def _web_search_done(
     )
 
 
-async def test_interleaved_web_searches_keep_their_task_indices_and_citations():
+@pytest.mark.parametrize("second", ["search_second", "search_first"])
+async def test_interleaved_web_searches_keep_their_task_indices_and_citations(second):
     context = AgentContext(
         thread=thread, store=mock_store, request_context=None, resume_from=None
     )
     result = RunResult()
-    first, second = "search_first", "search_second"
+    first = "search_first"
     first_url, second_url = "https://example.com/first", "https://example.com/second"
     citation = ResponsesAnnotationURLCitation(
         type="url_citation",
@@ -721,7 +720,7 @@ async def test_interleaved_web_searches_keep_their_task_indices_and_citations():
             output_index=0,
             sequence_number=0,
         ),
-        # Both starts have identical task data. Their provider IDs distinguish them.
+        # Both starts have identical task data and may reuse the same provider ID.
         _web_search_start(first, 1),
         _web_search_start(second, 2),
         ResponseWebSearchCallInProgressEvent(
@@ -849,7 +848,7 @@ async def test_interleaved_web_searches_keep_their_task_indices_and_citations():
     ]
     assert len(answers) == 1
     answer = answers[0]
-    assert answer.id == "assistant_answer"
+    assert answer.id == "message_id"
     assert answer.content[0].annotations == [
         Annotation(source=URLSource(url=second_url, title="Source two"), index=6)
     ]
@@ -1009,6 +1008,7 @@ async def test_resumed_workflow_updates_existing_record(
         workflow=Workflow(type="custom", tasks=[CustomTask(title="Previous step")]),
     )
     store = Mock(
+        generate_item_id=Mock(return_value="message_id"),
         load_thread_items=AsyncMock(return_value=Page(data=[previous])),
         add_thread_item=AsyncMock(),
         save_item=AsyncMock(),
@@ -1086,7 +1086,7 @@ async def test_server_only_context_leaves_the_display_workflow_open(item_type):
             content="note",
         )
     )
-    await context.stream(hidden)
+    await context._events.put(hidden)
     result = RunResult()
     result.done()
 
@@ -1122,7 +1122,7 @@ async def test_prequeued_workflow_completion_does_not_reopen_workflow():
     assert context.workflow_item is None
     store.add_thread_item.assert_not_awaited()
     with pytest.raises(asyncio.QueueShutDown):
-        await context.stream(done)
+        await context.emit(ProgressUpdateEvent(text="Too late"))
 
 
 async def test_fresh_stream_ignores_saved_workflow():

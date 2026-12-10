@@ -1,48 +1,31 @@
+"""Project native SDK events into public ChatKit output and private checkpoints."""
+
 import asyncio
 from collections import defaultdict
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
 from contextlib import aclosing
-from dataclasses import KW_ONLY, dataclass
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import partial
-from typing import (
-    Annotated,
-    Any,
-    Literal,
-)
+from typing import Literal
 
 from agents import (
-    Agent,
     InputGuardrailTripwireTriggered,
     MessageOutputItem,
     OutputGuardrailTripwireTriggered,
     RawResponsesStreamEvent,
-    RunConfig,
-    Runner,
     RunResultStreaming,
-    Session,
     StreamEvent,
     ToolCallOutputItem,
 )
-from agents.tool_context import ToolContext
 from openai.types.responses import ResponseFunctionToolCall
-from openai.types.responses.response_output_text import (
-    AnnotationContainerFileCitation,
-    AnnotationFileCitation,
-    AnnotationURLCitation,
-)
 from pydantic import (
-    BaseModel,
     ConfigDict,
-    Field,
     JsonValue,
-    PrivateAttr,
-    SkipValidation,
     TypeAdapter,
     ValidationError,
 )
 
-from ._agent_checkpoints import create_approval_checkpoint, restore_approval_checkpoint
+from ._agent_checkpoints import create_approval_checkpoint
 from ._agent_output import _CHAT_COMPLETIONS_PLACEHOLDER_ID, _StreamedOutput
 from ._openai_continuation import (
     LocalContinuation,
@@ -51,13 +34,13 @@ from ._openai_continuation import (
 )
 from ._stream import _close_stream
 from ._web_search import _WebSearchProgress
-from .agent_input import (
-    ClientToolRunInput,
-    ThreadItemConverter,
-    prepare_client_tool_run,
-    simple_to_agent_input,
+from .agents import (
+    _CLIENT_TOOL_CONFLICT,
+    AgentContext,
+    ResponseStreamConverter,
+    _ClientToolRequest,
 )
-from .errors import BaseStreamError, ErrorCode, InvalidOperationError, StreamError
+from .errors import BaseStreamError, ErrorCode, StreamError
 from .events import (
     ThreadItemAddedEvent,
     ThreadItemDoneEvent,
@@ -70,48 +53,26 @@ from .events import (
 )
 from .logger import logger
 from .models import (
-    Annotation,
     AssistantMessageContent,
     AssistantMessageItem,
     AssistantMessagePhase,
     ClientToolCallItem,
-    DurationSummary,
-    FileSource,
-    Task,
     ThoughtTask,
-    ThreadMetadata,
-    URLSource,
     Workflow,
     WorkflowItem,
-    WorkflowSummary,
 )
-from .store import HIDDEN_ITEM_TYPES, StoreItemType, ThreadStore
+from .store import HIDDEN_ITEM_TYPES
 from .turns import (
-    ApprovalCheckpoint,
     ApprovalRequired,
-    ApprovalTurn,
     ClientToolContinuation,
     ClientToolRequest,
-    ClientToolTurn,
     PersistWorkflow,
-    ResponderEvent,
-    Turn,
-    WidgetActionTurn,
+    _RunEvent,
 )
-from .widget_stream import stream_widget
-from .widgets import Markdown, Text, WidgetRootInput
 
-_CLIENT_TOOL_CONFLICT = "Only one client tool may be requested per turn."
-_CONTINUATION_ITEMS = TypeAdapter(list[dict[str, JsonValue]])
-
-
-@dataclass(frozen=True, slots=True)
-class _ClientToolRequest:
-    item_id: str | None
-    call_id: str
-    name: str
-    arguments: dict[str, Any]
-    continuation: Literal["local", "responses"]
+_CONTINUATION_ITEMS = TypeAdapter(
+    list[dict[str, JsonValue]], config=ConfigDict(hide_input_in_errors=True)
+)
 
 
 def _capture_model_continuation(
@@ -150,6 +111,10 @@ def _capture_model_continuation(
 
     output_positions: dict[str, list[int]] = defaultdict(list)
     for position, item in enumerate(items):
+        if item.get("type") == "function_call" and isinstance(
+            call_id := item.get("call_id"), str
+        ):
+            output_positions[call_id].clear()
         if (
             item.get("type") == "function_call_output"
             and isinstance(call_id := item.get("call_id"), str)
@@ -172,10 +137,10 @@ def _capture_model_continuation(
         ]
         original = next(item for item in calls if item.call_id == request.call_id)
         if (
-            len(replayed) != 1
-            or replayed[0] >= output_positions[request.call_id][0]
+            not replayed
+            or replayed[-1] >= output_positions[request.call_id][0]
             or any(
-                items[replayed[0]].get(key) != value
+                items[replayed[-1]].get(key) != value
                 for key, value in {
                     "name": original.name,
                     "arguments": original.arguments,
@@ -198,201 +163,6 @@ def _capture_model_continuation(
     return encode_continuation(
         ResponsesContinuation(response_id=response_id, items=items)
     )
-
-
-class AgentContext[TContext](BaseModel):
-    """State and app events for a single response run.
-
-    Set `resume_from` to a saved, authorized workflow from this thread or to
-    `None` for a fresh run. Construct the context before starting the runner.
-    """
-
-    model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
-
-    thread: ThreadMetadata
-    store: Annotated[ThreadStore[TContext], SkipValidation]
-    request_context: TContext
-    resume_from: WorkflowItem | None = Field(exclude=True, repr=False)
-    _workflow_item: WorkflowItem | None = None
-    _resumed_workflow_id: str | None = None
-    _client_tool_request: _ClientToolRequest | None = None
-    _client_tool_conflict: bool = False
-    _client_tool_continuation: Literal["local", "responses"] = "local"
-    _client_tools_allowed: bool = True
-    _events: asyncio.Queue[ThreadStreamEvent] = PrivateAttr(
-        default_factory=asyncio.Queue
-    )
-
-    def model_post_init(self, _context: Any, /) -> None:
-        if self.resume_from is None:
-            return
-        if self.resume_from.thread_id != self.thread.id:
-            raise ValueError("The saved workflow must belong to the current thread.")
-        self._workflow_item = self.resume_from.model_copy(deep=True)
-        self._resumed_workflow_id = self._workflow_item.id
-
-    @property
-    def workflow_item(self) -> WorkflowItem | None:
-        """The active workflow for this run."""
-        return self._workflow_item
-
-    @workflow_item.setter
-    def workflow_item(self, item: WorkflowItem | None) -> None:
-        self._workflow_item = item
-
-    def generate_id(
-        self, type: StoreItemType, thread: ThreadMetadata | None = None
-    ) -> str:
-        """Generate a new store-backed id for the given item type."""
-        if type == "thread":
-            return self.store.generate_thread_id(self.request_context)
-        return self.store.generate_item_id(
-            type, thread or self.thread, self.request_context
-        )
-
-    def request_client_tool(
-        self,
-        tool: ToolContext[AgentContext[TContext]],
-        *,
-        name: str,
-        arguments: dict[str, Any],
-        continuation: Literal["local", "responses"] | None = None,
-    ) -> None:
-        """Request a browser callback for this invocation of an Agents SDK tool.
-
-        Configure the agent to stop at the calling tool. The browser receives one
-        pending call when the run finishes and supplies its result on the next turn.
-        Use the responder's continuation policy or pass an explicit strategy.
-        """
-        if tool.context is not self or not tool.tool_call_id:
-            raise ValueError("Pass the ToolContext for the current tool invocation.")
-        if not self._client_tools_allowed:
-            raise ValueError(
-                "Reviewed text delivery cannot issue a browser tool request."
-            )
-        if self._client_tool_request is not None:
-            self._client_tool_conflict = True
-            raise ValueError(_CLIENT_TOOL_CONFLICT)
-        if continuation is None:
-            continuation = self._client_tool_continuation
-        if continuation not in ("local", "responses"):
-            raise ValueError("Choose 'local' or 'responses' for model continuation.")
-
-        self._client_tool_request = _ClientToolRequest(
-            item_id=tool.tool_call.id if tool.tool_call is not None else None,
-            call_id=tool.tool_call_id,
-            name=name,
-            arguments=arguments,
-            continuation=continuation,
-        )
-
-    async def stream_widget(
-        self,
-        widget: WidgetRootInput | AsyncGenerator[WidgetRootInput],
-        copy_text: str | None = None,
-    ) -> None:
-        """Stream a widget into the thread by enqueueing widget events."""
-        async with aclosing(
-            stream_widget(self.thread, widget, copy_text, self.generate_id)
-        ) as events:
-            async for event in events:
-                await self.stream(event)
-
-    async def end_workflow(
-        self, summary: WorkflowSummary | None = None, expanded: bool = False
-    ) -> None:
-        """Finalize the active workflow item, optionally attaching a summary."""
-        if self.workflow_item is not None:
-            await self.stream(
-                self._finish_workflow(
-                    self.workflow_item, summary=summary, expanded=expanded
-                )
-            )
-
-    def _finish_workflow(
-        self,
-        item: WorkflowItem,
-        *,
-        summary: WorkflowSummary | None = None,
-        expanded: bool = False,
-    ) -> ThreadItemDoneEvent | ThreadItemReplacedEvent:
-        if self.workflow_item is not None and self.workflow_item.id == item.id:
-            self.workflow_item = None
-
-        if summary is not None:
-            item.workflow.summary = summary
-        elif item.workflow.summary is None:
-            delta = datetime.now(item.created_at.tzinfo) - item.created_at
-            item.workflow.summary = DurationSummary(duration=int(delta.total_seconds()))
-        item.workflow.expanded = expanded
-        if item.id == self._resumed_workflow_id:
-            return ThreadItemReplacedEvent(item=item)
-        return ThreadItemDoneEvent(item=item)
-
-    async def start_workflow(self, workflow: Workflow) -> None:
-        """Begin streaming a new workflow item."""
-        item = self._open_workflow(workflow)
-
-        if workflow.type != "reasoning" and not workflow.tasks:
-            # Defer sending added event until we have tasks
-            return
-
-        await self.stream(ThreadItemAddedEvent(item=item))
-
-    def _open_workflow(self, workflow: Workflow) -> WorkflowItem:
-        item = WorkflowItem(
-            id=self.generate_id("workflow"),
-            created_at=datetime.now(UTC),
-            workflow=workflow,
-            thread_id=self.thread.id,
-        )
-        self.workflow_item = item
-        return item
-
-    async def update_workflow_task(self, task: Task, task_index: int) -> None:
-        """Update an existing workflow task and stream the delta."""
-        if self.workflow_item is None:
-            raise ValueError("Workflow is not set")
-        # ensure reference is updated in case task is a copy
-        self.workflow_item.workflow.tasks[task_index] = task
-        await self.stream(
-            ThreadItemUpdatedEvent(
-                item_id=self.workflow_item.id,
-                update=WorkflowTaskUpdated(
-                    task=task,
-                    task_index=task_index,
-                ),
-            )
-        )
-
-    async def add_workflow_task(self, task: Task) -> None:
-        """Append a workflow task and stream the appropriate event."""
-        item = self.workflow_item or self._open_workflow(
-            Workflow(type="custom", tasks=[])
-        )
-        workflow = item.workflow
-        workflow.tasks.append(task)
-
-        if (
-            item.id != self._resumed_workflow_id
-            and workflow.type != "reasoning"
-            and len(workflow.tasks) == 1
-        ):
-            await self.stream(ThreadItemAddedEvent(item=item))
-        else:
-            await self.stream(
-                ThreadItemUpdatedEvent(
-                    item_id=item.id,
-                    update=WorkflowTaskAdded(
-                        task=task,
-                        task_index=len(workflow.tasks) - 1,
-                    ),
-                )
-            )
-
-    async def stream(self, event: ThreadStreamEvent) -> None:
-        """Enqueue an event. Raises QueueShutDown after the response finishes."""
-        await self._events.put(event)
 
 
 async def _merge_generators[T1, T2](
@@ -470,106 +240,6 @@ class _StreamingThoughtTracker:
     task: ThoughtTask
 
 
-class ResponseStreamConverter:
-    """Used by `stream_agent_response` to convert streamed Agents SDK output
-    into values used by ChatKit thread items and thread stream events.
-
-    Defines overridable methods for adapting streamed data (such as image
-    generation results and partial updates) into the forms expected by ChatKit.
-    """
-
-    partial_images: int | None = None
-    """
-    The expected number of partial image updates for an image generation result.
-
-    When set, this value is used to normalize partial image indices into a
-    progress value in the range [0, 1]. If unset, all partial image updates are
-    assigned a progress value of 0.
-    """
-
-    def __init__(self, *, partial_images: int | None = None):
-        """
-        Args:
-            partial_images: The expected number of partial image updates for image
-                generation results, or None if no progress normalization should
-                be performed.
-        """
-        self.partial_images = partial_images
-
-    async def base64_image_to_url(
-        self,
-        image_id: str,
-        base64_image: str,
-        partial_image_index: int | None = None,
-    ) -> str:
-        """
-        Convert a base64-encoded image into a URL.
-
-        This method is used to produce the URL stored on thread items for image
-        generation results.
-
-        Args:
-            image_id: The ID of the image generation call. This stays stable across partial image updates.
-            base64_image: The base64-encoded image.
-            partial_image_index: The index of the partial image update, starting from 0.
-
-        Returns:
-            A URL string.
-        """
-        return f"data:image/png;base64,{base64_image}"
-
-    def partial_image_index_to_progress(self, partial_image_index: int) -> float:
-        """
-        Convert a partial image index into a normalized progress value.
-
-        Args:
-            partial_image_index: The index of the partial image update, starting from 0.
-
-        Returns:
-            A float between 0 and 1 representing progress for the image
-            generation result.
-        """
-        if self.partial_images is None or self.partial_images <= 0:
-            return 0.0
-
-        return min(1.0, partial_image_index / self.partial_images)
-
-    async def file_citation_to_annotation(
-        self, file_citation: AnnotationFileCitation
-    ) -> Annotation | None:
-        """Convert a Responses API file citation into an assistant message annotation."""
-        filename = file_citation.filename
-        if not filename:
-            return None
-
-        return Annotation(
-            source=FileSource(filename=filename, title=filename),
-            index=file_citation.index,
-        )
-
-    async def container_file_citation_to_annotation(
-        self, container_file_citation: AnnotationContainerFileCitation
-    ) -> Annotation | None:
-        """Convert a Responses API container file citation into an assistant message annotation."""
-        filename = container_file_citation.filename
-        if not filename:
-            return None
-
-        return Annotation(
-            source=FileSource(filename=filename, title=filename),
-            index=container_file_citation.end_index,
-        )
-
-    async def url_citation_to_annotation(
-        self, url_citation: AnnotationURLCitation
-    ) -> Annotation | None:
-        """Convert a Responses API URL citation into an assistant message annotation."""
-        return Annotation(
-            source=URLSource(url=url_citation.url, title=url_citation.title),
-            index=url_citation.end_index,
-        )
-
-
 _DEFAULT_RESPONSE_STREAM_CONVERTER = ResponseStreamConverter()
 
 
@@ -616,9 +286,7 @@ def _reviewed_text_message(
     if not text:
         return None
 
-    # A tool can produce the final output, or the provider can omit a real ID.
-    # Reuse a provider ID only when its message actually contains the reviewed text.
-    item_id = None
+    # A tool can produce the final output. Only borrow phase from a matching message.
     phase = None
     if result.new_items and isinstance(result.new_items[-1], MessageOutputItem):
         item = result.new_items[-1].raw_item
@@ -630,10 +298,8 @@ def _reviewed_text_message(
             and item.content[0].text == text
         ):
             phase = message_phase
-            if item.id != _CHAT_COMPLETIONS_PLACEHOLDER_ID:
-                item_id = item.id
     return AssistantMessageItem(
-        id=item_id or context.generate_id("message"),
+        id=context.generate_id("message"),
         thread_id=context.thread.id,
         phase=phase,
         created_at=datetime.now(UTC),
@@ -647,7 +313,7 @@ async def stream_agent_response(
     *,
     converter: ResponseStreamConverter = _DEFAULT_RESPONSE_STREAM_CONVERTER,
     delivery: Literal["streaming", "reviewed_text"] = "streaming",
-) -> AsyncGenerator[ResponderEvent]:
+) -> AsyncGenerator[_RunEvent]:
     """
     Convert a streamed Agents SDK run into ChatKit thread stream events.
 
@@ -717,12 +383,9 @@ async def stream_agent_response(
                 yield ThreadItemDoneEvent(item=message)
             return
         if (request := context._client_tool_request) is not None:
-            item_id = request.item_id
-            if not item_id or item_id == _CHAT_COMPLETIONS_PLACEHOLDER_ID:
-                item_id = context.generate_id("tool_call")
             yield ClientToolRequest(
                 item=ClientToolCallItem(
-                    id=item_id,
+                    id=context.generate_id("tool_call"),
                     thread_id=context.thread.id,
                     name=request.name,
                     arguments=request.arguments,
@@ -747,140 +410,12 @@ async def stream_agent_response(
         raise
 
 
-async def resume_agent_response[TContext](
-    context: AgentContext[TContext],
-    agent: Agent[AgentContext[TContext]],
-    checkpoint: ApprovalCheckpoint,
-    decisions: Mapping[str, bool],
-    *,
-    run_config: RunConfig | None = None,
-    session: Session | None = None,
-    converter: ResponseStreamConverter = _DEFAULT_RESPONSE_STREAM_CONVERTER,
-) -> AsyncGenerator[ResponderEvent]:
-    """Apply tool approval decisions and stream the run with its saved delivery mode.
-
-    Authorize the reviewer in your app and call ChatKitServer.resume_approval
-    to claim the checkpoint and admit the continuation. In the resulting
-    ApprovalTurn, pass the claimed checkpoint and decisions to this helper
-    with the original agent definition and a fresh AgentContext. Decisions
-    are keyed by the checkpoint's pending review IDs.
-    """
-    state = await restore_approval_checkpoint(agent, context, checkpoint, decisions)
-    result = Runner.run_streamed(agent, state, run_config=run_config, session=session)
-    async with aclosing(
-        stream_agent_response(
-            context, result, converter=converter, delivery=checkpoint.delivery
-        )
-    ) as events:
-        async for event in events:
-            yield event
-
-
-@dataclass(frozen=True, slots=True)
-class AgentResponder[TContext]:
-    """Run an Agents SDK agent as a ChatKit responder.
-
-    Bind it to the server's conversation store. Turnspan loads scoped history
-    for a new run, resumes the native run for a browser callback or approved
-    review, and closes the provider stream when the response ends.
-
-    The application configures its agent, tool permissions, and review
-    authorization. Use a custom responder for widget actions or custom
-    provider-managed conversation routing.
-    """
-
-    agent: Agent[AgentContext[TContext]]
-    _: KW_ONLY
-    history_limit: int = 20
-    input_converter: ThreadItemConverter | None = None
-    stream_converter: ResponseStreamConverter = _DEFAULT_RESPONSE_STREAM_CONVERTER
-    run_config: RunConfig | None = None
-    delivery: Literal["streaming", "reviewed_text"] = "streaming"
-    client_tool_continuation: Literal["local", "responses"] = "local"
-
-    def __post_init__(self) -> None:
-        if self.history_limit < 1:
-            raise ValueError("The agent history limit must be positive.")
-
-    def bind(
-        self, store: ThreadStore[TContext]
-    ) -> Callable[[Turn[TContext]], AsyncGenerator[ResponderEvent]]:
-        """Return the server callback that reads history from this store."""
-        return partial(self._respond, store)
-
-    async def _respond(
-        self, store: ThreadStore[TContext], turn: Turn[TContext]
-    ) -> AsyncGenerator[ResponderEvent]:
-        if isinstance(turn.input, WidgetActionTurn):
-            raise InvalidOperationError(
-                "Configure an application widget action handler."
-            )
-        delivery = (
-            turn.input.checkpoint.delivery
-            if isinstance(turn.input, ApprovalTurn)
-            else self.delivery
-        )
-        context = AgentContext[TContext](
-            thread=turn.thread,
-            store=store,
-            request_context=turn.context,
-            resume_from=None,
-        )
-        context._client_tools_allowed = delivery == "streaming"
-        context._client_tool_continuation = self.client_tool_continuation
-        if isinstance(turn.input, ApprovalTurn):
-            response = resume_agent_response(
-                context,
-                self.agent,
-                turn.input.checkpoint,
-                turn.input.decisions,
-                run_config=self.run_config,
-                converter=self.stream_converter,
-            )
-        else:
-            run_input: ClientToolRunInput
-            if isinstance(turn.input, ClientToolTurn):
-                if delivery != "streaming":
-                    raise InvalidOperationError(
-                        "Reviewed text delivery cannot continue a browser tool request."
-                    )
-                if turn.input.invocation.continuation_turn_id != turn.id:
-                    raise ValueError(
-                        "The browser tool continuation belongs to another turn."
-                    )
-                run_input = prepare_client_tool_run(turn.input)
-            else:
-                page = await store.load_thread_items(
-                    turn.thread.id,
-                    after=None,
-                    limit=self.history_limit,
-                    order="desc",
-                    context=turn.context,
-                )
-                history = list(reversed(page.data))
-                inputs = (
-                    await self.input_converter.to_agent_input(history)
-                    if self.input_converter is not None
-                    else await simple_to_agent_input(history)
-                )
-                run_input = {"input": inputs}
-            result = Runner.run_streamed(
-                self.agent, context=context, run_config=self.run_config, **run_input
-            )
-            response = stream_agent_response(
-                context, result, converter=self.stream_converter, delivery=delivery
-            )
-        async with aclosing(response) as events:
-            async for event in events:
-                yield event
-
-
 async def _stream_agent_response(
     context: AgentContext,
     events: AsyncIterator[StreamEvent | _EventWrapper],
     queue_iterator: _AsyncQueueIterator,
     converter: ResponseStreamConverter,
-) -> AsyncGenerator[ResponderEvent]:
+) -> AsyncGenerator[_RunEvent]:
     produced_items: set[str] = set()
     output = _StreamedOutput(context, converter, produced_items)
     streaming_thought: _StreamingThoughtTracker | None = None
@@ -1064,17 +599,3 @@ async def _stream_agent_response(
         yield PersistWorkflow(
             item=workflow, replace=workflow.id == context._resumed_workflow_id
         )
-
-
-async def accumulate_text[TWidget: Markdown | Text](
-    events: AsyncIterator[StreamEvent],
-    base_widget: TWidget,
-) -> AsyncIterator[TWidget]:
-    text = ""
-    yield base_widget
-    async for event in events:
-        if event.type == "raw_response_event":
-            if event.data.type == "response.output_text.delta":
-                text += event.data.delta
-                yield base_widget.model_copy(update={"value": text})
-    yield base_widget.model_copy(update={"value": text, "streaming": False})

@@ -1,11 +1,11 @@
 from uuid import uuid4
 
-from chatkit.attachments import ReadyAttachment
-from chatkit.models import Attachment, ThreadMetadata
-from chatkit.sqlite import SQLiteThreadStore
-from chatkit.store import ThreadStore
-from chatkit.turns import TurnOutcome
 from tests._types import RequestContext
+from turnspan.attachments import ReadyAttachment
+from turnspan.models import Attachment, ThreadMetadata
+from turnspan.sqlite import SQLiteThreadStore
+from turnspan.store import ThreadStore
+from turnspan.turns import TurnOutcome
 
 
 class SQLiteStore(SQLiteThreadStore[RequestContext]):

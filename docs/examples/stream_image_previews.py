@@ -1,19 +1,15 @@
-from collections.abc import AsyncGenerator
-from contextlib import aclosing
+"""Configure progressive previews for an agent with an image generation tool."""
 
-from agents import RunResultStreaming
+from agents import Agent
 
-from chatkit.agents import AgentContext, ResponseStreamConverter, stream_agent_response
-from chatkit.turns import ResponderEvent
+from turnspan.agents import AgentContext, ResponseStreamConverter
+from turnspan.server import Server
+from turnspan.store import ThreadStore
 
 
-async def stream_image_previews[TContext](
-    agent_context: AgentContext[TContext],
-    result: RunResultStreaming,
-    converter: ResponseStreamConverter,
-) -> AsyncGenerator[ResponderEvent]:
-    async with aclosing(
-        stream_agent_response(agent_context, result, converter=converter)
-    ) as events:
-        async for event in events:
-            yield event
+def image_server[TContext](
+    agent: Agent[AgentContext[TContext]], store: ThreadStore[TContext]
+) -> Server[TContext]:
+    return Server(
+        agent, store=store, stream_converter=ResponseStreamConverter(partial_images=3)
+    )

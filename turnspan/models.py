@@ -384,7 +384,7 @@ class AttachmentBase(BaseModel):
     metadata: dict[str, Any] | None = None
     """
     Integration-only metadata stored with the attachment. Ignored by ChatKit and not
-    returned in ChatKitServer responses. If you serialize attachments from a custom
+    returned in server responses. If you serialize attachments from a custom
     direct-upload endpoint and want to omit this field, pass context={"exclude_metadata": True}.
     """
 

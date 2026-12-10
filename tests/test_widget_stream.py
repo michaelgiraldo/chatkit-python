@@ -4,17 +4,17 @@ from typing import Any, Literal
 
 import pytest
 
-from chatkit.events import (
+from turnspan.events import (
     ThreadItemAddedEvent,
     ThreadItemDoneEvent,
     ThreadItemUpdatedEvent,
     WidgetRootUpdated,
     WidgetStreamingTextValueDelta,
 )
-from chatkit.models import ThreadMetadata, WidgetItem
-from chatkit.widget_models import WidgetComponent, WidgetRoot
-from chatkit.widget_stream import diff_widget, stream_widget
-from chatkit.widgets import (
+from turnspan.models import ThreadMetadata, WidgetItem
+from turnspan.widget_models import WidgetComponent, WidgetRoot
+from turnspan.widget_stream import diff_widget, stream_widget
+from turnspan.widgets import (
     Card,
     Markdown,
     Text,

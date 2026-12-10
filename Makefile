@@ -45,7 +45,7 @@ wheel-check:
 	$(UV) run --no-project --isolated python scripts/check-release.py --working-tree --imports-only
 
 demo:
-	$(UV) run $(UV_LOCK_ARGS) --isolated --no-dev --group demo --extra fastapi uvicorn docs.examples.quickstart:app --host 127.0.0.1 --port $(DEMO_PORT)
+	$(UV) run $(UV_LOCK_ARGS) --isolated --no-dev --group demo --extra fastapi --extra sqlite uvicorn docs.examples.quickstart:app --host 127.0.0.1 --port $(DEMO_PORT)
 
 browser-install:
 	$(UV) run $(UV_LOCK_ARGS) --isolated --no-dev --group browser playwright install chromium

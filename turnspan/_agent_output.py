@@ -94,18 +94,16 @@ class _StreamedOutput:
         self._context = context
         self._converter = converter
         self._produced_items = produced_items
-        self._synthetic_ids: dict[int, str] = {}
+        self._message_ids: dict[tuple[str, int], str] = {}
         self._message_phases: dict[str, AssistantMessagePhase] = {}
         self._annotations: Counter[tuple[str, int]] = Counter()
-        self._images: dict[str, GeneratedImageItem] = {}
+        self._images: dict[tuple[str, int], GeneratedImageItem] = {}
 
     def _message_id(self, item_id: str, output_index: int) -> str:
-        # Chat Completions streams a placeholder. Keep one store ID until this item completes.
-        if item_id != _CHAT_COMPLETIONS_PLACEHOLDER_ID:
-            return item_id
-        if output_index not in self._synthetic_ids:
-            self._synthetic_ids[output_index] = self._context.generate_id("message")
-        return self._synthetic_ids[output_index]
+        key = (item_id, output_index)
+        if key not in self._message_ids:
+            self._message_ids[key] = self._context.generate_id("message")
+        return self._message_ids[key]
 
     async def _message(
         self, item: ResponseOutputMessage, output_index: int, *, done: bool
@@ -115,8 +113,7 @@ class _StreamedOutput:
         if done:
             initial_phase = self._message_phases.pop(item_id, None)
             phase = phase or initial_phase
-            if item.id == _CHAT_COMPLETIONS_PLACEHOLDER_ID:
-                del self._synthetic_ids[output_index]
+            del self._message_ids[item.id, output_index]
         elif phase is not None:
             self._message_phases[item_id] = phase
         self._produced_items.add(item_id)
@@ -148,7 +145,7 @@ class _StreamedOutput:
                     created_at=datetime.now(UTC),
                     image=None,
                 )
-                self._images[event.item.id] = image
+                self._images[event.item.id, event.output_index] = image
                 self._produced_items.add(image.id)
                 return ThreadItemAddedEvent(item=image)
 
@@ -156,21 +153,23 @@ class _StreamedOutput:
             if event.item.type == "message":
                 return await self._message(event.item, event.output_index, done=True)
             if event.item.type == "image_generation_call":
-                image = self._images.pop(event.item.id, None)
+                image = self._images.pop((event.item.id, event.output_index), None)
                 if image is not None and event.item.result:
                     url = await self._converter.base64_image_to_url(
-                        image_id=event.item.id, base64_image=event.item.result
+                        image_id=image.id, base64_image=event.item.result
                     )
                     return ThreadItemDoneEvent(
                         item=image.model_copy(
-                            update={"image": GeneratedImage(id=event.item.id, url=url)}
+                            update={"image": GeneratedImage(id=image.id, url=url)}
                         )
                     )
 
         elif event.type == "response.image_generation_call.partial_image":
-            if (image := self._images.get(event.item_id)) is not None:
+            if (
+                image := self._images.get((event.item_id, event.output_index))
+            ) is not None:
                 url = await self._converter.base64_image_to_url(
-                    image_id=event.item_id,
+                    image_id=image.id,
                     base64_image=event.partial_image_b64,
                     partial_image_index=event.partial_image_index,
                 )
@@ -180,7 +179,7 @@ class _StreamedOutput:
                 return ThreadItemUpdatedEvent(
                     item_id=image.id,
                     update=GeneratedImageUpdated(
-                        image=GeneratedImage(id=event.item_id, url=url),
+                        image=GeneratedImage(id=image.id, url=url),
                         progress=progress,
                     ),
                 )

@@ -6,8 +6,13 @@ from typing import Any, cast
 
 import pytest
 
-from chatkit.errors import ErrorCode
-from chatkit.events import (
+from tests._types import RequestContext
+from tests.helpers.server import (
+    DEFAULT_CONTEXT,
+    make_server,
+)
+from turnspan.errors import ErrorCode
+from turnspan.events import (
     AssistantMessageContentPartTextDelta,
     ProgressUpdateEvent,
     ThreadItemAddedEvent,
@@ -16,7 +21,7 @@ from chatkit.events import (
     ThreadStreamEvent,
     WorkflowTaskAdded,
 )
-from chatkit.models import (
+from turnspan.models import (
     AssistantMessageContent,
     AssistantMessageItem,
     CustomTask,
@@ -29,28 +34,23 @@ from chatkit.models import (
     Workflow,
     WorkflowItem,
 )
-from chatkit.requests import (
+from turnspan.requests import (
     ItemFeedbackParams,
     ItemsFeedbackReq,
     ThreadCreateParams,
     ThreadsCreateReq,
 )
-from chatkit.server import StreamingResult
-from chatkit.store import (
+from turnspan.server import StreamingResult
+from turnspan.store import (
     NotFoundError,
     StoreItemType,
     default_generate_id,
 )
-from chatkit.turns import (
+from turnspan.turns import (
     Turn,
 )
-from chatkit.widget_stream import stream_widget
-from chatkit.widgets import Card, Text
-from tests._types import RequestContext
-from tests.helpers.server import (
-    DEFAULT_CONTEXT,
-    make_server,
-)
+from turnspan.widget_stream import stream_widget
+from turnspan.widgets import Card, Text
 
 
 async def test_stream_cancellation_persists_pending_assistant_message_and_hidden_context():

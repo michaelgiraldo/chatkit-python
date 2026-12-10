@@ -5,7 +5,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from .errors import InvalidOperationError, UnsupportedOperationError
+from .memory import ModelHistory
 from .models import (
+    AssistantMessageItem,
     ClientToolCallItem,
     Page,
     StructuredInputItem,
@@ -13,7 +15,9 @@ from .models import (
     ThreadMetadata,
     ThreadStatus,
     UserMessageItem,
+    WidgetItem,
 )
+from .operations import StructuredInputSubmission
 from .turns import (
     ApprovalCheckpoint,
     ApprovalTurn,
@@ -24,6 +28,7 @@ from .turns import (
 
 if TYPE_CHECKING:
     from .attachments import ReadyAttachment
+    from .widget_models import WidgetRoot
 
 StoreItemType = Literal[
     "thread",
@@ -160,9 +165,74 @@ class ThreadStore[TContext = Any](ABC):
         return default_generate_id(item_type)
 
     @abstractmethod
+    async def load_model_history(
+        self,
+        thread_id: str,
+        turn_id: str,
+        context: TContext,
+        *,
+        max_exchanges: int | None,
+    ) -> ModelHistory:
+        """Read the committed parent exchanges for this scoped running turn.
+
+        A zero limit returns only the last stored Responses ID. A retry must
+        restore the original message's parent before the successor can start.
+        """
+        raise UnsupportedOperationError("Native model history is unavailable.")
+
+    @abstractmethod
+    async def stage_model_exchange(
+        self, thread_id: str, turn_id: str, exchange: ModelHistory, context: TContext
+    ) -> None:
+        """Stage a complete exchange for the current running turn.
+
+        Publish it atomically with successful completion. Discard staged data
+        on cancellation, failure or supersession. Delete it with its thread.
+        """
+        raise UnsupportedOperationError("Native model history is unavailable.")
+
+    @abstractmethod
+    async def commit_model_reply(
+        self,
+        thread_id: str,
+        turn_id: str,
+        item: AssistantMessageItem,
+        exchange: ModelHistory,
+        context: TContext,
+        *,
+        finish_turn: bool,
+    ) -> None:
+        """Atomically persist a completed native reply and its private model exchange.
+
+        Require the scoped current running turn. Settle it in the same transaction
+        when requested. A widget action can keep its turn open for further work
+        after its embedded agent has produced a complete reply.
+        """
+        raise UnsupportedOperationError("Atomic native replies are unavailable.")
+
+    @abstractmethod
     async def load_thread(self, thread_id: str, context: TContext) -> ThreadMetadata:
         """Load thread metadata or raise `NotFoundError` if it is unavailable."""
         pass
+
+    async def load_widget_for_action(
+        self, thread_id: str, item_id: str, context: TContext
+    ) -> tuple[WidgetItem, str | None]:
+        """Read a scoped widget and its revision together for an action."""
+        raise UnsupportedOperationError("Widget actions with a sender are unavailable.")
+
+    async def replace_widget_if_current(
+        self,
+        thread_id: str,
+        item_id: str,
+        widget: WidgetRoot,
+        context: TContext,
+        *,
+        expected_revision: str | None,
+        turn_id: str | None = None,
+    ) -> tuple[WidgetItem, str]:
+        """Save a new widget root only if its revision and optional turn still match."""
+        raise UnsupportedOperationError("Durable widget replacements are unavailable.")
 
     @abstractmethod
     async def begin_turn(
@@ -316,7 +386,8 @@ class ThreadStore[TContext = Any](ABC):
         context: TContext,
         *,
         next_turn_id: str | None = None,
-    ) -> None:
+        submission: StructuredInputSubmission | None = None,
+    ) -> str | None:
         """Atomically complete the pending form if it still matches `expected`.
 
         Record which turn issued a form. If a different turn is ACCEPTED or
@@ -341,7 +412,10 @@ class ThreadStore[TContext = Any](ABC):
         reads before returning. Atomically cancel any pending client tool
         callback and retain its status. A store can commit a visibility
         boundary and reclaim the inactive records separately.
-        When `next_turn_id` is provided, accept that turn in the same transaction.
+        Fence the previous owner and restore the original private model parent
+        in the same transaction. Before accepting `next_turn_id`, require every
+        attachment on the selected message to remain ready and bound to this
+        thread under the caller. A rejected retry must leave the branch intact.
 
         Raise `NotFoundError` for an unavailable target and `ConflictError`
         when the target is not a user message.
@@ -392,7 +466,10 @@ class ClientToolThreadStore[TContext = Any](ThreadStore[TContext]):
         """Find and claim the exact pending callback in a single transaction.
 
         Scope the thread and item to the caller. Save the completed item and
-        accepted successor together and return their execution context.
+        accepted successor together and return their execution context. An identical
+        result returns the original invocation and its continuation_turn_id,
+        including after restart. A different result conflicts. A lost response
+        leaves an accepted successor available to start exactly once.
         """
         pass
 

@@ -818,21 +818,16 @@ name = "openai-chatkit"
 version = "1.6.6+turnspan.14"
 source = { editable = "." }
 dependencies = [
+    { name = "openai" },
+    { name = "openai-agents" },
     { name = "pydantic" },
 ]
 
 [package.optional-dependencies]
-agents = [
-    { name = "openai" },
-    { name = "openai-agents" },
-]
 fastapi = [
     { name = "anyio" },
     { name = "fastapi" },
     { name = "starlette" },
-]
-openai = [
-    { name = "openai" },
 ]
 sqlite = [
     { name = "anyio" },
@@ -875,13 +870,12 @@ requires-dist = [
     { name = "anyio", marker = "extra == 'sqlite'", specifier = ">=4.16.0,<5" },
     { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.165.0,<1" },
     { name = "jinja2", marker = "extra == 'templates'", specifier = ">=3.1.6,<4" },
-    { name = "openai", marker = "extra == 'agents'", specifier = ">=3.57.0,<4" },
-    { name = "openai", marker = "extra == 'openai'", specifier = ">=3.57.0,<4" },
-    { name = "openai-agents", marker = "extra == 'agents'", specifier = ">=0.27.0,<0.28" },
+    { name = "openai", specifier = ">=3.57.0,<4" },
+    { name = "openai-agents", specifier = ">=0.27.0,<0.28" },
     { name = "pydantic", specifier = ">=2.14.4,<3" },
     { name = "starlette", marker = "extra == 'fastapi'", specifier = ">=1.10.0,<2" },
 ]
-provides-extras = ["openai", "agents", "fastapi", "sqlite", "templates"]
+provides-extras = ["fastapi", "sqlite", "templates"]
 
 [package.metadata.requires-dev]
 browser = [

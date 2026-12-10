@@ -3,7 +3,10 @@ import json
 import httpx2
 from fastapi.testclient import TestClient
 
-from chatkit.events import (
+from docs.examples import model_quickstart, quickstart
+from tests.helpers.provider import mock_client, responses_stream
+from tests.helpers.server import decode_event
+from turnspan.events import (
     AssistantMessageContentPartTextDelta,
     ThreadCreatedEvent,
     ThreadItemDoneEvent,
@@ -11,10 +14,7 @@ from chatkit.events import (
     ThreadItemUpdatedEvent,
     ThreadStreamEvent,
 )
-from chatkit.models import AssistantMessageItem
-from docs.examples import model_quickstart, quickstart
-from tests.helpers.provider import mock_client, responses_stream
-from tests.helpers.server import decode_event
+from turnspan.models import AssistantMessageItem
 
 
 def _message(text: str) -> dict:

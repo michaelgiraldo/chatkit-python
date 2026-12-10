@@ -19,7 +19,7 @@ from .errors import (
 from .events import ThreadStreamEvent
 from .protocol import encode_message, encode_sse, parse_request
 from .requests import ChatKitReq
-from .server import ChatKitServer, StreamingResult
+from .server import Server, StreamingResult
 from .store import ConflictError, NotFoundError
 
 
@@ -138,7 +138,7 @@ def invalid_request_response(error: InvalidRequestError) -> JSONResponse:
 
 
 async def process_request[TContext](
-    server: ChatKitServer[TContext],
+    server: Server[TContext],
     request: Request,
     context: TContext,
 ) -> Response:
@@ -156,7 +156,7 @@ async def process_request[TContext](
 
 
 async def process_operation[TContext](
-    server: ChatKitServer[TContext],
+    server: Server[TContext],
     operation: ChatKitReq,
     context: TContext,
 ) -> Response:

@@ -5,23 +5,11 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from threading import Barrier, Event, get_ident
 from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 from anyio import CancelScope
 
-from chatkit.errors import UnsupportedOperationError
-from chatkit.models import (
-    AssistantMessageItem,
-    ClientToolCallItem,
-    InferenceOptions,
-    StructuredInputItem,
-    ThreadMetadata,
-    UserMessageItem,
-)
-from chatkit.sqlite import SQLiteThreadStore
-from chatkit.store import ConflictError, NotFoundError, ThreadStore
-from chatkit.store_checks import check_client_tool_store, check_thread_store
-from chatkit.turns import ClientToolContinuation, TurnOutcome, TurnState
 from tests._types import RequestContext
 from tests.helpers.mock_store import SQLiteStore, seed_thread
 from tests.helpers.storage_contract import (
@@ -32,6 +20,19 @@ from tests.helpers.storage_contract import (
     make_thread,
     tool_invocation,
 )
+from turnspan.errors import UnsupportedOperationError
+from turnspan.models import (
+    AssistantMessageItem,
+    ClientToolCallItem,
+    InferenceOptions,
+    StructuredInputItem,
+    ThreadMetadata,
+    UserMessageItem,
+)
+from turnspan.sqlite import SQLiteThreadStore
+from turnspan.store import ConflictError, NotFoundError, ThreadStore
+from turnspan.store_checks import check_client_tool_store, check_thread_store
+from turnspan.turns import ClientToolContinuation, TurnOutcome, TurnState
 
 
 class TestSqliteStore(ThreadStoreContract, AttachmentRecordStoreContract):
@@ -270,10 +271,44 @@ async def test_cancelled_sqlite_claim_preserves_committed_callback(
         thread.id, pending.id, DEFAULT_CONTEXT
     )
     assert invocation.continuation_turn_id == "claimed"
-    expected = TurnState.SUPERSEDED if supersede else TurnState.ABANDONED
+    expected = TurnState.SUPERSEDED if supersede else TurnState.ACCEPTED
     assert await peer.load_turn_state(thread.id, "claimed", DEFAULT_CONTEXT) is expected
     if supersede:
         await peer.require_current_turn(thread.id, "newer", DEFAULT_CONTEXT)
+
+
+@pytest.mark.asyncio
+async def test_callback_replay_compares_scoped_json_results(tmp_path: Path):
+    thread = make_thread()
+    path = tmp_path / "receipt.sqlite"
+    store = SQLiteThreadStore[RequestContext](path)
+    await store.begin_turn(thread.id, "parent", DEFAULT_CONTEXT, create_thread=thread)
+    await store.start_turn(thread.id, "parent", DEFAULT_CONTEXT)
+    pending = ClientToolCallItem(
+        id="tool",
+        thread_id=thread.id,
+        created_at=thread.created_at,
+        name="choose",
+        arguments={},
+    )
+    await store.register_client_tool_call(
+        thread.id, pending, tool_invocation(pending, "parent"), DEFAULT_CONTEXT
+    )
+    other = SQLiteThreadStore[RequestContext](path)
+
+    async def submit(payload, context=DEFAULT_CONTEXT):
+        return await other.claim_client_tool(
+            thread.id, "tool", payload, context, next_turn_id=str(uuid4())
+        )
+
+    left, right = await asyncio.gather(
+        submit({"x": [0, False], "y": "a"}), submit({"y": "a", "x": [0, False]})
+    )
+    assert left == right and left[2].continuation_turn_id is not None
+    with pytest.raises(ConflictError):
+        await submit({"x": [False, 0], "y": "a"})
+    with pytest.raises(NotFoundError):
+        await submit({"x": [0, False], "y": "a"}, ALTERNATIVE_CONTEXT)
 
 
 @pytest.mark.asyncio
@@ -331,11 +366,23 @@ async def test_store_checks_isolate_requests_from_the_same_visitor(
             assert context.turn_id == next_turn_id
 
         async def claim_pending_item(
-            self, thread_id, expected, replacement, context, *, next_turn_id=None
+            self,
+            thread_id,
+            expected,
+            replacement,
+            context,
+            *,
+            next_turn_id=None,
+            submission=None,
         ):
             await self.bind_claim(context, next_turn_id)
-            await super().claim_pending_item(
-                thread_id, expected, replacement, context, next_turn_id=next_turn_id
+            return await super().claim_pending_item(
+                thread_id,
+                expected,
+                replacement,
+                context,
+                next_turn_id=next_turn_id,
+                submission=submission,
             )
 
         async def claim_client_tool(
@@ -562,7 +609,7 @@ async def test_active_turn_accepts_only_its_own_form(form_store, write):
         await reader.claim_pending_item(
             thread.id, current, answer, context, next_turn_id="reply"
         )
-        is None
+        == "reply"
     )
     assert await reader.load_item(thread.id, current.id, context) == answer
     assert (

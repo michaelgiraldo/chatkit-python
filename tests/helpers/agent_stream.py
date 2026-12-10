@@ -1,7 +1,8 @@
 """Synthetic SDK event stream and ChatKit context setup for adapter tests."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from contextlib import aclosing
 from datetime import datetime
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
@@ -15,15 +16,24 @@ from agents import (
     OutputGuardrail,
     OutputGuardrailResult,
     OutputGuardrailTripwireTriggered,
+    RunConfig,
+    Runner,
     RunResultStreaming,
+    Session,
     StreamEvent,
 )
 
-from chatkit.models import (
+from turnspan._agent_checkpoints import restore_approval_checkpoint
+from turnspan._agent_stream import (
+    _DEFAULT_RESPONSE_STREAM_CONVERTER,
+    stream_agent_response,
+)
+from turnspan.agents import AgentContext, ResponseStreamConverter
+from turnspan.models import (
     Page,
     Thread,
 )
-from chatkit.turns import ResponderEvent
+from turnspan.turns import ApprovalCheckpoint, _RunEvent
 
 
 def make_thread_and_store() -> tuple[Thread, Mock]:
@@ -91,6 +101,28 @@ class RunResult(RunResultStreaming):
 
 
 async def all_events(
-    events: AsyncIterator[ResponderEvent],
-) -> list[ResponderEvent]:
+    events: AsyncIterator[_RunEvent],
+) -> list[_RunEvent]:
     return [event async for event in events]
+
+
+async def resume_agent_response[TContext](
+    context: AgentContext[TContext],
+    agent: Agent[AgentContext[TContext]],
+    checkpoint: ApprovalCheckpoint,
+    decisions: Mapping[str, bool],
+    *,
+    run_config: RunConfig | None = None,
+    session: Session | None = None,
+    converter: ResponseStreamConverter = _DEFAULT_RESPONSE_STREAM_CONVERTER,
+) -> AsyncGenerator[_RunEvent]:
+    """Exercise the SDK checkpoint adapter in isolation from server admission."""
+    state = await restore_approval_checkpoint(agent, context, checkpoint, decisions)
+    result = Runner.run_streamed(agent, state, run_config=run_config, session=session)
+    async with aclosing(
+        stream_agent_response(
+            context, result, converter=converter, delivery=checkpoint.delivery
+        )
+    ) as events:
+        async for event in events:
+            yield event

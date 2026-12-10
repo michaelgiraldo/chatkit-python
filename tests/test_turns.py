@@ -7,21 +7,25 @@ from unittest.mock import Mock
 
 import pytest
 
-from chatkit.errors import UnsupportedOperationError
-from chatkit.events import (
+from tests._types import RequestContext
+from tests.helpers.mock_store import SQLiteStore
+from tests.helpers.server import DEFAULT_CONTEXT
+from tests.helpers.turn_server import RecordingServer, create_thread
+from turnspan.errors import UnsupportedOperationError
+from turnspan.events import (
     ErrorEvent,
     ThreadItemAddedEvent,
     ThreadItemDoneEvent,
     ThreadStreamEvent,
 )
-from chatkit.models import (
+from turnspan.models import (
     AssistantMessageContent,
     AssistantMessageItem,
     ClientToolCallItem,
     StructuredInputFreeform,
     StructuredInputItem,
 )
-from chatkit.requests import (
+from turnspan.requests import (
     ClientToolCallbackResult,
     StructuredInputAnswerSubmission,
     StructuredInputSubmission,
@@ -36,18 +40,17 @@ from chatkit.requests import (
     ThreadsUpdateReq,
     ThreadUpdateParams,
 )
-from chatkit.server import StreamingResult
-from chatkit.store import (
+from turnspan.server import StreamingResult
+from turnspan.store import (
     ClientToolThreadStore,
     ConflictError,
     NotFoundError,
     ThreadStore,
 )
-from chatkit.turns import (
+from turnspan.turns import (
     ClientToolInvocation,
     ClientToolRequest,
     ClientToolTurn,
-    ResponderEvent,
     RetryTurn,
     StructuredInputTurn,
     TextReply,
@@ -55,11 +58,8 @@ from chatkit.turns import (
     TurnOutcome,
     TurnState,
     UserMessageTurn,
+    _RunEvent,
 )
-from tests._types import RequestContext
-from tests.helpers.mock_store import SQLiteStore
-from tests.helpers.server import DEFAULT_CONTEXT
-from tests.helpers.turn_server import RecordingServer, create_thread
 
 
 def assistant_message(
@@ -98,7 +98,7 @@ def client_tool_callback(
 
 
 async def test_typed_turn_waits_for_client_tool_then_completes(tmp_path: Path):
-    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         if isinstance(turn.input, UserMessageTurn):
             yield client_tool_request(turn, "client-tool")
             return
@@ -138,7 +138,7 @@ async def test_typed_turn_waits_for_client_tool_then_completes(tmp_path: Path):
 
 
 async def test_client_tool_routes_only_the_exact_active_item(tmp_path: Path):
-    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         if isinstance(turn.input, UserMessageTurn):
             yield client_tool_request(turn, f"tool-{turn.input.message.id}")
             yield ThreadItemDoneEvent(
@@ -200,7 +200,7 @@ async def test_accepting_a_turn_fences_the_older_responder_before_the_new_stream
     release_old_responder = asyncio.Event()
     new_reply = "new-reply"
 
-    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         if turn.id == first.turn_id:
             old_responder_started.set()
             await release_old_responder.wait()
@@ -265,60 +265,97 @@ async def test_accepting_a_turn_fences_the_older_responder_before_the_new_stream
     assert final_items[-1].id == new_reply
 
 
-async def test_callback_accepted_before_stream_can_be_abandoned_but_not_replayed(
-    tmp_path: Path,
+@pytest.mark.parametrize("kind", ["callback", "form"])
+async def test_accepted_browser_submission_recovers_across_restart_once(
+    tmp_path: Path, kind: str, monkeypatch: pytest.MonkeyPatch
 ):
-    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
-        assert isinstance(turn.input, UserMessageTurn)
-        yield client_tool_request(turn, "example-tool")
+    started, finish = asyncio.Event(), asyncio.Event()
 
-    server = RecordingServer(tmp_path, respond)
-    await server.consume(create_thread())
-    (initial,) = server.received
-    callback = client_tool_callback(
-        initial.thread.id, "example-tool", "retained result"
-    )
-    stream = await server.open_stream(callback)
-    assert stream.turn_id is not None
-    assert (
-        await server.store.load_turn_state(
-            initial.thread.id, stream.turn_id, DEFAULT_CONTEXT
-        )
-        is TurnState.ACCEPTED
-    )
-    with pytest.raises(ConflictError):
-        await server.open_stream(callback)
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
+        if isinstance(turn.input, UserMessageTurn):
+            if kind == "callback":
+                yield client_tool_request(turn, "input")
+            else:
+                yield ThreadItemDoneEvent(
+                    item=StructuredInputItem(
+                        id="input",
+                        thread_id=turn.thread.id,
+                        created_at=turn.input.message.created_at,
+                        inputs=[StructuredInputFreeform(id="color", question="Color?")],
+                    )
+                )
+        else:
+            started.set()
+            await finish.wait()
+            yield TextReply("Saved.")
 
-    await stream.aclose()
-    await stream.aclose()
-    assert (
-        await server.store.load_turn_state(
-            initial.thread.id, stream.turn_id, DEFAULT_CONTEXT
+    first = RecordingServer(tmp_path, respond)
+    await first.consume(create_thread())
+    (initial,) = first.received
+    thread_id = initial.thread.id
+
+    def submit(value: str):
+        if kind == "callback":
+            return client_tool_callback(thread_id, "input", {"color": value})
+        return ThreadsAddStructuredInputReq(
+            params=ThreadAddStructuredInputParams(
+                thread_id=thread_id,
+                item_id="input",
+                input=StructuredInputSubmission(
+                    answers={"color": StructuredInputAnswerSubmission(values=[value])}
+                ),
+            )
         )
-        is TurnState.ABANDONED
+
+    # Lost connection before reading a single frame. Nothing has executed.
+    abandoned_request = await first.open_stream(submit("blue"))
+    successor = abandoned_request.turn_id
+    await abandoned_request.aclose()
+    assert abandoned_request.final_state is TurnState.ACCEPTED
+    assert first.received == [initial]
+
+    async def failed_start(*args):
+        raise ConflictError("Temporary start failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(first.store, "start_turn", failed_start)
+        retryable = await first.open_stream(submit("blue"))
+        with pytest.raises(ConflictError, match="Temporary start failure"):
+            await anext(aiter(retryable))
+        assert retryable.final_state is TurnState.ACCEPTED
+
+    reopened = RecordingServer(tmp_path, respond)
+    peer = RecordingServer(tmp_path, respond)
+    winning, duplicate = await asyncio.gather(
+        reopened.open_stream(submit("blue")), peer.open_stream(submit("blue"))
     )
-    assert await anext(stream, None) is None
-    assert server.received == [initial]
-    tool = await server.store.load_item(
-        initial.thread.id, "example-tool", DEFAULT_CONTEXT
-    )
-    assert isinstance(tool, ClientToolCallItem)
-    assert tool.status == "completed"
-    assert tool.output == "retained result"
-    assert isinstance(server.store, ClientToolThreadStore)
-    invocation = await server.store.load_client_tool_invocation(
-        initial.thread.id, tool.id, DEFAULT_CONTEXT
-    )
-    assert invocation.turn_id == initial.id
-    assert invocation.continuation_turn_id == stream.turn_id
+    assert winning.turn_id == duplicate.turn_id == successor
+
+    async def drain(stream):
+        return [event async for event in stream]
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        winner = tasks.create_task(drain(winning))
+        await started.wait()
+        assert await drain(duplicate) == []
+        assert duplicate.final_state is TurnState.RUNNING
+        finish.set()
+    assert winner.result() and winning.final_state is TurnState.COMPLETED
+
+    delivered = await peer.open_stream(submit("blue"))
+    assert delivered.turn_id == successor
+    assert await drain(delivered) == []
+    assert delivered.final_state is TurnState.COMPLETED
     with pytest.raises(ConflictError):
-        await server.open_stream(callback)
+        await peer.open_stream(submit("red"))
+    assert len(reopened.received) == 1
+    assert not peer.received
 
 
 async def test_pending_client_tool_can_resume_before_its_stream_finishes(
     tmp_path: Path,
 ):
-    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         if isinstance(turn.input, UserMessageTurn):
             yield client_tool_request(turn, "example-tool")
             yield ThreadItemDoneEvent(
@@ -352,8 +389,9 @@ async def test_pending_client_tool_can_resume_before_its_stream_finishes(
             for event in resumed_events
             if isinstance(event, ThreadItemDoneEvent)
         ] == ["resumed"]
-        with pytest.raises(ConflictError):
-            await server.open_stream(callback)
+        replay = await server.open_stream(callback)
+        assert [event async for event in replay] == []
+        assert replay.final_state is TurnState.COMPLETED
         assert await anext(first_stream, None) is None
 
     assert (
@@ -388,7 +426,7 @@ async def test_browser_item_alone_cannot_register_a_client_tool(tmp_path: Path):
 
 
 async def test_client_tool_requires_an_explicitly_capable_store(tmp_path: Path):
-    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         assert isinstance(turn.input, UserMessageTurn)
         yield client_tool_request(turn, "example-tool")
 
@@ -415,7 +453,7 @@ async def test_client_tool_requires_an_explicitly_capable_store(tmp_path: Path):
 async def test_interrupted_client_tool_handoff_cancels_the_callback(
     tmp_path: Path, end: str
 ):
-    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         assert isinstance(turn.input, UserMessageTurn)
         yield client_tool_request(turn, "example-tool")
         if end == "error_event":
@@ -467,7 +505,7 @@ async def test_disconnect_settles_in_flight_client_tool_registration(tmp_path: P
             started.set()
             await release.wait()
 
-    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         yield client_tool_request(turn, "example-tool")
 
     server = RecordingServer(tmp_path, respond)
@@ -491,7 +529,7 @@ async def test_disconnect_settles_in_flight_client_tool_registration(tmp_path: P
 
 
 async def test_typed_turn_distinguishes_form_submission_and_retry(tmp_path: Path):
-    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         if isinstance(turn.input, UserMessageTurn):
             yield ThreadItemDoneEvent(
                 item=StructuredInputItem(
@@ -556,7 +594,7 @@ async def test_typed_turn_distinguishes_form_submission_and_retry(tmp_path: Path
 async def test_concurrent_form_submissions_only_resume_once(
     tmp_path: Path, monkeypatch
 ):
-    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         if isinstance(turn.input, UserMessageTurn):
             yield ThreadItemDoneEvent(
                 item=StructuredInputItem(
@@ -614,7 +652,7 @@ async def test_turn_metadata_patch_does_not_overwrite_concurrent_title(tmp_path:
     started = asyncio.Event()
     renamed = asyncio.Event()
 
-    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         assert turn.thread.title is None
         started.set()
         await renamed.wait()
@@ -645,7 +683,7 @@ async def test_turn_metadata_patch_does_not_overwrite_concurrent_title(tmp_path:
 async def test_stream_close_reports_cancelled_after_partial_reply_save(tmp_path: Path):
     responder_closed = False
 
-    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         nonlocal responder_closed
         try:
             yield ThreadItemAddedEvent(
@@ -675,7 +713,7 @@ async def test_stream_close_reports_cancelled_after_partial_reply_save(tmp_path:
 async def test_close_after_user_message_reports_cancelled_before_respond(
     tmp_path: Path,
 ):
-    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         pytest.fail("The responder should not start")
         yield
 
@@ -698,7 +736,7 @@ async def test_close_after_user_message_reports_cancelled_before_respond(
 
 @pytest.mark.parametrize("raised", [False, True])
 async def test_stream_failure_reports_failed_once(tmp_path: Path, raised: bool):
-    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         if raised:
             raise RuntimeError("Synthetic responder failure")
         yield ErrorEvent(message="Synthetic responder failure")
@@ -724,7 +762,7 @@ async def test_accepting_a_local_successor_stops_an_idle_text_producer(tmp_path:
         finally:
             closed.set()
 
-    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         yield TextReply(slow_text() if not server.finished else "New text")
 
     server = RecordingServer(tmp_path, respond)

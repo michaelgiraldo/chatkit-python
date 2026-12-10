@@ -1,4 +1,4 @@
-"""Persist, filter, and deliver events from a turn responder."""
+"""Persist, filter, and deliver events from one turn."""
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
@@ -12,6 +12,7 @@ from ._stream import _closing_stream
 from .errors import CustomStreamError, ErrorCode, StreamError
 from .events import (
     ErrorEvent,
+    StreamOptions,
     StreamOptionsEvent,
     ThreadCreatedEvent,
     ThreadItemAddedEvent,
@@ -30,11 +31,13 @@ from .turns import (
     ClientToolRequest,
     PersistWorkflow,
     TurnState,
+    _CompletedModelReply,
     _ExecutionEvent,
+    _SavedWidget,
 )
 
 if TYPE_CHECKING:
-    from .server import ChatKitServer
+    from .server import Server
 
 _TRANSIENT_OWNERSHIP_CHECK_INTERVAL = 0.25
 
@@ -46,7 +49,7 @@ def stream_error_event(error: CustomStreamError | StreamError) -> ErrorEvent:
 
 
 async def deliver_turn_events[TContext](
-    server: ChatKitServer[TContext],
+    server: Server[TContext],
     thread: ThreadMetadata,
     turn_id: str,
     context: TContext,
@@ -56,7 +59,9 @@ async def deliver_turn_events[TContext](
 ) -> AsyncIterator[ThreadStreamEvent]:
     # Send initial stream options
     await server.store.require_current_turn(thread.id, turn_id, context)
-    yield StreamOptionsEvent(stream_options=server.get_stream_options(thread, context))
+    yield StreamOptionsEvent(
+        stream_options=StreamOptions(allow_cancel=server._allow_cancel)
+    )
 
     # Keep track of items that were streamed but not yet saved
     # so that we can persist them when the stream is cancelled.
@@ -92,6 +97,24 @@ async def deliver_turn_events[TContext](
                             continue
                         await handoffs.register(request)
                         event = ThreadItemDoneEvent(item=request.item)
+                    case _SavedWidget(item=item):
+                        event = ThreadItemReplacedEvent(item=item)
+                        pending_items.pop(item.id, None)
+                    case _CompletedModelReply(
+                        item=item, exchange=exchange, finish_turn=finish
+                    ):
+                        if stream_failed:
+                            continue
+                        await server.store.commit_model_reply(
+                            thread.id,
+                            turn_id,
+                            item,
+                            exchange,
+                            context,
+                            finish_turn=finish,
+                        )
+                        pending_items.pop(item.id, None)
+                        event = ThreadItemDoneEvent(item=item)
                     case ThreadItemDoneEvent():
                         await server.store.add_thread_item(
                             thread.id, event.item, context=context, turn_id=turn_id
@@ -147,7 +170,7 @@ async def deliver_turn_events[TContext](
                 if visible is not None:
                     yield visible
 
-        # Close the responder before committing WAITING, so no producer work
+        # Close the event producer before committing WAITING, so no producer work
         # from this turn remains after a reviewer can claim its checkpoint.
         if approval is not None:
             try:
@@ -169,16 +192,15 @@ async def deliver_turn_events[TContext](
     except asyncio.CancelledError, GeneratorExit:
         with suppress(NotFoundError, TurnSupersededError):
             await server.store.require_current_turn(thread.id, turn_id, context)
-            # The approval transaction may have committed during cancellation.
+            # A checkpoint or completed model reply may have committed during cancellation.
             if (
-                approval is None
-                or await server.store.load_turn_state(thread.id, turn_id, context)
+                await server.store.load_turn_state(thread.id, turn_id, context)
                 is TurnState.RUNNING
             ):
                 try:
                     await handoffs.cancel()
                 finally:
-                    await server.handle_stream_cancelled(
+                    await server._save_cancelled_turn(
                         thread, list(pending_items.values()), context, turn_id=turn_id
                     )
         raise

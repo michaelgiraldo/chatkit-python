@@ -2,22 +2,35 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from datetime import datetime
+from pathlib import Path
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from agents import RawResponsesStreamEvent, RunResultStreaming, StreamEvent
+from agents import (
+    Agent,
+    RawResponsesStreamEvent,
+    Runner,
+    RunResultStreaming,
+    StreamEvent,
+)
 from openai.types.responses import ResponseTextDeltaEvent
 
-from chatkit.agents import (
-    AgentContext,
-    ResponseStreamConverter,
-    _merge_generators,
-    stream_agent_response,
+from docs.examples.stream_image_previews import image_server
+from tests.helpers.mock_store import SQLiteStore
+from tests.helpers.server import DEFAULT_CONTEXT
+from turnspan._agent_stream import _merge_generators, stream_agent_response
+from turnspan.agents import AgentContext
+from turnspan.events import ProgressUpdateEvent, ThreadItemUpdatedEvent
+from turnspan.models import (
+    InferenceOptions,
+    Page,
+    ThreadMetadata,
+    UserMessageInput,
+    UserMessageTextContent,
 )
-from chatkit.events import ProgressUpdateEvent, ThreadItemUpdatedEvent
-from chatkit.models import Page, ThreadMetadata
-from docs.examples.stream_image_previews import stream_image_previews
+from turnspan.operations import CreateThread
+from turnspan.server import StreamingResult
 
 
 @pytest.mark.parametrize("exit", ["close", "cancel", "error", "exhaustion"])
@@ -73,6 +86,7 @@ async def test_merge_awaits_pending_read_cleanup(
 def _agent_context() -> AgentContext:
     thread = ThreadMetadata(id="example", created_at=datetime.now())
     store = Mock()
+    store.generate_item_id.return_value = "local-message"
     store.load_thread_items = AsyncMock(return_value=Page())
     return AgentContext(
         thread=thread, store=store, request_context=None, resume_from=None
@@ -84,6 +98,8 @@ def _agent_context() -> AgentContext:
 async def test_interrupting_agent_response_cancels_runner_before_closing_events(
     exit: Literal["close", "cancel"],
     source: Literal["adapter", "image_guide"],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ):
     entered = asyncio.Event()
     runner_cancelled = asyncio.Event()
@@ -121,18 +137,36 @@ async def test_interrupting_agent_response_cancels_runner_before_closing_events(
 
     result.stream_events.side_effect = model_events
     context = _agent_context()
-    stream = (
-        stream_agent_response(context, result)
-        if source == "adapter"
-        else stream_image_previews(
-            context, result, ResponseStreamConverter(partial_images=3)
+    if source == "adapter":
+        stream = stream_agent_response(context, result)
+    else:
+        monkeypatch.setattr(Runner, "run_streamed", Mock(return_value=result))
+        server = image_server(
+            Agent(name="designer"), SQLiteStore(tmp_path / "image.db")
         )
-    )
-    async with asyncio.timeout(2), aclosing(stream) as events:
+        stream = await server.execute(
+            CreateThread(
+                input=UserMessageInput(
+                    content=[UserMessageTextContent(text="Draw a picture")],
+                    attachments=[],
+                    inference_options=InferenceOptions(),
+                )
+            ),
+            DEFAULT_CONTEXT,
+        )
+        assert isinstance(stream, StreamingResult)
+
+    async def read_model_event():
+        async for event in stream:
+            if isinstance(event, ThreadItemUpdatedEvent):
+                return event
+        raise AssertionError("The model stream closed before the update.")
+
+    async with asyncio.timeout(5), aclosing(stream):
         if exit == "close":
-            assert isinstance(await anext(events), ThreadItemUpdatedEvent)
+            assert isinstance(await read_model_event(), ThreadItemUpdatedEvent)
         else:
-            read = asyncio.create_task(anext(events))
+            read = asyncio.create_task(read_model_event())
             await entered.wait()
             read.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -140,8 +174,9 @@ async def test_interrupting_agent_response_cancels_runner_before_closing_events(
 
     result.cancel.assert_called_once_with()
     assert events_closed.is_set()
-    with pytest.raises(asyncio.QueueShutDown):
-        await context.stream(ProgressUpdateEvent(text="Too late"))
+    if source == "adapter":
+        with pytest.raises(asyncio.QueueShutDown):
+            await context.emit(ProgressUpdateEvent(text="Too late"))
     assert not any(
         task.get_name().startswith("chatkit-") for task in asyncio.all_tasks()
     )

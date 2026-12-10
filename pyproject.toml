@@ -6,17 +6,11 @@ readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
   "pydantic>=2.14.4,<3",
+  "openai>=3.57.0,<4",
+  "openai-agents>=0.27.0,<0.28",
 ]
 
 [project.optional-dependencies]
-openai = [
-  "openai>=3.57.0,<4",
-]
-agents = [
-  "openai>=3.57.0,<4",
-  # Widen after verifying the next Agents SDK minor release.
-  "openai-agents>=0.27.0,<0.28",
-]
 fastapi = [
   "anyio>=4.16.0,<5",
   "fastapi>=0.165.0,<1",
@@ -128,7 +122,7 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 
 [tool.pyright]
-include = ["chatkit", "docs", "scripts", "tests"]
+include = ["turnspan", "docs", "scripts", "tests"]
 exclude = ["**/.venv", "**/.pytest_cache"]
 venvPath = "."
 venv = ".venv"
@@ -136,7 +130,7 @@ pythonVersion = "3.14"
 typeCheckingMode = "standard"
 
 [tool.setuptools]
-packages = ["chatkit"]
+packages = ["turnspan"]
 
 [tool.setuptools.package-data]
-"chatkit" = ["py.typed"]
+"turnspan" = ["py.typed"]

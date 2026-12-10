@@ -8,7 +8,11 @@ from functools import partial
 from uuid import uuid4
 
 from ._client_tools import require_client_tool_store
+from .errors import InvalidOperationError
+from .memory import ModelHistory
 from .models import (
+    AssistantMessageContent,
+    AssistantMessageItem,
     ClientToolCallItem,
     HiddenContextItem,
     InferenceOptions,
@@ -17,9 +21,17 @@ from .models import (
     ThreadMetadata,
     UserMessageItem,
     UserMessageTextContent,
+    WidgetItem,
 )
-from .store import ConflictError, NotFoundError, PendingTurnItem, ThreadStore
-from .turns import ClientToolInvocation, TurnOutcome, TurnState
+from .store import (
+    ApprovalThreadStore,
+    ConflictError,
+    NotFoundError,
+    PendingTurnItem,
+    ThreadStore,
+)
+from .turns import ApprovalCheckpoint, ClientToolInvocation, TurnOutcome, TurnState
+from .widgets import Card, Text
 
 
 def _reuse_context[TContext](context: TContext) -> TContext:
@@ -227,6 +239,78 @@ async def _check_structured_input[TContext](
     return form.id
 
 
+async def _check_model_memory[TContext](
+    store: ThreadStore[TContext],
+    peer: ThreadStore[TContext],
+    thread_id: str,
+    new_context: Callable[[], TContext],
+    other_context: TContext,
+) -> None:
+    turn, reader = str(uuid4()), str(uuid4())
+    exchange = ModelHistory(
+        items=[{"role": "user", "content": "Private synthetic input"}],
+        response_id="synthetic_parent",
+    )
+    context = new_context()
+    await store.begin_turn(thread_id, turn, context)
+    await store.start_turn(thread_id, turn, context)
+    await store.stage_model_exchange(thread_id, turn, exchange, context)
+    _require(
+        not (
+            await peer.load_model_history(thread_id, turn, context, max_exchanges=None)
+        ).items,
+        "Staging an exchange must not publish it before the turn completes",
+    )
+    try:
+        await peer.load_model_history(
+            thread_id, turn, other_context, max_exchanges=None
+        )
+    except ConflictError, NotFoundError:
+        pass
+    else:
+        raise AssertionError("Another user can read private model history")
+    await store.finish_turn(thread_id, turn, TurnOutcome.COMPLETED, context)
+    context = new_context()
+    await peer.begin_turn(thread_id, reader, context)
+    await peer.start_turn(thread_id, reader, context)
+    _require(
+        await peer.load_model_history(thread_id, reader, context, max_exchanges=1)
+        == exchange,
+        "A new turn must see the complete private exchange",
+    )
+    _require(
+        await peer.load_model_history(thread_id, reader, context, max_exchanges=0)
+        == ModelHistory(response_id=exchange.response_id),
+        "A pointer-only lookup must return the selected parent response ID",
+    )
+    reply = AssistantMessageItem(
+        id=str(uuid4()),
+        thread_id=thread_id,
+        created_at=datetime.now(UTC),
+        content=[AssistantMessageContent(text="Saved reply")],
+    )
+    final = ModelHistory(items=[{"role": "assistant", "content": "Saved reply"}])
+    await peer.commit_model_reply(
+        thread_id, reader, reply, final, context, finish_turn=True
+    )
+    _require(
+        await store.load_turn_state(thread_id, reader, context) is TurnState.COMPLETED
+        and await store.load_item(thread_id, reply.id, context) == reply,
+        "Publishing a final model reply must also settle its turn",
+    )
+    successor = str(uuid4())
+    context = new_context()
+    await store.begin_turn(thread_id, successor, context)
+    await store.start_turn(thread_id, successor, context)
+    _require(
+        await store.load_model_history(thread_id, successor, context, max_exchanges=1)
+        == final,
+        "A published final reply must survive in the next turn's native history",
+    )
+    await store.delete_thread_item(thread_id, reply.id, context, turn_id=successor)
+    await store.finish_turn(thread_id, successor, TurnOutcome.COMPLETED, context)
+
+
 async def check_thread_store[TContext](
     store: ThreadStore[TContext],
     context: TContext,
@@ -256,6 +340,9 @@ async def check_thread_store[TContext](
     async with _disposable_thread(
         store, peer, new_context, check_thread_deletion=check_thread_deletion
     ) as thread:
+        await _check_model_memory(
+            store, peer, thread.id, new_context, fresh(other_context)
+        )
         created_at = thread.created_at
         try:
             await peer.load_thread(thread.id, fresh(other_context))
@@ -378,6 +465,10 @@ async def check_thread_store[TContext](
             exclude_ids=frozenset({app_note.id, sdk_note.id}),
         )
         if check_retry:
+            old_turn = str(uuid4())
+            writer_context = new_context()
+            await peer.begin_turn(thread.id, old_turn, writer_context)
+            await peer.start_turn(thread.id, old_turn, writer_context)
             await _check_retry(
                 store,
                 peer,
@@ -385,6 +476,13 @@ async def check_thread_store[TContext](
                 thread.id,
                 ascending_ids[0],
                 stored_ids[1:],
+            )
+            _require(
+                await peer.finish_turn(
+                    thread.id, old_turn, TurnOutcome.COMPLETED, writer_context
+                )
+                is TurnState.SUPERSEDED,
+                "Rewinding without a successor must fence the previous writer",
             )
 
 
@@ -492,6 +590,19 @@ async def check_client_tool_store[TContext](
             == "completed",
             "The callback lifecycle must complete with the winning claim",
         )
+        completed = await peer.load_item(thread.id, tool.id, new_context())
+        assert isinstance(completed, ClientToolCallItem)
+        _, replayed, original = await peer.claim_client_tool(
+            thread.id,
+            tool.id,
+            completed.output,
+            new_context(),
+            next_turn_id=str(uuid4()),
+        )
+        _require(
+            replayed == completed and original == claimed,
+            "Resubmitting an accepted callback must recover the original successor",
+        )
         if check_retry:
             cancelled, _ = await register_tool()
             await _check_retry(
@@ -524,4 +635,183 @@ async def check_client_tool_store[TContext](
             and visible.has_more == has_more
             and (visible.after is not None) == has_more,
             "Visible history must exclude hidden and cancelled items before applying the page limit",
+        )
+
+
+async def check_approval_store[TContext](
+    store: ApprovalThreadStore[TContext],
+    context: TContext,
+    *,
+    other_context: TContext,
+    peer: ApprovalThreadStore[TContext] | None = None,
+    context_factory: Callable[[TContext], TContext] | None = None,
+    check_thread_deletion: bool = True,
+) -> None:
+    """Exercise authorized approval receipts and exclusive execution across two connections.
+
+    Use two caller identities and a disposable database, as for check_thread_store.
+    The checkpoint is synthetic and the check makes no model calls.
+    """
+    fresh = _reuse_context if context_factory is None else context_factory
+    new_context = partial(fresh, context)
+    peer = store if peer is None else peer
+    async with _disposable_thread(
+        store, peer, new_context, check_thread_deletion=check_thread_deletion
+    ) as thread:
+        parent, review_id = str(uuid4()), str(uuid4())
+        owner = new_context()
+        await store.begin_turn(thread.id, parent, owner)
+        await store.start_turn(thread.id, parent, owner)
+        checkpoint = ApprovalCheckpoint(
+            sdk_version="0.27.0",
+            payload="opaque synthetic checkpoint",
+            pending_review_ids=(review_id,),
+            review_binding="0" * 64,
+            delivery="streaming",
+        )
+        await store.pause_for_approval(thread.id, parent, checkpoint, owner)
+        _require(
+            await peer.load_pending_approval(thread.id, parent, new_context())
+            == (review_id,),
+            "The pending review must be available on an independent connection",
+        )
+        try:
+            await peer.claim_approval(
+                thread.id,
+                parent,
+                {review_id: True},
+                fresh(other_context),
+                next_turn_id=str(uuid4()),
+            )
+        except NotFoundError:
+            pass
+        else:
+            raise AssertionError("Another owner can claim the approval")
+        try:
+            await peer.claim_approval(
+                thread.id, parent, {}, new_context(), next_turn_id=str(uuid4())
+            )
+        except InvalidOperationError:
+            pass
+        else:
+            raise AssertionError("Missing decisions must leave the approval unclaimed")
+
+        async def claim(backend: ApprovalThreadStore[TContext], decision: bool):
+            return await backend.claim_approval(
+                thread.id,
+                parent,
+                {review_id: decision},
+                new_context(),
+                next_turn_id=str(uuid4()),
+            )
+
+        first, duplicate = await asyncio.gather(claim(store, True), claim(peer, True))
+        _require(
+            first == duplicate
+            and first.parent_turn_id == parent
+            and first.state is TurnState.ACCEPTED,
+            "Concurrent identical approvals must share a single accepted successor",
+        )
+        try:
+            await claim(peer, False)
+        except ConflictError:
+            pass
+        else:
+            raise AssertionError("A conflicting decision changed an accepted approval")
+        try:
+            await peer.load_accepted_approval(
+                thread.id, first.turn_id, fresh(other_context)
+            )
+        except NotFoundError:
+            pass
+        else:
+            raise AssertionError(
+                "Another owner can read the private approval checkpoint"
+            )
+        accepted = await peer.load_accepted_approval(
+            thread.id, first.turn_id, new_context()
+        )
+        _require(
+            accepted.parent_turn_id == parent
+            and accepted.checkpoint == checkpoint
+            and accepted.decisions == {review_id: True},
+            "The accepted successor must restore the exact checkpoint and decisions",
+        )
+        starts = await asyncio.gather(
+            store.start_turn(thread.id, first.turn_id, new_context()),
+            peer.start_turn(thread.id, first.turn_id, new_context()),
+            return_exceptions=True,
+        )
+        _require(
+            starts.count(None) == 1
+            and sum(isinstance(outcome, ConflictError) for outcome in starts) == 1,
+            "Only one worker may start an approved successor",
+        )
+        await peer.finish_turn(
+            thread.id, first.turn_id, TurnOutcome.COMPLETED, new_context()
+        )
+        replay = await claim(store, True)
+        _require(
+            replay.turn_id == first.turn_id and replay.state is TurnState.COMPLETED,
+            "Approval redelivery after completion must report the same completed successor",
+        )
+
+
+async def check_widget_store[TContext](
+    store: ThreadStore[TContext],
+    context: TContext,
+    *,
+    other_context: TContext,
+    peer: ThreadStore[TContext] | None = None,
+) -> None:
+    """Check scoped widget reads and atomic replacements against a disposable store."""
+    peer = peer if peer is not None else store
+    async with _disposable_thread(
+        store, peer, lambda: context, check_thread_deletion=True
+    ) as thread:
+        widget = WidgetItem(
+            id=store.generate_item_id("message", thread, context),
+            thread_id=thread.id,
+            created_at=thread.created_at,
+            widget=Card(children=[Text(value="Draft")]).build(),
+        )
+        await store.add_thread_item(thread.id, widget, context)
+        original, revision = await peer.load_widget_for_action(
+            thread.id, widget.id, context
+        )
+        _require(original == widget, "A widget read must return its saved value")
+        try:
+            await peer.load_widget_for_action(thread.id, widget.id, other_context)
+        except NotFoundError:
+            pass
+        else:
+            raise AssertionError("A widget must be inaccessible to another owner")
+
+        results = await asyncio.gather(
+            *(
+                backend.replace_widget_if_current(
+                    thread.id,
+                    widget.id,
+                    Card(children=[Text(value=label)]).build(),
+                    context,
+                    expected_revision=revision,
+                )
+                for backend, label in ((store, "First"), (peer, "Second"))
+            ),
+            return_exceptions=True,
+        )
+        winners = [result for result in results if isinstance(result, tuple)]
+        _require(
+            len(winners) == 1
+            and sum(isinstance(result, ConflictError) for result in results) == 1,
+            "Only one replacement may use a widget revision",
+        )
+        updated, next_revision = winners[0]
+        _require(
+            next_revision != revision
+            and updated.id == widget.id
+            and updated.created_at == widget.created_at
+            and await peer.load_widget_for_action(thread.id, widget.id, context)
+            == winners[0],
+            "A winning replacement must preserve the item and publish a fresh revision",
         )

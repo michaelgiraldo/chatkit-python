@@ -6,37 +6,31 @@ import json
 import secrets
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import httpx2
+from agents import Agent, RunConfig
+from agents.testing import ModelCall, ModelStep, assistant_message
 from fastapi import FastAPI, HTTPException, Request
 
-from chatkit.events import (
-    ThreadItemAddedEvent,
-    ThreadItemDoneEvent,
-    ThreadStreamEvent,
-)
-from chatkit.models import (
-    AssistantMessageContent,
-    AssistantMessageItem,
-    UserMessageTextContent,
-)
-from chatkit.server import ChatKitServer
-from chatkit.sqlite import SQLiteThreadStore
-from chatkit.store import ThreadStore
-from chatkit.turns import (
+from docs.examples.demo_app import create_example_app
+from docs.examples.demo_model import DemoModel, latest_question
+from docs.examples.loopback_server import serve_loopback
+from turnspan.agents import AgentContext
+from turnspan.server import Server
+from turnspan.sqlite import SQLiteThreadStore
+from turnspan.store import ThreadStore
+from turnspan.turns import (
+    TextReply,
     Turn,
     TurnOutcome,
     TurnState,
     UserMessageTurn,
     WidgetActionTurn,
 )
-from docs.examples.demo_app import create_example_app
-from docs.examples.loopback_server import serve_loopback
 
 
 @dataclass(frozen=True)
@@ -44,47 +38,46 @@ class TestVisitor:
     user_id: str
 
 
-class SmokeServer(ChatKitServer[TestVisitor]):
+class SmokeApp:
     def __init__(self, store: ThreadStore[TestVisitor]) -> None:
-        super().__init__(
-            store, stream_actions={"pause": self.respond, "continue": self.respond}
-        )
+        self.store = store
         self.paused = asyncio.Event()
         self.paused_reply_closed = asyncio.Event()
         self.release_pause = asyncio.Event()
         self.finished_turns: asyncio.Queue[tuple[Turn[TestVisitor], TurnOutcome]] = (
             asyncio.Queue()
         )
-
-    async def respond(
-        self, turn: Turn[TestVisitor]
-    ) -> AsyncIterator[ThreadStreamEvent]:
-        if isinstance(turn.input, WidgetActionTurn):
-            pause = turn.input.action.type == "pause"
-            reply = "Synthetic widget action."
-        else:
-            pause = isinstance(turn.input, UserMessageTurn) and any(
-                isinstance(part, UserMessageTextContent) and part.text == "pause"
-                for part in turn.input.message.content
-            )
-            reply = "Synthetic reply."
-        item = AssistantMessageItem(
-            id=self.store.generate_item_id("message", turn.thread, turn.context),
-            thread_id=turn.thread.id,
-            created_at=datetime.now(UTC),
-            content=[
-                AssistantMessageContent(text="Partial reply." if pause else reply)
-            ],
+        self.server = Server(
+            Agent[AgentContext[TestVisitor]](
+                name="Transport check", model=DemoModel(self.reply, self.chunks)
+            ),
+            store=store,
+            run_config=RunConfig(tracing_disabled=True),
+            stream_actions={"pause": self.action, "continue": self.action},
+            on_turn_finished=self.on_turn_finished,
         )
-        if pause:
-            yield ThreadItemAddedEvent(item=item)
+
+    def reply(self, call: ModelCall) -> ModelStep:
+        text = (
+            "Partial reply." if latest_question(call) == "pause" else "Synthetic reply."
+        )
+        return ModelStep(output=[assistant_message(text)])
+
+    async def chunks(self, text: str) -> AsyncGenerator[str]:
+        yield text
+        if text == "Partial reply.":
             self.paused.set()
             try:
                 await self.release_pause.wait()
             finally:
                 self.paused_reply_closed.set()
-            return
-        yield ThreadItemDoneEvent(item=item)
+
+    async def action(self, turn: Turn[TestVisitor]) -> AsyncIterator[TextReply]:
+        assert isinstance(turn.input, WidgetActionTurn)
+        if turn.input.action.type == "pause":
+            yield TextReply(self.chunks("Partial reply."))
+        else:
+            yield TextReply("Synthetic widget action.")
 
     async def on_turn_finished(
         self, turn: Turn[TestVisitor], outcome: TurnOutcome
@@ -98,10 +91,10 @@ def create_app(
     """Create a test app that constructs its store on the first authenticated request."""
 
     @cache
-    def get_server() -> SmokeServer:
-        server = SmokeServer(store_factory())
+    def get_server() -> Server[TestVisitor]:
+        server = SmokeApp(store_factory())
         app.state.smoke_server = server
-        return server
+        return server.server
 
     def signature(visitor_id: str) -> bytes:
         return hmac.digest(signing_key, visitor_id.encode(), "sha256").hex().encode()
@@ -141,7 +134,7 @@ async def run_smoke(db_path: Path) -> None:
                 await _check_signed_requests(client, app)
         finally:
             # Let an interrupted check drain its fixture before the database is removed.
-            smoke_server: SmokeServer | None = getattr(app.state, "smoke_server", None)
+            smoke_server: SmokeApp | None = getattr(app.state, "smoke_server", None)
             if smoke_server is not None:
                 smoke_server.release_pause.set()
 
@@ -177,7 +170,7 @@ async def _check_signed_requests(client: httpx2.AsyncClient, app: FastAPI) -> No
     assert response.status_code == 422
     response = await post(listing, token=owner)
     assert response.status_code == 200 and not response.json()["data"]
-    server: SmokeServer = app.state.smoke_server
+    server: SmokeApp = app.state.smoke_server
 
     async def disconnect_after_partial(payload: dict[str, object]) -> str | None:
         server.paused.clear()
@@ -201,8 +194,10 @@ async def _check_signed_requests(client: httpx2.AsyncClient, app: FastAPI) -> No
                         thread_id = event["thread"]["id"]
                     elif event["type"] == "thread.item.done":
                         assert event["item"]["type"] != "assistant_message"
-                    elif event["type"] == "thread.item.added":
-                        assert event["item"]["content"][0]["text"] == "Partial reply."
+                    elif (
+                        event["type"] == "thread.item.updated"
+                        and event["update"].get("delta") == "Partial reply."
+                    ):
                         break
                 else:
                     raise AssertionError(

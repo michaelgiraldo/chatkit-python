@@ -6,8 +6,11 @@ from typing import cast
 
 import pytest
 
-from chatkit.events import ThreadItemDoneEvent, ThreadStreamEvent
-from chatkit.models import (
+from tests._types import RequestContext
+from tests.helpers.mock_store import SQLiteStore
+from tests.helpers.server import DEFAULT_CONTEXT, EventServer
+from turnspan.events import ThreadItemDoneEvent, ThreadStreamEvent
+from turnspan.models import (
     Page,
     SDKHiddenContextItem,
     Thread,
@@ -15,13 +18,15 @@ from chatkit.models import (
     ThreadMetadata,
     UserMessageTextContent,
 )
-from chatkit.operations import CreateThread
-from chatkit.protocol import BrowserMessage, encode_message, parse_request, to_operation
-from chatkit.server import ChatKitServer, StreamingResult
-from chatkit.turns import Turn, UserMessageTurn
-from tests._types import RequestContext
-from tests.helpers.mock_store import SQLiteStore
-from tests.helpers.server import DEFAULT_CONTEXT
+from turnspan.operations import CreateThread
+from turnspan.protocol import (
+    BrowserMessage,
+    encode_message,
+    parse_request,
+    to_operation,
+)
+from turnspan.server import StreamingResult
+from turnspan.turns import Turn, UserMessageTurn
 
 
 async def test_browser_and_python_share_conversation_commands(tmp_path: Path):
@@ -38,7 +43,7 @@ async def test_browser_and_python_share_conversation_commands(tmp_path: Path):
         return
         yield
 
-    server = ChatKitServer(SQLiteStore(tmp_path / "threads.sqlite"), responder=respond)
+    server = EventServer(SQLiteStore(tmp_path / "threads.sqlite"), responder=respond)
     for result in (
         await server.execute(CreateThread(input=command.input), DEFAULT_CONTEXT),
         await server.process(request, DEFAULT_CONTEXT),

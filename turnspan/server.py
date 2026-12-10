@@ -5,12 +5,15 @@ from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import (
     Any,
+    Literal,
     Self,
     assert_never,
 )
 from uuid import uuid4
 
-from chatkit.errors import (
+from agents import Agent, RunConfig
+
+from turnspan.errors import (
     CustomStreamError,
     InvalidOperationError,
     StreamError,
@@ -18,18 +21,20 @@ from chatkit.errors import (
 )
 
 from . import operations
+from ._agent_runtime import _AgentRuntime
 from ._browser_output import (
     browser_thread,
-    browser_widget_response,
     require_visible_page,
 )
 from ._client_tools import require_client_tool_store
-from ._reply_events import reply_events
-from ._responder_stream import pull_responder
+from ._reply_events import reply_events, widget_root
 from ._stream import _close_stream, _closing_stream
 from ._turn_events import stream_error_event
 from ._turn_execution import finish_turn, run_turn
+from ._turn_stream import pull_turn_events
 from .actions import Action
+from .agent_input import InputConverter
+from .agents import AgentContext, ResponseStreamConverter
 from .attachments import (
     AttachmentRecordStore,
     AttachmentService,
@@ -38,7 +43,6 @@ from .attachments import (
     UploadRequest,
 )
 from .events import (
-    StreamOptions,
     SyncCustomActionResponse,
     ThreadCreatedEvent,
     ThreadItemDoneEvent,
@@ -77,10 +81,14 @@ from .store import (
     _require_approval_store,
 )
 from .turns import (
+    ActionPromptTurn,
+    ActionResult,
     ApprovalTurn,
     ClientToolTurn,
-    ResponderEvent,
+    PreviewWidget,
+    ReplaceWidget,
     RetryTurn,
+    RunAgent,
     StructuredInputTurn,
     Turn,
     TurnOutcome,
@@ -88,18 +96,19 @@ from .turns import (
     UserMessageTurn,
     WidgetActionTurn,
     _ExecutionEvent,
+    _RunEvent,
 )
 
 DEFAULT_PAGE_SIZE = 20
 
 
-type Responder[TContext] = Callable[[Turn[TContext]], AsyncIterator[ResponderEvent]]
+type StreamAction[TContext] = Callable[[Turn[TContext]], AsyncIterator[ActionResult]]
 type UserMessagePreparer[TContext] = Callable[
     [ThreadMetadata, UserMessageItem, TContext], Awaitable[UserMessageItem]
 ]
 type SyncActionHandler[TContext] = Callable[
     [ThreadMetadata, Action[str, Any], WidgetItem | None, TContext],
-    Awaitable[SyncCustomActionResponse],
+    Awaitable[ReplaceWidget | PreviewWidget | None],
 ]
 
 
@@ -167,14 +176,26 @@ class StreamingResult(AsyncIterator[ThreadStreamEvent]):
                     self._on_close_before_start = None
 
 
-class ChatKitServer[TContext = Any]:
+class Server[TContext = Any]:
+    """Run a native agent behind the ChatKit browser protocol."""
+
     def __init__(
         self,
-        store: ThreadStore[TContext],
+        agent: Agent[AgentContext[TContext]],
         *,
-        responder: Responder[TContext] | None = None,
+        store: ThreadStore[TContext],
+        run_config: RunConfig | None = None,
+        delivery: Literal["streaming", "reviewed_text"] = "streaming",
+        memory: Literal["local", "responses"] = "local",
+        max_exchanges: int | None = None,
+        input_converter: Callable[[TContext], InputConverter] | None = None,
+        stream_converter: ResponseStreamConverter | None = None,
+        client_tool_continuation: Literal["local", "responses"] = "local",
+        allow_cancel: bool = True,
+        on_turn_finished: Callable[[Turn[TContext], TurnOutcome], Awaitable[None]]
+        | None = None,
         prepare_user_message: UserMessagePreparer[TContext] | None = None,
-        stream_actions: Mapping[str, Responder[TContext]] | None = None,
+        stream_actions: Mapping[str, StreamAction[TContext]] | None = None,
         sync_actions: Mapping[str, SyncActionHandler[TContext]] | None = None,
         feedback: Callable[[str, list[str], FeedbackKind, TContext], Awaitable[None]]
         | None = None,
@@ -182,21 +203,26 @@ class ChatKitServer[TContext = Any]:
         | None = None,
         attachments: AttachmentService[TContext] | None = None,
     ):
-        """Configure the responder, persistence, and enabled capabilities.
+        """Configure model execution, thread storage and application capabilities.
 
-        Provide a responder callback or override `respond`. Register widget
-        action handlers by name with `stream_actions` or `sync_actions`.
-
-        Use `prepare_user_message` to check or enrich new messages before
-        acceptance. The callback receives the thread snapshot, the proposed
-        message with resolved attachments, and the app's request context. It
-        must preserve the message identity and verified attachment IDs.
-        Raise `InvalidOperationError` to reject the message before saving it
-        or starting a turn. Retries and continuations use their stored inputs.
+        The agent owns inference and tools. The store owns the authorized thread,
+        its private model history and durable continuations. A user-message
+        preparer can decline input before acceptance or inference.
         """
-        if responder is None and type(self).respond is ChatKitServer.respond:
-            raise TypeError("ChatKitServer requires a responder.")
-        self._responder = responder
+        self._runtime = _AgentRuntime(
+            agent=agent,
+            run_config=run_config,
+            delivery=delivery,
+            memory=memory,
+            max_exchanges=max_exchanges,
+            input_converter=input_converter,
+            stream_converter=stream_converter
+            if stream_converter is not None
+            else ResponseStreamConverter(),
+            client_tool_continuation=client_tool_continuation,
+        )
+        self._allow_cancel = allow_cancel
+        self._on_turn_finished = on_turn_finished
         self._prepare_user_message = prepare_user_message
         self._stream_actions = dict(stream_actions or {})
         self._sync_actions = dict(sync_actions or {})
@@ -235,19 +261,42 @@ class ChatKitServer[TContext = Any]:
         )
         return attachment
 
-    def respond(self, turn: Turn[TContext]) -> AsyncIterator[ResponderEvent]:
-        """Stream replies for a message, continuation, or retry."""
-        if self._responder is None:
-            raise NotImplementedError("No responder is configured.")
-        return self._responder(turn)
+    def _run_agent(self, turn: Turn[TContext]) -> AsyncIterator[_RunEvent]:
+        return self._runtime.respond(self.store, turn)
+
+    async def _action_events(self, turn: Turn[TContext]) -> AsyncIterator[_RunEvent]:
+        assert isinstance(turn.input, WidgetActionTurn)
+        handler = self._stream_actions[turn.input.action.type]
+        ran_agent = False
+        async with _closing_stream(handler(turn)) as results:
+            async for result in results:
+                if not isinstance(result, ActionResult):
+                    raise TypeError("Widget actions must yield an ActionResult.")
+                if isinstance(result, RunAgent):
+                    if ran_agent:
+                        raise InvalidOperationError(
+                            "A widget action can start one agent run."
+                        )
+                    ran_agent = True
+                    prompt = Turn(
+                        turn.thread,
+                        ActionPromptTurn(result.text),
+                        turn.context,
+                        turn.id,
+                    )
+                    async with _closing_stream(self._run_agent(prompt)) as output:
+                        async for event in output:
+                            yield event
+                else:
+                    yield result
 
     async def _response_events(
         self, turn: Turn[TContext]
     ) -> AsyncIterator[_ExecutionEvent]:
         handler = (
-            self._stream_actions[turn.input.action.type]
+            self._action_events
             if isinstance(turn.input, WidgetActionTurn)
-            else self.respond
+            else self._run_agent
         )
         thread_id = turn.thread.id
         changed = asyncio.Event()
@@ -260,7 +309,7 @@ class ChatKitServer[TContext = Any]:
         try:
             changed.set()
             async with _closing_stream(
-                pull_responder(
+                pull_turn_events(
                     lambda: reply_events(handler(turn), self.store, turn),
                     changed,
                     require_current,
@@ -319,17 +368,6 @@ class ChatKitServer[TContext = Any]:
         receipt = await self.approve(thread_id, approval_turn_id, decisions, context)
         return await self.continue_approval(thread_id, receipt.turn_id, context)
 
-    async def on_turn_finished(  # noqa: B027
-        self, turn: Turn[TContext], outcome: TurnOutcome
-    ) -> None:
-        """Observe a turn's terminal outcome after server persistence or cleanup.
-
-        A waiting turn has a pending browser tool, form, or saved approval checkpoint.
-        Completion describes server processing, not delivery to a browser. Exceptions
-        raised by this hook are logged.
-        """
-        pass
-
     async def update_thread(
         self, turn: Turn[TContext], patch: ThreadPatch
     ) -> ThreadUpdatedEvent:
@@ -339,16 +377,7 @@ class ChatKitServer[TContext = Any]:
         )
         return ThreadUpdatedEvent(thread=browser_thread(updated))
 
-    def get_stream_options(
-        self, thread: ThreadMetadata, context: TContext
-    ) -> StreamOptions:
-        """
-        Return stream-level runtime options. Allows the user to cancel the stream by default.
-        Override this method to customize behavior.
-        """
-        return StreamOptions(allow_cancel=True)
-
-    async def handle_stream_cancelled(
+    async def _save_cancelled_turn(
         self,
         thread: ThreadMetadata,
         pending_items: list[ThreadItem],
@@ -553,12 +582,14 @@ class ChatKitServer[TContext = Any]:
                     next_turn_id=turn_id,
                 )
 
+                if invocation.continuation_turn_id is None:
+                    raise ValueError("The store did not return a callback successor.")
                 return self._respond_to_turn(
                     Turn(
                         thread,
                         ClientToolTurn(completed, invocation),
                         context,
-                        id=turn_id,
+                        id=invocation.continuation_turn_id,
                     )
                 )
 
@@ -580,12 +611,20 @@ class ChatKitServer[TContext = Any]:
                     item,
                     request.input,
                 )
-                await self.store.claim_pending_item(
-                    thread.id, item, updated_item, context, next_turn_id=turn_id
+                successor = await self.store.claim_pending_item(
+                    thread.id,
+                    item,
+                    updated_item,
+                    context,
+                    next_turn_id=turn_id,
+                    submission=request.input,
                 )
-
+                if successor is None:
+                    raise ValueError("The store did not return a form successor.")
                 return self._respond_to_turn(
-                    Turn(thread, StructuredInputTurn(updated_item), context, id=turn_id)
+                    Turn(
+                        thread, StructuredInputTurn(updated_item), context, id=successor
+                    )
                 )
 
             case operations.RetryResponse():
@@ -617,24 +656,21 @@ class ChatKitServer[TContext = Any]:
                     request.thread_id, context=context
                 )
 
-                item: ThreadItem | None = None
-                if request.item_id:
-                    item = await self.store.load_item(
-                        request.thread_id,
-                        request.item_id,
-                        context=context,
+                sender, revision = (
+                    await self.store.load_widget_for_action(
+                        request.thread_id, request.item_id, context
                     )
-
-                if item and not isinstance(item, WidgetItem):
-                    raise InvalidOperationError(
-                        "A custom action needs a widget sender."
-                    )
+                    if request.item_id is not None
+                    else (None, None)
+                )
 
                 await self.store.begin_turn(thread_metadata.id, turn_id, context)
                 return self._respond_to_turn(
                     Turn(
                         thread_metadata,
-                        WidgetActionTurn(action=request.action, sender=item),
+                        WidgetActionTurn(
+                            action=request.action, sender=sender, _revision=revision
+                        ),
                         context,
                         id=turn_id,
                     )
@@ -653,32 +689,49 @@ class ChatKitServer[TContext = Any]:
             request.thread_id, context=context
         )
 
-        item: ThreadItem | None = None
-        if request.item_id:
-            item = await self.store.load_item(
-                request.thread_id,
-                request.item_id,
-                context=context,
+        sender, revision = (
+            await self.store.load_widget_for_action(
+                request.thread_id, request.item_id, context
             )
-
-        if item and not isinstance(item, WidgetItem):
-            raise InvalidOperationError("A custom action needs a widget sender.")
-        response = await handler(
+            if request.item_id is not None
+            else (None, None)
+        )
+        result = await handler(
             thread_metadata,
             request.action,
-            item,
+            sender.model_copy(deep=True) if sender else None,
             context,
         )
-        return browser_widget_response(response)
+        if result is None:
+            return SyncCustomActionResponse()
+        if not isinstance(result, (ReplaceWidget, PreviewWidget)):
+            raise TypeError(
+                "A sync action must return ReplaceWidget, PreviewWidget or None."
+            )
+        if (
+            sender is None
+            or result.item.id != request.item_id
+            or result.item.thread_id != request.thread_id
+        ):
+            raise InvalidOperationError(
+                "A widget replacement must target the action sender."
+            )
+        root = widget_root(result.widget)
+        if isinstance(result, PreviewWidget):
+            return SyncCustomActionResponse(
+                updated_item=sender.model_copy(update={"widget": root})
+            )
+        updated, _ = await self.store.replace_widget_if_current(
+            request.thread_id, sender.id, root, context, expected_revision=revision
+        )
+        return SyncCustomActionResponse(updated_item=updated)
 
     def _apply_structured_input_submission(
         self,
         item: StructuredInputItem,
         submission: StructuredInputSubmission,
     ) -> StructuredInputItem:
-        if item.status != "pending":
-            raise ConflictError("The thread is not waiting for this form.")
-
+        # The store checks pending status or the original receipt in one transaction.
         updated_item = item.model_copy(deep=True)
         questions_by_id = {question.id: question for question in updated_item.inputs}
         submitted_question_ids = set(submission.answers)
@@ -756,16 +809,21 @@ class ChatKitServer[TContext = Any]:
             )
             return result._final_state
 
+        async def read_state() -> TurnState | None:
+            try:
+                result._final_state = await self.store.load_turn_state(
+                    turn.thread.id, turn.id, turn.context
+                )
+            except NotFoundError:
+                result._final_state = None
+            return result._final_state
+
         async def close_before_start() -> None:
-            if isinstance(turn.input, ApprovalTurn):
-                # Other streams may have opened the same receipt. Leave its
-                # startable state in storage and report what it records now.
-                try:
-                    result._final_state = await self.store.load_turn_state(
-                        turn.thread.id, turn.id, turn.context
-                    )
-                except NotFoundError:
-                    pass
+            if isinstance(
+                turn.input, (ApprovalTurn, ClientToolTurn, StructuredInputTurn)
+            ):
+                # Closing one delivery attempt leaves the receipt available to others.
+                await read_state()
             else:
                 await settle(TurnOutcome.CANCELLED)
 
@@ -774,6 +832,7 @@ class ChatKitServer[TContext = Any]:
                 self,
                 turn,
                 settle=settle,
+                read_state=read_state,
                 initial_events=initial_events,
                 form_update=form_update,
             ),

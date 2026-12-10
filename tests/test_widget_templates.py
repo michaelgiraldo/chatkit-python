@@ -5,9 +5,9 @@ from typing import Any
 
 import pytest
 
-from chatkit.models import WidgetItem
-from chatkit.templates import WidgetTemplate
-from chatkit.widget_models import WidgetRoot
+from turnspan.models import WidgetItem
+from turnspan.templates import WidgetTemplate
+from turnspan.widget_models import WidgetRoot
 
 _WIDGET_ASSETS = Path(__file__).with_name("assets") / "widgets"
 

@@ -6,12 +6,13 @@ from datetime import datetime, timedelta
 import pytest
 from pydantic import AnyUrl
 
-from chatkit.attachments import (
+from tests._types import RequestContext
+from turnspan.attachments import (
     AttachmentRecordStore,
     PendingAttachment,
     ReadyAttachment,
 )
-from chatkit.models import (
+from turnspan.models import (
     AssistantMessageContent,
     AssistantMessageItem,
     ClientToolCallItem,
@@ -27,15 +28,14 @@ from chatkit.models import (
     UserMessageTextContent,
     WidgetItem,
 )
-from chatkit.store import (
+from turnspan.store import (
     ClientToolThreadStore,
     ConflictError,
     NotFoundError,
     PendingTurnItem,
 )
-from chatkit.turns import ClientToolInvocation, TurnOutcome, TurnState
-from chatkit.widgets import Card, Col, Text
-from tests._types import RequestContext
+from turnspan.turns import ClientToolInvocation, TurnOutcome, TurnState
+from turnspan.widgets import Card, Col, Text
 
 
 def make_thread(

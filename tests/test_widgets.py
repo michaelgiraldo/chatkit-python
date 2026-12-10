@@ -5,25 +5,27 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from chatkit.actions import ActionConfig
-from chatkit.events import ThreadCreatedEvent, ThreadItemDoneEvent, ThreadStreamEvent
-from chatkit.models import (
+from tests._types import RequestContext
+from tests.helpers.server import make_server
+from turnspan.actions import ActionConfig
+from turnspan.events import ThreadCreatedEvent, ThreadItemDoneEvent, ThreadStreamEvent
+from turnspan.models import (
     InferenceOptions,
     Thread,
     UserMessageInput,
     UserMessageTextContent,
     WidgetItem,
 )
-from chatkit.requests import (
+from turnspan.requests import (
     ThreadCreateParams,
     ThreadGetByIdParams,
     ThreadsCreateReq,
     ThreadsGetByIdReq,
 )
-from chatkit.templates import WidgetTemplate
-from chatkit.turns import Turn
-from chatkit.widget_models import WidgetComponent, WidgetRoot
-from chatkit.widgets import (
+from turnspan.templates import WidgetTemplate
+from turnspan.turns import Turn
+from turnspan.widget_models import WidgetComponent, WidgetRoot
+from turnspan.widgets import (
     AreaSeries,
     BarSeries,
     Card,
@@ -33,8 +35,6 @@ from chatkit.widgets import (
     ListViewItem,
     Text,
 )
-from tests._types import RequestContext
-from tests.helpers.server import make_server
 
 
 def test_chart_series_round_trip_through_a_card():

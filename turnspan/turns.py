@@ -8,9 +8,17 @@ from typing import Annotated, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .actions import IncomingAction
-from .events import ThreadStreamEvent
+from .events import (
+    ClientEffectEvent,
+    ProgressUpdateEvent,
+    ThreadStreamEvent,
+    ThreadUpdatedEvent,
+)
+from .memory import HistoryBoundary, ModelHistory
 from .models import (
+    AssistantMessageItem,
     ClientToolCallItem,
+    StructuredInput,
     StructuredInputItem,
     ThreadMetadata,
     UserMessageItem,
@@ -34,6 +42,20 @@ class WidgetBuilder(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class ShowForm:
+    """Publish a structured form whose answer will become native input."""
+
+    inputs: list[StructuredInput]
+
+
+@dataclass(frozen=True, slots=True)
+class RunAgent:
+    """Start one agent run with input supplied by an authorized widget action."""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
 class ShowWidget:
     """Save and show a new widget in the turn's thread."""
 
@@ -46,6 +68,21 @@ class ReplaceWidget:
 
     item: WidgetItem
     widget: WidgetRoot | WidgetBuilder
+
+
+@dataclass(frozen=True, slots=True)
+class PreviewWidget:
+    """Replace the sender widget in this browser without changing its saved value."""
+
+    item: WidgetItem
+    widget: WidgetRoot | WidgetBuilder
+
+
+@dataclass(frozen=True, slots=True)
+class _SavedWidget:
+    """A revision-checked widget replacement ready to publish."""
+
+    item: WidgetItem
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +101,7 @@ class ClientToolContinuation(BaseModel):
     adapter: str = Field(min_length=1)
     version: int = Field(ge=1, strict=True)
     payload: str = Field(min_length=1, repr=False)
+    exchange: ModelHistory | None = Field(default=None, repr=False)
 
 
 class ClientToolInvocation(BaseModel):
@@ -100,6 +138,7 @@ class ApprovalCheckpoint(BaseModel):
     )
     review_binding: str = Field(pattern=r"^[0-9a-f]{64}$", repr=False)
     delivery: Literal["streaming", "reviewed_text"]
+    history_boundary: HistoryBoundary | None = Field(default=None, repr=False)
 
     @field_validator("pending_review_ids")
     @classmethod
@@ -118,10 +157,34 @@ class ApprovalRequired:
     checkpoint: ApprovalCheckpoint = field(repr=False)
 
 
+@dataclass(frozen=True, slots=True)
+class _CompletedModelReply:
+    """A final SDK reply and its private exchange, ready to publish together."""
+
+    item: AssistantMessageItem
+    exchange: ModelHistory = field(repr=False)
+    finish_turn: bool
+
+
 type _ExecutionEvent = (
-    ThreadStreamEvent | PersistWorkflow | ClientToolRequest | ApprovalRequired
+    ThreadStreamEvent
+    | PersistWorkflow
+    | ClientToolRequest
+    | ApprovalRequired
+    | _SavedWidget
+    | _CompletedModelReply
 )
-type ResponderEvent = _ExecutionEvent | TextReply | ShowWidget | ReplaceWidget
+ActionResult = (
+    TextReply
+    | ShowWidget
+    | ReplaceWidget
+    | ShowForm
+    | RunAgent
+    | ProgressUpdateEvent
+    | ClientEffectEvent
+    | ThreadUpdatedEvent
+)
+type _RunEvent = _ExecutionEvent | TextReply | ShowWidget | ReplaceWidget | ShowForm
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,11 +226,19 @@ class RetryTurn:
 
 
 @dataclass(frozen=True, slots=True)
+class ActionPromptTurn:
+    """An authorized widget action requested model execution."""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
 class WidgetActionTurn:
     """A streaming widget action with its sender, when the client supplied one."""
 
     action: IncomingAction
     sender: WidgetItem | None
+    _revision: str | None = field(default=None, repr=False, compare=False)
 
 
 type TurnInput = (
@@ -177,6 +248,7 @@ type TurnInput = (
     | ApprovalTurn
     | RetryTurn
     | WidgetActionTurn
+    | ActionPromptTurn
 )
 
 

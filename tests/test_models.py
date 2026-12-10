@@ -2,7 +2,7 @@ import json
 
 from pydantic import TypeAdapter
 
-from chatkit.models import EntitySource, Source
+from turnspan.models import EntitySource, Source
 
 
 def test_old_entity_preview_is_ignored_and_not_reemitted():

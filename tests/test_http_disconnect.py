@@ -10,7 +10,9 @@ from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect, Request
 from starlette.types import Message, Scope
 
-from chatkit.events import (
+from tests._types import RequestContext
+from tests.helpers.server import DEFAULT_CONTEXT, decode_event, make_server
+from turnspan.events import (
     AssistantMessageContentPartTextDelta,
     ProgressUpdateEvent,
     ThreadCreatedEvent,
@@ -19,8 +21,8 @@ from chatkit.events import (
     ThreadItemUpdatedEvent,
     ThreadStreamEvent,
 )
-from chatkit.fastapi import ChatKitStreamingResponse, process_request
-from chatkit.models import (
+from turnspan.fastapi import ChatKitStreamingResponse, process_request
+from turnspan.models import (
     AssistantMessageContent,
     AssistantMessageItem,
     InferenceOptions,
@@ -30,7 +32,7 @@ from chatkit.models import (
     UserMessageTextContent,
     WidgetItem,
 )
-from chatkit.requests import (
+from turnspan.requests import (
     ThreadAddUserMessageParams,
     ThreadCreateParams,
     ThreadGetByIdParams,
@@ -38,12 +40,10 @@ from chatkit.requests import (
     ThreadsCreateReq,
     ThreadsGetByIdReq,
 )
-from chatkit.server import StreamingResult
-from chatkit.turns import Turn, UserMessageTurn
-from chatkit.widget_models import WidgetRoot
-from chatkit.widget_stream import stream_widget
-from tests._types import RequestContext
-from tests.helpers.server import DEFAULT_CONTEXT, decode_event, make_server
+from turnspan.server import StreamingResult
+from turnspan.turns import Turn, UserMessageTurn
+from turnspan.widget_models import WidgetRoot
+from turnspan.widget_stream import stream_widget
 
 
 @pytest.mark.parametrize(

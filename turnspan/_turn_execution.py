@@ -9,10 +9,17 @@ from ._turn_events import deliver_turn_events
 from .events import ErrorEvent, ThreadItemReplacedEvent, ThreadStreamEvent
 from .logger import logger
 from .store import ConflictError, NotFoundError, ThreadStore, TurnSupersededError
-from .turns import ApprovalTurn, Turn, TurnOutcome, TurnState
+from .turns import (
+    ApprovalTurn,
+    ClientToolTurn,
+    StructuredInputTurn,
+    Turn,
+    TurnOutcome,
+    TurnState,
+)
 
 if TYPE_CHECKING:
-    from .server import ChatKitServer
+    from .server import Server
 
 
 async def finish_turn[TContext](
@@ -30,10 +37,11 @@ async def finish_turn[TContext](
 
 
 async def run_turn[TContext](
-    server: ChatKitServer[TContext],
+    server: Server[TContext],
     turn: Turn[TContext],
     *,
     settle: Callable[[TurnOutcome], Awaitable[TurnState | None]],
+    read_state: Callable[[], Awaitable[TurnState | None]],
     initial_events: list[ThreadStreamEvent] | None,
     form_update: ThreadItemReplacedEvent | None,
 ) -> AsyncIterator[ThreadStreamEvent]:
@@ -43,10 +51,14 @@ async def run_turn[TContext](
     try:
         await server.store.start_turn(thread.id, turn_id, context)
     except TurnSupersededError, NotFoundError:
+        await read_state()
         return
     except ConflictError:
-        if isinstance(turn.input, ApprovalTurn):
-            return
+        if isinstance(turn.input, (ApprovalTurn, ClientToolTurn, StructuredInputTurn)):
+            # Only a claimed or settled receipt explains a duplicate start.
+            # An accepted receipt still needs execution; surface its start error.
+            if await read_state() is not TurnState.ACCEPTED:
+                return
         raise
     try:
         for event in initial_events or ():
@@ -78,9 +90,10 @@ async def run_turn[TContext](
         state = await settle(outcome)
         if state is None or state is TurnState.SUPERSEDED:
             outcome = TurnOutcome.SUPERSEDED
-        elif state is TurnState.WAITING:
-            outcome = TurnOutcome.WAITING
+        elif state in (TurnState.COMPLETED, TurnState.WAITING):
+            outcome = TurnOutcome(state.value)
         try:
-            await server.on_turn_finished(turn, outcome)
+            if server._on_turn_finished is not None:
+                await server._on_turn_finished(turn, outcome)
         except Exception:
             logger.exception("Error in on_turn_finished")

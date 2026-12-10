@@ -1,4 +1,4 @@
-"""Pull events from one responder task and stop superseded local work."""
+"""Pull events from one turn execution and stop superseded local work."""
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -9,7 +9,7 @@ from .logger import logger
 from .store import NotFoundError, TurnSupersededError
 
 
-async def pull_responder[T](
+async def pull_turn_events[T](
     source: Callable[[], AsyncIterator[T]],
     changed: asyncio.Event,
     require_current: Callable[[], Awaitable[None]],
@@ -51,8 +51,8 @@ async def pull_responder[T](
                     "Could not check local turn ownership (%s)", type(exc).__name__
                 )
 
-    producer = asyncio.create_task(produce(), name="chatkit-responder")
-    watcher = asyncio.create_task(watch(), name="chatkit-responder-owner")
+    producer = asyncio.create_task(produce(), name="turnspan-turn")
+    watcher = asyncio.create_task(watch(), name="turnspan-turn-owner")
     try:
         while True:
             demand.set()

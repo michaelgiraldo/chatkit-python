@@ -6,19 +6,23 @@ from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from chatkit.errors import InvalidRequestError
-from chatkit.events import (
+from tests._types import RequestContext
+from tests.helpers.mock_store import seed_thread
+from tests.helpers.server import DEFAULT_CONTEXT, decode_event, make_server
+from tests.helpers.storage_contract import make_thread
+from turnspan.errors import InvalidRequestError
+from turnspan.events import (
     ProgressUpdateEvent,
     SyncCustomActionResponse,
     ThreadCreatedEvent,
 )
-from chatkit.fastapi import (
+from turnspan.fastapi import (
     ChatKitStreamingResponse,
     invalid_request_response,
     process_operation,
     process_request,
 )
-from chatkit.models import (
+from turnspan.models import (
     AssistantMessageContent,
     AssistantMessageItem,
     HiddenContextItem,
@@ -29,18 +33,14 @@ from chatkit.models import (
     ThreadMetadata,
     WidgetItem,
 )
-from chatkit.protocol import encode_message, encode_sse, parse_request
-from chatkit.server import ChatKitServer, StreamingResult
-from chatkit.turns import TurnOutcome, TurnState
-from chatkit.widgets import Card, Text
-from tests._types import RequestContext
-from tests.helpers.mock_store import seed_thread
-from tests.helpers.server import DEFAULT_CONTEXT, decode_event, make_server
-from tests.helpers.storage_contract import make_thread
+from turnspan.protocol import encode_message, encode_sse, parse_request
+from turnspan.server import Server, StreamingResult
+from turnspan.turns import PreviewWidget, ReplaceWidget, TurnOutcome, TurnState
+from turnspan.widgets import Card, Text
 
 
 def make_client(
-    server: ChatKitServer[RequestContext], *, raise_server_exceptions: bool = True
+    server: Server[RequestContext], *, raise_server_exceptions: bool = True
 ) -> TestClient:
     app = FastAPI()
 
@@ -141,9 +141,7 @@ def test_adapters_render_invalid_request_from_server(
         assert issue["location"] == ["type"]
 
 
-@pytest.mark.parametrize(
-    "reply", ["widget", "empty", "hidden_context_item", "sdk_hidden_context"]
-)
+@pytest.mark.parametrize("reply", ["durable", "preview", "empty"])
 async def test_sync_widget_reply_visibility(reply: str):
     thread = make_thread()
     sender = WidgetItem(
@@ -156,22 +154,11 @@ async def test_sync_widget_reply_visibility(reply: str):
         update={"widget": Card(children=[Text(value="Done")]).build()}
     )
     replies = {
-        "widget": updated,
+        "durable": ReplaceWidget(sender, updated.widget),
+        "preview": PreviewWidget(sender, updated.widget),
         "empty": None,
-        "hidden_context_item": HiddenContextItem(
-            id="app-note",
-            thread_id=thread.id,
-            created_at=thread.created_at,
-            content="App only",
-        ),
-        "sdk_hidden_context": SDKHiddenContextItem(
-            id="sdk-note",
-            thread_id=thread.id,
-            created_at=thread.created_at,
-            content="SDK only",
-        ),
     }
-    result = SyncCustomActionResponse(updated_item=replies[reply])
+    result = replies[reply]
     with (
         make_server(
             sync_action_callback=lambda *_: result, sync_action_name="confirm"
@@ -193,12 +180,24 @@ async def test_sync_widget_reply_visibility(reply: str):
         )
 
     assert response.status_code == 200
-    if reply == "widget":
+    if reply != "empty":
         assert response.json() == {
             "updated_item": updated.model_dump(mode="json", exclude_none=True)
         }
     else:
         assert response.json() == {}
+
+
+@pytest.mark.parametrize("item_type", [HiddenContextItem, SDKHiddenContextItem])
+def test_encoder_excludes_hidden_items_in_sync_browser_results(item_type):
+    thread = make_thread()
+    hidden = item_type(
+        id="private",
+        thread_id=thread.id,
+        created_at=thread.created_at,
+        content="Private note",
+    )
+    assert encode_message(SyncCustomActionResponse(updated_item=hidden)) == b"{}"
 
 
 def test_app_can_use_chatkit_streaming_response_with_direct_server_processing():

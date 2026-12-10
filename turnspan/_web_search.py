@@ -62,7 +62,7 @@ class _WebSearchProgress:
 
     def __init__(self, start_workflow: Callable[[], WorkflowItem]) -> None:
         self._start_workflow = start_workflow
-        self._locations: dict[str, tuple[str, int]] = {}
+        self._locations: dict[tuple[str, int], tuple[str, int]] = {}
 
     def has_tasks(self, item: WorkflowItem) -> bool:
         return any(
@@ -89,7 +89,11 @@ class _WebSearchProgress:
         ):
             call = event.item
             return self._update(
-                workflow, call.id, _search_status(call), call=call, start=True
+                workflow,
+                (call.id, event.output_index),
+                _search_status(call),
+                call=call,
+                start=True,
             )
         if (
             event.type == "response.output_item.done"
@@ -97,26 +101,32 @@ class _WebSearchProgress:
         ):
             call = event.item
             status = "complete" if call.status == "completed" else "none"
-            return self._update(workflow, call.id, status, call=call)
+            return self._update(
+                workflow, (call.id, event.output_index), status, call=call
+            )
         if (
             event.type == "response.web_search_call.in_progress"
             or event.type == "response.web_search_call.searching"
         ):
-            return self._update(workflow, event.item_id, "loading", start=True)
+            return self._update(
+                workflow, (event.item_id, event.output_index), "loading", start=True
+            )
         if event.type == "response.web_search_call.completed":
-            return self._update(workflow, event.item_id, "complete")
+            return self._update(
+                workflow, (event.item_id, event.output_index), "complete"
+            )
         return None
 
     def _update(
         self,
         workflow: WorkflowItem | None,
-        item_id: str,
+        output: tuple[str, int],
         status: Literal["loading", "complete", "none"],
         *,
         call: ResponseFunctionWebSearch | None = None,
         start: bool = False,
     ) -> Iterator[ThreadStreamEvent]:
-        location = self._locations.get(item_id)
+        location = self._locations.get(output)
         if location is None:
             if not start:
                 return
@@ -128,7 +138,7 @@ class _WebSearchProgress:
             task = SearchTask(status_indicator=status)
             if call is not None:
                 task = _search_task_metadata(task, call)
-            self._locations[item_id] = (workflow.id, task_index)
+            self._locations[output] = (workflow.id, task_index)
             tasks.append(task)
             yield ThreadItemUpdatedEvent(
                 item_id=workflow.id,

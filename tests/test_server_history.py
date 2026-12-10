@@ -5,7 +5,13 @@ from typing import Any, cast
 
 import pytest
 
-from chatkit.events import (
+from tests._types import RequestContext
+from tests.helpers.mock_store import SQLiteStore
+from tests.helpers.server import (
+    DEFAULT_CONTEXT,
+    make_server,
+)
+from turnspan.events import (
     ProgressUpdateEvent,
     ThreadCreatedEvent,
     ThreadItemDoneEvent,
@@ -14,7 +20,7 @@ from chatkit.events import (
     ThreadStreamEvent,
     ThreadUpdatedEvent,
 )
-from chatkit.models import (
+from turnspan.models import (
     AssistantMessageContent,
     AssistantMessageItem,
     InferenceOptions,
@@ -28,8 +34,8 @@ from chatkit.models import (
     UserMessageTextContent,
     WidgetItem,
 )
-from chatkit.protocol import encode_message
-from chatkit.requests import (
+from turnspan.protocol import encode_message
+from turnspan.requests import (
     ItemsListParams,
     ItemsListReq,
     ThreadAddUserMessageParams,
@@ -47,23 +53,17 @@ from chatkit.requests import (
     ThreadsUpdateReq,
     ThreadUpdateParams,
 )
-from chatkit.server import StreamingResult
-from chatkit.store import (
+from turnspan.server import StreamingResult
+from turnspan.store import (
     ConflictError,
     NotFoundError,
 )
-from chatkit.turns import (
+from turnspan.turns import (
     RetryTurn,
     Turn,
     UserMessageTurn,
 )
-from chatkit.widgets import Card, Text
-from tests._types import RequestContext
-from tests.helpers.mock_store import SQLiteStore
-from tests.helpers.server import (
-    DEFAULT_CONTEXT,
-    make_server,
-)
+from turnspan.widgets import Card, Text
 
 
 async def test_creates_thread():

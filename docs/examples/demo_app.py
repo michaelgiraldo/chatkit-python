@@ -8,10 +8,10 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import HTMLResponse
 from starlette.types import Lifespan
 
-from chatkit.errors import InvalidRequestError
-from chatkit.fastapi import invalid_request_response, process_operation
-from chatkit.protocol import parse_request
-from chatkit.server import ChatKitServer
+from turnspan.errors import InvalidRequestError
+from turnspan.fastapi import invalid_request_response, process_operation
+from turnspan.protocol import parse_request
+from turnspan.server import Server
 
 _DEMO_PAGE = Path(__file__).with_name("quickstart.html")
 
@@ -24,7 +24,7 @@ class DemoContext:
 
 
 def create_example_app[TContext](
-    get_server: Callable[[Request], ChatKitServer[TContext]],
+    get_server: Callable[[Request], Server[TContext]],
     get_context: Callable[[Request], TContext],
     *,
     lifespan: Lifespan[FastAPI] | None = None,

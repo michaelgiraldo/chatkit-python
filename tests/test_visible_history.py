@@ -3,7 +3,10 @@ from pathlib import Path
 
 import pytest
 
-from chatkit.models import (
+from tests._types import RequestContext
+from tests.helpers.mock_store import seed_thread
+from tests.helpers.server import DEFAULT_CONTEXT, make_server
+from turnspan.models import (
     AssistantMessageContent,
     AssistantMessageItem,
     HiddenContextItem,
@@ -12,16 +15,13 @@ from chatkit.models import (
     Thread,
     ThreadMetadata,
 )
-from chatkit.requests import (
+from turnspan.requests import (
     ItemsListParams,
     ItemsListReq,
     ThreadGetByIdParams,
     ThreadsGetByIdReq,
 )
-from chatkit.sqlite import SQLiteThreadStore
-from tests._types import RequestContext
-from tests.helpers.mock_store import seed_thread
-from tests.helpers.server import DEFAULT_CONTEXT, make_server
+from turnspan.sqlite import SQLiteThreadStore
 
 
 @pytest.mark.parametrize("order", ["asc", "desc"])

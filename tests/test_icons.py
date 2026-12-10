@@ -1,7 +1,7 @@
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from chatkit.icons import IconName
+from turnspan.icons import IconName
 
 
 def test_vendor_icon_names_are_valid():

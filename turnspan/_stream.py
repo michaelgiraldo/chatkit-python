@@ -7,7 +7,7 @@ from .logger import logger
 
 
 async def _close_stream(stream: AsyncIterator[object]) -> None:
-    # The responder contract also accepts custom iterators that have no aclose().
+    # App action handlers may yield iterators without aclose().
     close = getattr(stream, "aclose", None)
     if close is not None:
         await close()
