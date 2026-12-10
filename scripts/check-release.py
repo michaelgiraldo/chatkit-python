@@ -136,6 +136,9 @@ def check_consumer(
             "tests/test_native_history.py",
             "tests/test_model_handoffs.py",
             "tests/test_agents.py",
+            "tests/test_agent_stream_lifecycle.py",
+            "tests/test_http_disconnect.py",
+            "tests/test_turns.py",
             "tests/test_native_completion.py",
             "tests/test_widget_revisions.py",
         )

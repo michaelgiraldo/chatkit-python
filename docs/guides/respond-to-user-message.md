@@ -442,6 +442,17 @@ no candidate in completed model memory. Use streaming delivery for live
 citations, images, or tools that return a value from the browser. Human
 approval of a server tool works with both policies.
 
+In streaming delivery, the browser can show an item before an agent or
+function-tool guardrail rejects the run. Turnspan asks the store to delete the
+items from that run before sending removal events. SQLite deletes the batch
+in one transaction. Implement `ThreadStore.delete_thread_items` in one
+transaction if your custom store needs the same guarantee. Its default
+implementation calls `delete_thread_item` for each ID. Apply the same owner
+and turn checks to the batch, and tolerate IDs already absent because an item
+can reach the browser before it is saved. A storage outage can
+leave previously visible items in the transcript. Reviewed-text delivery
+keeps candidate text out of the browser until the review passes.
+
 ### Customize input and output
 
 Pass `input_converter=lambda context: MyInputConverter(context)` for entities

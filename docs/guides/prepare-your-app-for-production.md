@@ -160,18 +160,46 @@ These events can include **PII and message contents**, so avoid blanket-forwardi
 
 ### Monitor your ChatKit endpoint
 
-On the **backend**, you should still capture basic logs around your ChatKit endpoint so you can correlate client telemetry with server behavior:
+Turnspan writes failure diagnostics to Python’s `turnspan` logger. The
+message names the failed operation and exception class. A structured log
+handler can also read these fields from the `LogRecord`.
 
-- Incoming HTTP request (path, method, user id, thread id).
-- Calls to `Server.process` and your `ThreadStore` implementation.
-- Outbound calls to OpenAI or other model providers.
-- Errors from tools or business logic. Record the operation and error class.
-  Scrub exception messages before sending them to telemetry.
+| Field | What it tells you |
+| --- | --- |
+| `turnspan_operation` | Where to investigate, for example `claim_approval`, `commit_model_reply`, `encode_sse` or `finish_turn`. |
+| `turnspan_error_type` | The exception class, such as `OperationalError`. |
+| `turnspan_turn_id` | The affected turn when available. Failures during request admission can precede creation of a turn. |
 
-When an unexpected exception interrupts a turn, Turnspan logs its class before
-sending the browser an error. A store or provider exception can contain private
-conversation data. Use your app's request ID to correlate failures with your
-own diagnostics.
+Include your app’s request ID in endpoint telemetry so you can correlate a
+failure that has no turn ID. Preserve these fields in your logging formatter.
+Turnspan’s failure records omit exception messages and tracebacks because a
+provider or store may include conversation contents in either. Configure your
+application server, SDK tracing and custom handlers separately.
+
+Use the reported operation to decide what to do next.
+
+- **`commit_model_reply`** means the store could not confirm the final
+  reply and model exchange. Check the stored turn and its last committed
+  exchange before retrying.
+- **`finish_turn`** means the final state could not be confirmed. After
+  restoring store access, reload the turn and check any external tool’s
+  receipt before deciding whether to run it again.
+- **`on_turn_finished`** means an application observer failed after the
+  store settled the turn. Recover the observer’s work using the saved outcome.
+- **`encode_sse`** identifies a failure while framing an event for the
+  browser. Look at the event producer and reload the thread to see which
+  operations committed before delivery failed.
+
+The FastAPI adapter sends the message from `InvalidOperationError` or
+`UnsupportedOperationError` to the caller in HTTP 422 responses.
+`CustomStreamError` also carries a browser-facing message in streaming
+delivery. Put only user-facing text in those exceptions. Once an SSE response
+has started, an encoder or connection failure can end it before an error
+frame reaches the browser.
+
+Expected missing resources and conflicts have HTTP status codes for endpoint
+metrics. A visitor pressing Stop is an ordinary cancellation. Use the durable
+turn outcome to distinguish a cancellation from a model or store failure.
 
 ## Security and authentication
 

@@ -94,6 +94,23 @@ history for reviewed text or filtered handoffs.
   sees tasks arrive and update in order even when a tool publishes several
   changes before the stream consumes them.
 
+### Error reporting and recovery
+
+- Failure records on the `turnspan` logger identify the operation, exception
+  class, and turn ID when available. Expected request conflicts keep their
+  existing HTTP status codes. Completion hooks receive the outcome confirmed
+  by storage. An internally cancelled Agents SDK run records a failure, while
+  a legitimate empty reply still completes. [Operator guide](guides/prepare-your-app-for-production.md#monitor-your-chatkit-endpoint)
+- Streaming guardrail rejection retracts thread items from the rejected run before delivering
+  removal events. SQLite removes the batch in one transaction. Custom stores
+  can override `delete_thread_items` to provide atomic removal. Use reviewed
+  text when an app must withhold output until its guardrails pass.
+- Client effects accept JSON data with finite numbers. Convert native Python
+  objects to JSON values before constructing a `ClientEffectEvent`.
+  [Client effects](guides/update-client-during-response.md#stream-a-client-effect-from-your-server)
+- Thread and item listings reject negative page sizes during validation.
+  Zero and an omitted limit still select the default page size.
+
 ## Verify and publish a release
 
 1. Review [new upstream changes](upstream-status.md#review-new-upstream-changes).

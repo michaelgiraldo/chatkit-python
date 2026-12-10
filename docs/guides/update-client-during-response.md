@@ -47,7 +47,10 @@ Client effects are ephemeral: they stream immediately to ChatKit.js, trigger you
 
 ### Stream a client effect from your server
 
-From an agent tool, publish an effect with `AgentContext.emit`.
+From an agent tool, publish an effect with `AgentContext.emit`. Pass JSON
+values in `data`, including string-keyed objects, lists, and finite numbers.
+Convert dates and UUIDs to strings and use `model_dump(mode="json")` for
+Pydantic models before constructing the event.
 
 ```python
 from agents import RunContextWrapper, function_tool
