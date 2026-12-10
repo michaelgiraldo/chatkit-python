@@ -186,6 +186,9 @@ Use the reported operation to decide what to do next.
   receipt before deciding whether to run it again.
 - **`on_turn_finished`** means an application observer failed after the
   store settled the turn. Recover the observer’s work using the saved outcome.
+- **`settle_cancelled_sqlite_work`** means a SQLite operation encountered a
+  problem while its caller was cancelling. Read the persisted state before
+  repeating the request.
 - **`encode_sse`** identifies a failure while framing an event for the
   browser. Look at the event producer and reload the thread to see which
   operations committed before delivery failed.

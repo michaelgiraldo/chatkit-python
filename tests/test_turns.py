@@ -493,6 +493,7 @@ async def test_disconnect_settles_in_flight_client_tool_registration(
 ):
     started = asyncio.Event()
     release = asyncio.Event()
+    registration_settled = asyncio.Event()
 
     class SlowStore(SQLiteStore):
         async def register_client_tool_call(
@@ -507,6 +508,7 @@ async def test_disconnect_settles_in_flight_client_tool_registration(
             )
             started.set()
             await release.wait()
+            registration_settled.set()
             if lose_registration_ack:
                 raise OSError("private callback data")
 
@@ -518,10 +520,13 @@ async def test_disconnect_settles_in_flight_client_tool_registration(
     consuming = asyncio.create_task(server.consume(create_thread()))
     await asyncio.wait_for(started.wait(), 5)
     consuming.cancel()
+    await asyncio.sleep(0)
+    consuming.cancel()
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await consuming
 
+    assert registration_settled.is_set()
     ((turn, outcome, _),) = server.finished
     assert outcome is TurnOutcome.CANCELLED
     assert isinstance(server.store, ClientToolThreadStore)

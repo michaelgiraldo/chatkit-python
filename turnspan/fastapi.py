@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Coroutine
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from typing import Any
 
 from anyio import CancelScope
@@ -11,6 +11,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
 
 from ._stream import _close_after_error, _close_stream, _closing_stream
+from ._tasks import settle_task, wait_for_task
 from .errors import (
     InvalidOperationError,
     InvalidRequestError,
@@ -26,16 +27,34 @@ from .store import ConflictError, NotFoundError
 
 @asynccontextmanager
 async def _closing_task(
-    coroutine: Coroutine[Any, Any, None], *, name: str
+    coroutine: Coroutine[Any, Any, None], *, name: str, turn_id: str | None
 ) -> AsyncGenerator[asyncio.Task[None]]:
     task = asyncio.create_task(coroutine, name=name)
+    primary = None
     try:
         yield task
+    except BaseException as error:
+        primary = error
+        raise
     finally:
-        # Cancel once so the producer's cleanup can still await store writes.
-        task.cancel()
-        with CancelScope(shield=True), suppress(asyncio.CancelledError):
-            await task
+        cancelled = task.cancel()
+        with CancelScope(shield=True):
+            try:
+                if cancelled and primary is None:
+                    # Keep a caller cancellation arriving during a clean exit.
+                    await asyncio.wait((task,))
+            finally:
+                try:
+                    # Observe the worker after any repeated cancellation, without
+                    # forwarding it into the worker's own cleanup.
+                    await settle_task(task)
+                except asyncio.CancelledError:
+                    pass
+                except Exception as error:
+                    if not cancelled and primary is None:
+                        raise
+                    if error is not primary:
+                        log_failure(name, error, turn_id=turn_id)
 
 
 class ChatKitStreamingResponse(StreamingResponse):
@@ -55,9 +74,11 @@ class ChatKitStreamingResponse(StreamingResponse):
 
     async def stream_response(self, send: Send) -> None:
         async with _closing_task(
-            super().stream_response(send), name="chatkit-http-send"
+            super().stream_response(send),
+            name="chatkit-http-send",
+            turn_id=self._result.turn_id,
         ) as stream:
-            await asyncio.shield(stream)
+            await wait_for_task(stream)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
@@ -88,10 +109,14 @@ class ChatKitStreamingResponse(StreamingResponse):
 
         async with (
             _closing_task(
-                self.listen_for_disconnect(receive), name="chatkit-http-disconnect"
+                self.listen_for_disconnect(receive),
+                name="chatkit-http-disconnect",
+                turn_id=self._result.turn_id,
             ) as disconnect,
             _closing_task(
-                self.stream_response(send_http), name="chatkit-http-stream"
+                self.stream_response(send_http),
+                name="chatkit-http-stream",
+                turn_id=self._result.turn_id,
             ) as stream,
         ):
             finished, _ = await asyncio.wait(

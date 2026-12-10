@@ -17,6 +17,7 @@ from uuid import uuid4
 from anyio import CancelScope
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
+from turnspan._tasks import settle_task, wait_for_task
 from turnspan.attachments import (
     AttachmentRecord,
     AttachmentRecordStore,
@@ -90,15 +91,6 @@ def _sort_timestamp(created_at: datetime) -> str:
     return created_at.astimezone(UTC).isoformat(timespec="microseconds")
 
 
-async def _settle_worker[T](worker: asyncio.Task[T]) -> T:
-    while not worker.done():
-        try:
-            await asyncio.shield(worker)
-        except asyncio.CancelledError:
-            continue
-    return worker.result()
-
-
 def _run_locked[T](lock: Lock, operation: Callable[[], T]) -> T:
     with lock:
         return operation()
@@ -115,13 +107,13 @@ async def _run_sqlite[T](
         asyncio.to_thread(_run_locked, lock, operation), name="chatkit-sqlite-operation"
     )
     try:
-        return await asyncio.shield(worker)
+        return await wait_for_task(worker)
     except asyncio.CancelledError:
         with CancelScope(shield=True):
             try:
-                await _settle_worker(worker)
+                await settle_task(worker)
                 if abandon is not None:
-                    await _settle_worker(
+                    await settle_task(
                         asyncio.create_task(
                             asyncio.to_thread(_run_locked, lock, abandon),
                             name="chatkit-sqlite-abandon-turn",

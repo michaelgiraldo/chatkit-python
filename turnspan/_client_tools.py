@@ -2,6 +2,7 @@
 
 import asyncio
 
+from ._tasks import settle_task, wait_for_task
 from .errors import UnsupportedOperationError
 from .logger import log_failure
 from .store import (
@@ -58,10 +59,10 @@ class _ClientToolHandoffs[TContext]:
             persist(), name="chatkit-client-tool-register"
         )
         try:
-            await asyncio.shield(registration)
+            await wait_for_task(registration)
         except asyncio.CancelledError:
             try:
-                await registration
+                await settle_task(registration)
             except NotFoundError, TurnSupersededError:
                 pass
             except Exception as error:
