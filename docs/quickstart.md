@@ -2,8 +2,8 @@
 
 Run the Turnspan 15 demo from this checkout to try a complete conversation
 with the ChatKit browser. The demo runs a scripted agent and needs no model
-API key. For the published wheel and its matching guides, see
-[Install Turnspan in an app](index.md#install-turnspan-in-an-app).
+API key. To install a wheel in an app, use the command from the
+[corresponding GitHub release](https://github.com/michaelgiraldo/chatkit-python/releases).
 
 ## Run your ChatKit server
 

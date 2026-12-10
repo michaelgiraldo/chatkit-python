@@ -28,8 +28,7 @@ that archive.
 openai-chatkit = { url = "https://github.com/michaelgiraldo/chatkit-python/archive/COMMIT_SHA.tar.gz" }
 ```
 
-In Turnspan 14, apps selected `agents` for the Agents SDK or `openai` for
-the OpenAI Python SDK alone. Turnspan 15 installs both with the base wheel.
+Turnspan 15 includes the OpenAI Python and Agents SDKs in the base wheel.
 Use `fastapi` for the HTTP adapter, `sqlite` for the packaged store and
 `templates` for exported widget files.
 
@@ -46,34 +45,9 @@ manifest before committing the lockfile. Commit both
 `pyproject.toml` and `uv.lock` in the app repository. Use `uv sync --locked` in
 your build so it installs the reviewed dependency graph.
 
-## Upgrade from Turnspan 14
-
-When testing the Turnspan 15 candidate, follow the [migration from Turnspan
-14](../release.md#upgrading-from-turnspan-14) to port the Python imports,
-construct the native agent server and rehearse the database cutover.
-
-## Upgrade from Turnspan 13
-
-Review the [published Turnspan 14 migration notes](https://github.com/michaelgiraldo/chatkit-python/blob/2da166e6c7d1390d88765b5fe3e9eab1d93977ea/docs/release.md#upgrading-from-turnspan-13)
-for the new message preparation callback and approval IDs. Resolve
-pending reviews on Turnspan 13 before switching to the new checkpoint
-format. Change your app's wheel pin, allow Agents SDK 0.27, and regenerate
-the lockfile before testing the upgrade.
-
-## Upgrade from Turnspan 12
-
-Review the [published Turnspan 13 migration notes](https://github.com/michaelgiraldo/chatkit-python/blob/b2dc632e7e5a4e741d52c9f885a8ba5431a3d2df/docs/release.md#upgrading-from-turnspan-12)
-for breaking changes that affect your app. Update the version and wheel pin,
-refresh the lockfile, and run your app's tests. Exercise your app's route
-and store with the
-[signed thread-list and stream-disconnect checks](prepare-your-app-for-production.md#check-thread-history-with-a-signed-visitor-session).
-
-## Upgrade from Turnspan 11
-
-Review the [published Turnspan 12 migration notes](https://github.com/michaelgiraldo/chatkit-python/blob/0fa1d4181b1ade8a07420e6b4516f9179fb7abfc/docs/release.md#upgrading-from-turnspan-11)
-for the APIs your app uses. Try the upgrade against your existing lock,
-then run [signed thread-list and stream-disconnect checks](prepare-your-app-for-production.md#check-thread-history-with-a-signed-visitor-session)
-through your app's actual route and store factory.
+Before changing the pin on an existing app, follow the migration for the
+version you are adopting. See [Migrate from 14 to 15](../migrations/14-to-15.md)
+or look up an [earlier release](../release.md).
 
 ## Try a local Turnspan candidate
 

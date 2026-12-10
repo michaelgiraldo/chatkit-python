@@ -1,0 +1,43 @@
+# Maintaining the ChatKit fork
+
+Use this guide when reviewing upstream changes or deciding whether a fix
+belongs in Turnspan, upstream ChatKit, or the Agents SDK.
+
+## Integration boundaries
+
+The last reviewed upstream commit is
+[`abcac0a`](https://github.com/openai/chatkit-python/commit/abcac0a99aa22e936f24d14d80ddb630f2c1ee3e),
+released as ChatKit 1.6.6. Review changes by the behavior they affect and
+check whether Turnspan can use the patch directly.
+
+| Area | Turnspan owns | How to review an upstream change |
+| --- | --- | --- |
+| Browser requests, events, widgets, and templates | Transport delivery, public event projection, and typed Python widget construction. | Compare the upstream browser contract first. Adapt the parser, encoder, or widget model where that contract changed. |
+| Turns and storage | Turn ownership, durable interactions, attachment binding, and the packaged SQLite store. | Apply server changes at the affected transition. Exercise the SQLite transaction and installed consumer paths. |
+| Providers | Agents SDK execution, normalized native exchanges, provider response IDs, and stored SDK checkpoints. | Exercise replay, retry, and restored approvals against the SDK. Check the supported SDK ranges and the behavior of saved runs. |
+| Packaging and releases | Python 3.14 minimum, wheel verification on 3.14 and 3.15, optional extras, and GitHub releases. | Review relevant dependency and build changes against Turnspan's install paths. |
+
+Start an upstream contribution from `upstream/main` and keep it to
+the fix and a synthetic regression. When upstream ships an equivalent fix,
+compare it with Turnspan's regression case and retire the duplicated fork
+code when both paths meet the same expectation.
+
+## Review new upstream changes
+
+Before preparing a release, fetch upstream `main` and tags. Compare
+`upstream/main` with the last reviewed upstream commit. Check upstream releases
+and merged pull requests alongside open issues and pull requests. Update the reviewed commit above
+after checking the range. Record each behavior change and its regression
+in the corresponding commit or PR.
+
+## Questions to revisit
+
+| Upstream topic | When to revisit |
+| --- | --- |
+| [Duplicated streamed assistant text](https://github.com/openai/chatkit-python/pull/141) | When upstream changes accumulation, test a retained content part through delivery, disconnect, and reload. Compare the result with Turnspan's stream lifecycle regression before removing its fix. |
+| [Inline PDF and provider storage](https://github.com/openai/chatkit-python/issues/109) | A mocked transport shows what leaves the server. To establish what the provider retains, use provider-side evidence and a synthetic document. |
+| [Source typing with mypy](https://github.com/openai/chatkit-python/pull/7) | Turnspan checks the source and installed wheel with Pyright. Revisit if a consuming app identifies a concrete problem with the published types. |
+
+[Upstream releases](https://github.com/openai/chatkit-python/releases) ·
+[Open issues](https://github.com/openai/chatkit-python/issues) ·
+[Open pull requests](https://github.com/openai/chatkit-python/pulls)

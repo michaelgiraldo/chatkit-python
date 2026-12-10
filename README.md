@@ -37,6 +37,6 @@ loads `.widget` files.
 - [Work on Turnspan](CONTRIBUTING.md) to run tests, debug a turn, or preview this checkout’s documentation with `make serve-docs`.
 
 For the Turnspan 15 changes in this checkout, see the
-[guide to upgrading from Turnspan 14](docs/release.md#upgrading-from-turnspan-14).
+[guide to upgrading from Turnspan 14](docs/migrations/14-to-15.md).
 
 [Apache License 2.0](LICENSE)

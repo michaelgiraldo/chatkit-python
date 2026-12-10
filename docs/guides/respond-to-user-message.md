@@ -30,6 +30,18 @@ Your endpoint authenticates the caller and supplies a fresh request context.
 An agent tool can read it from `ctx.context.request_context`. Register server
 tools, handoffs, instructions and guardrails directly on the SDK agent.
 
+### Use the packaged SQLite store
+
+Install the `sqlite` extra to use `SQLiteThreadStore` as in the example
+above. Pass an authenticated `user_id` in each request context. The store
+scopes records to that user and checks its schema when it opens the file.
+Use a dedicated database on the same host as the application.
+
+SQLite operations run in worker threads. Waiting for a database lock leaves
+the event loop available, and an in-flight write can finish while its caller
+is cancelling. To use another database, follow
+[Implement a custom conversation store](custom-store.md).
+
 ### Prepare new messages before saving them
 
 Pass an async `prepare_user_message(thread, proposed_message, context)` callback
@@ -97,7 +109,7 @@ async def submit_review(
     thread_id: str,
     approval_turn_id: str,
     decisions: dict[str, bool],
-    context: MyRequestContext,
+    context: RequestContext,
 ) -> Response:
     receipt = await server.approve(thread_id, approval_turn_id, decisions, context)
     state = receipt.state
@@ -126,22 +138,17 @@ pending runs that use an incompatible format. [Agents SDK versioning](https://op
 ### Wire ChatKit to your web framework
 
 Expose a single `/chatkit` endpoint. Install the `fastapi` extra to use the
-adapter with your `Server` instance. Construct the request context
-in your app and pass it into the adapter. Supply an authentication dependency that returns the verified user ID. Use
-the packaged SQLite store for a local or single-host server, or supply your
-own store.
+adapter with your `Server` instance. Use the `server` and `RequestContext` created above. Supply your app's
+`get_current_user_id` dependency to authenticate each request.
 
 ```python
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Request, Response
 
-from turnspan import Server
 from turnspan.fastapi import process_request
 
 app = FastAPI()
-store = MyPostgresStore(conn_info)
-server = Server(agent, store=store)
 
 
 @app.post("/chatkit")
@@ -149,7 +156,7 @@ async def chatkit_endpoint(
     request: Request,
     user_id: Annotated[str, Depends(get_current_user_id)],
 ) -> Response:
-    context = MyRequestContext(user_id=user_id)
+    context = RequestContext(user_id=user_id)
     return await process_request(server, request, context)
 ```
 
@@ -176,7 +183,7 @@ store methods.
 ```python
 from turnspan.protocol import parse_request
 
-context = MyRequestContext(user_id=authenticated_user_id)
+context = RequestContext(user_id=authenticated_user_id)
 result = await server.process(parse_request(await request.body()), context)
 ```
 
@@ -194,245 +201,6 @@ the browser's `{item_id, output}` inside `params.result`.
 `ClientToolRequest` and `ClientToolInvocation` are server-side types.
 [Protocol helpers](../api/turnspan/protocol.md) ·
 [Browser callback contract](update-client-during-response.md#register-the-client-tool-in-chatkitjs)
-
-## Implement your ChatKit data store
-
-Implement `ThreadStore` to persist threads, turn state, and transcript items.
-The packaged [SQLite store](../api/turnspan/sqlite.md) implements the full
-contract. A custom store can implement `claim_pending_item` for forms,
-`claim_client_tool` for browser callbacks, `truncate_after` for retries, and
-`delete_thread` for caller-initiated thread deletion. The base methods reject unsupported operations.
-Use `load_model_history` to read the authorized predecessor of a running turn.
-When Turnspan calls `stage_model_exchange`, keep the exchange private to that
-turn until successful completion. Discard staged data on failure, cancellation
-or supersession. The final assistant reply has a separate atomic write,
-`commit_model_reply`, described below.
-[Model memory](../concepts/model-memory.md)
-
-Keep supported operations atomic. Use `patch_thread` to edit saved fields and yield the result of
-`Server.update_thread` when a connected client should see an edit.
-For `load_thread_items(..., include_hidden=False)`, filter private items before computing the page and its cursor. Turnspan rejects a browser page that contains either hidden item type. Keep the underlying native exchanges outside the transcript.
-
-Keep one current turn ID per authenticated thread. `begin_turn` saves the
-trigger, supersedes the current turn, and cancels any pending callback in
-one transaction. Include the keyword-only parameter `verified_attachments`
-with a default of `()` in a custom store. The server passes an empty tuple
-for text-only messages. A retry and a successful pending-item claim establish
-their new owner in the same transaction as the history change. Validate
-current ownership inside each turn-scoped write transaction. A read before
-the write is insufficient because another request can take ownership
-between the two operations. Keep network and model calls outside these
-transactions. Submit agent tools or widget actions through `Server` for fenced
-SDK writes, and pass `turn.id` to any app-managed store writes that belong
-to that response. A new turn on the same server instance can stop an older
-run while it waits for a model event. While forwarding transient
-updates, the server checks ownership at most once per 250 ms of emitted
-updates, with fresh checks at durable event boundaries. A transient frame
-already in flight can still reach the browser when a newer turn takes ownership.
-
-Implement `commit_model_reply` as one write transaction. Check the running
-owner, insert the final assistant item, and commit the native model exchange.
-With `finish_turn=True`, settle the turn in that same transaction. A widget
-action that embeds an agent can continue emitting application results after
-the model reply commits.
-
-Use [`finish_turn_state`](../api/turnspan/turns.md#turnspan.turns.finish_turn_state)
-to calculate a terminal transition after reading the saved state and current
-ownership inside the store transaction. The helper leaves superseded turns
-alone. Closing an ordinary accepted stream before it starts marks it
-abandoned. A saved approval successor can be opened again while accepted.
-
-If a visitor submits an older form from a second tab while a newer reply is
-starting or running, the FastAPI adapter returns HTTP 409. The newer reply
-continues and the form stays pending. To implement this behavior, save the
-issuing turn ID with the form. Compare it with the active turn inside the
-transaction that claims the form. A form issued by the active turn can be
-answered immediately. Once the newer reply finishes, an older pending form
-can be submitted again. Save the original submission and successor ID in the same transaction. An identical callback returns the same successor. A different submission for that form raises a conflict.
-
-For a retry, `truncate_after` returns the retained `UserMessageItem`. Restore the model predecessor recorded for that message at admission. Before
-returning, atomically make later items disappear from pagination and direct
-`load_item` reads using the same stable order as `load_thread_items`. For
-stores with a bounded transaction size, commit the visibility change in one
-operation and reclaim inactive records separately under your retention
-policy. Test retrying a history larger than a single write batch.
-
-To support uploads, pass an `AttachmentService` backed by an
-`AttachmentFileStore`. Implement `AttachmentRecordStore` on your conversation
-store and bind verified files in the transaction that accepts the message.
-Supply the service's `prepare_upload` callback for two-phase uploads.
-[Attachment setup](accept-rich-user-input.md#configure-an-upload-strategy)
-
-### Implement the client tool lifecycle
-
-Extend `ClientToolThreadStore` from `turnspan.store` to enable browser tool
-callbacks. It requires the registration, claim, lookup, status, and cancellation
-methods below in addition to the `ThreadStore` contract. Apps that serve text
-or structured input can use `ThreadStore` directly.
-
-Keep the browser's `ClientToolCallItem` in the transcript and the
-`ClientToolInvocation` in private storage, keyed by the same authenticated
-owner, thread, and item ID. The private record holds the original turn ID,
-provider call ID, and any native model data. Apply your application's
-model-history access and retention rules to that record.
-
-- In `register_client_tool_call`, verify the originating turn is current
-  and running, then insert both records and the pending status in one
-  transaction. Reject another pending call in the same thread, reuse of
-  a callback ID, and attempts to write a tool item through ordinary
-  transcript methods.
-- In `claim_client_tool`, load the exact scoped item by ID and verify the
-  pending status and originating turn ownership. In the same transaction
-  save the completed item and lifecycle status, accept the successor, and link it
-  as `continuation_turn_id`. Return the thread, completed item, and private
-  invocation to the server. A repeat with the same JSON output returns
-  that invocation and its saved successor ID. Reject a changed output.
-  Leave an accepted successor recoverable if the request closes before start.
-- Expose `load_client_tool_status` and `load_client_tool_invocation` only
-  through the authorized store. From the invocation, use its
-  `continuation_turn_id` with `load_turn_state` to tell whether the
-  accepted callback's agent ran.
-- In `truncate_after`, cancel the pending call as part of the retry.
-  In `delete_thread_item`, cancel the pending call if its item is deleted.
-  Keep lifecycle records after retry or item deletion so
-  `load_client_tool_status` can still report their state. In
-  `delete_thread`, remove those records with the rest of the thread.
-- In browser-visible pagination (`include_hidden=False`), exclude pending
-  tool items with cancelled or unregistered callbacks before calculating
-  the page and cursor.
-- Make `cancel_client_tool_call` safe to repeat. It cancels only the
-  specified pending ID. If the call is already completed or cancelled, or a
-  different ID is pending, keep that state unchanged. ChatKit uses this
-  during cleanup when a stream fails to finish its browser-tool handoff.
-  Finishing a current turn without a handoff also closes its pending
-  callback.
-
-The packaged [SQLite store](../api/turnspan/sqlite.md) scopes history and
-callbacks by authenticated owner.
-Test concurrent claims and verify that cancellation and completion remain
-effective after reopening durable storage. Treat the returned tool output
-as client input before using it in any application decision.
-
-### Use the packaged SQLite store
-
-[`SQLiteThreadStore`](../api/turnspan/sqlite.md) scopes records by
-`context.user_id`. Supply that ID from your authenticated application session.
-Use a database file dedicated to Turnspan, which checks its schema version and
-migrates the original example schema when it opens the file.
-
-```python
-from dataclasses import dataclass
-
-from turnspan.sqlite import SQLiteThreadStore
-
-
-@dataclass(frozen=True)
-class RequestContext:
-    user_id: str
-
-
-store = SQLiteThreadStore[RequestContext]("chat.sqlite3")
-```
-
-Install the `sqlite` extra and pass `store` to your `Server`. Each
-async store method runs its SQLite
-operation on a worker thread that opens and closes its own connection.
-Waiting on a database lock leaves the event loop available, and an in-flight
-database operation can finish during request cancellation. Configure [attachment storage](accept-rich-user-input.md#configure-an-upload-strategy)
-if your app supports uploads.
-
-### Keep old and new timestamps sortable
-
-Turnspan writes timestamps with a UTC offset. Existing records may contain
-timestamps without an offset. Find the timezone used by the old writer and
-use it to interpret those records. For example, if the old writer ran in
-UTC, pass `UTC` as `legacy_timezone`.
-
-```python
-from datetime import UTC, datetime, tzinfo
-
-
-def normalize_created_at(value: datetime, legacy_timezone: tzinfo) -> datetime:
-    if value.utcoffset() is None:
-        value = value.replace(tzinfo=legacy_timezone)
-    return value.astimezone(UTC)
-```
-
-Use the same `(normalized_created_at, id)` ordering for history pages,
-cursor lookups, and retry truncation. If your database stores a separate
-sort key, apply the same normalization to its old and new keys. Check
-pages and retries that cross the boundary between legacy and newer items.
-
-### Check your app's store
-
-Run `check_thread_store` for every thread store, including text-only apps. It
-checks user isolation, turn ownership, native model history, and concurrent patches. It follows
-history cursors in both directions through
-interleaved visible items and app and SDK context notes. Each visible item
-must appear exactly once, and a browser cursor must never expose a private
-item ID. Set `check_structured_input=False`, `check_retry=False`, or
-`check_thread_deletion=False` for features your app leaves disabled.
-
-For browser tools, also run `check_client_tool_store` to verify private
-invocations, exact callback claims, cancellation, and visible history. It
-accepts the same flags for retry and thread deletion.
-
-For widget edits, run `check_widget_store` on two connections to exercise revision checks and competing writes.
-
-For human tool approvals, run `check_approval_store` against the two store
-connections. It verifies owner isolation, replay of identical decisions, and
-that two workers cannot start the same approved continuation.
-
-Run these checks against a disposable database. Each creates a synthetic thread.
-When `check_thread_deletion=False`, dispose of the database to remove it.
-
-If your request context holds mutable state, pass a `context_factory` to the
-thread, browser tool, and approval checks. It receives the visitor's template and returns a new context with the
-same user and tenant identity. Two submissions from one visitor then have
-separate request state. Operations within a single simulated turn share their
-context. Omitting the factory reuses the supplied contexts.
-
-```python
-import pytest
-
-from turnspan.store_checks import (
-    check_approval_store,
-    check_client_tool_store,
-    check_thread_store,
-    check_widget_store,
-)
-
-
-def new_request(template: RequestContext) -> RequestContext:
-    return RequestContext(user_id=template.user_id)
-
-
-@pytest.mark.asyncio
-async def test_app_store(tmp_path):
-    path = tmp_path / "contract.sqlite3"
-    store = SQLiteThreadStore[RequestContext](path)
-    peer = SQLiteThreadStore[RequestContext](path)
-    user = RequestContext(user_id="example-user")
-    other = RequestContext(user_id="other-example-user")
-    await check_thread_store(
-        store, user, other_context=other, peer=peer, context_factory=new_request
-    )
-    await check_approval_store(
-        store, user, other_context=other, peer=peer, context_factory=new_request
-    )
-    # Include these checks for stores that support widget edits or browser tools.
-    await check_widget_store(store, user, other_context=other, peer=peer)
-    await check_client_tool_store(
-        store, user, other_context=other, peer=peer, context_factory=new_request
-    )
-```
-
-Supply independent store instances sharing the test database so the two
-calls can contend across connections. The SQLite example runs those
-transactions in separate workers. An adapter that calls a synchronous
-driver directly on the event loop runs the calls in sequence.
-
-Customize ID generation by overriding `generate_thread_id` and `generate_item_id` if you need external or deterministic IDs. The server stores native model history separately from thread metadata.
 
 ## Generate a response using your model
 

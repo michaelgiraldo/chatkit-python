@@ -19,7 +19,8 @@ nav = [
   ] },
   { "Guides" = [
     { "Pin an app to the fork" = "guides/pin-the-fork.md" },
-    { "Respond to a user message" = "guides/respond-to-user-message.md" },
+    { "Connect an agent and store" = "guides/respond-to-user-message.md" },
+    { "Implement a custom store" = "guides/custom-store.md" },
     { "Let users browse past threads" = "guides/browse-past-threads.md" },
     { "Accept rich user input" = "guides/accept-rich-user-input.md" },
     { "Let users pick tools and models" = "guides/let-users-pick-tools-and-models.md" },
@@ -60,8 +61,12 @@ nav = [
       { "widgets" = "api/turnspan/widgets.md" },
     ] },
   ] },
-  { "Releases and migration" = "release.md" },
-  { "Upstream status" = "upstream-status.md" },
+  { "Upgrade from Turnspan 14" = "migrations/14-to-15.md" },
+  { "Changelog" = "release.md" },
+  { "For maintainers" = [
+    { "Verify and publish a release" = "maintainers/releasing.md" },
+    { "Review upstream changes" = "maintainers/upstream.md" },
+  ] },
   { "ChatKit JS Docs" = "https://openai.github.io/chatkit-js/" },
 ]
 

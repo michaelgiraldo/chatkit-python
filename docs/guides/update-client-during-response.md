@@ -95,7 +95,7 @@ while preparing an answer. Register the tool on the client and server. The
 Agents SDK ends its current run at the tool. ChatKit sends the request to the
 browser, and Turnspan continues the agent with the returned result.
 Use a `ClientToolThreadStore` to persist the callback and its invocation.
-[Store requirements](respond-to-user-message.md#implement-the-client-tool-lifecycle)
+[Store requirements](custom-store.md#implement-the-client-tool-lifecycle)
 
 Use client effects instead when you do not need to wait for the client callback response for the rest of your response.
 

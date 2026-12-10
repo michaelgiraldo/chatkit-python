@@ -32,4 +32,4 @@ python -m pip install '.[fastapi,sqlite]'
 - [Understand model memory](concepts/model-memory.md) and [what the visitor sees](concepts/threads.md).
 - [Prepare an app for production](guides/prepare-your-app-for-production.md).
 - [Look up a Python entry point](api/turnspan/index.md).
-- [Upgrade from Turnspan 14](release.md#upgrading-from-turnspan-14) or read the [changelog](release.md).
+- [Upgrade from Turnspan 14](migrations/14-to-15.md) or read the [changelog](release.md).

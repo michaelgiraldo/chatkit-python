@@ -34,8 +34,9 @@ runs the suite on CPython 3.14t when you select `run_canary` and checks that
 the GIL stays disabled.
 
 The [local candidate guide](docs/guides/pin-the-fork.md) covers testing
-your own app. Follow the [release process](docs/release.md#verify-and-publish-a-release)
+your own app. Follow the [release process](docs/maintainers/releasing.md)
 to publish a verified wheel and update the stable install command.
+For changes from OpenAI, follow the [upstream review guide](docs/maintainers/upstream.md).
 When adding a public module, update the API navigation in [zensical.toml](zensical.toml).
 
 ### Where to start a fix
