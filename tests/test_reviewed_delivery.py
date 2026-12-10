@@ -19,6 +19,7 @@ from agents import (
     function_tool,
     output_guardrail,
 )
+from agents.testing import ScriptedModel, assistant_message, function_call
 from agents.tool_context import ToolContext
 from fastapi import FastAPI, Request
 from starlette.types import Message, Scope
@@ -29,6 +30,7 @@ from tests.helpers.provider import client_tool_stream, mock_client, responses_st
 from tests.helpers.server import DEFAULT_CONTEXT, decode_event
 from tests.helpers.turn_server import RecordingServer, create_thread
 from turnspan._agent_stream import stream_agent_response
+from turnspan.actions import IncomingAction
 from turnspan.agents import AgentContext
 from turnspan.errors import CustomStreamError, ErrorCode, InvalidOperationError
 from turnspan.events import (
@@ -49,6 +51,7 @@ from turnspan.models import (
     UserMessageItem,
     UserMessageTextContent,
 )
+from turnspan.operations import StreamWidgetAction
 from turnspan.protocol import encode_message
 from turnspan.requests import (
     ThreadAddUserMessageParams,
@@ -57,7 +60,14 @@ from turnspan.requests import (
     ThreadsGetByIdReq,
 )
 from turnspan.server import Server, StreamingResult
-from turnspan.turns import Turn, TurnOutcome, UserMessageTurn, _RunEvent
+from turnspan.turns import (
+    TextReply,
+    Turn,
+    TurnOutcome,
+    TurnState,
+    UserMessageTurn,
+    _RunEvent,
+)
 
 
 def make_reviewed_server(path: Path, agent: Agent) -> RecordingServer:
@@ -429,6 +439,67 @@ async def test_reviewed_text_withholds_intermediate_model_items_and_browser_tool
         assert reply.id != "msg_2"
         assert reply.content[0].text == "Example reply"
         assert outcome is TurnOutcome.COMPLETED
+
+
+async def test_review_applies_to_agent_text_after_tools_and_skips_app_replies(
+    tmp_path: Path,
+):
+    operations = []
+
+    @function_tool
+    async def record_receipt() -> str:
+        """Record a synthetic receipt."""
+        operations.append("tool")
+        return "Recorded"
+
+    @output_guardrail
+    async def decline(_ctx, _agent, output: str):
+        operations.append(output)
+        return GuardrailFunctionOutput(output_info=None, tripwire_triggered=True)
+
+    async def acknowledge(turn):
+        yield TextReply("App acknowledgement")
+
+    model = ScriptedModel([
+        [function_call("record_receipt", {}, call_id="call_record")],
+        [assistant_message("Agent candidate")],
+    ])
+    server = Server(
+        Agent(
+            name="Writer",
+            model=model,
+            tools=[record_receipt],
+            output_guardrails=[decline],
+        ),
+        store=SQLiteStore(tmp_path / "review.sqlite"),
+        delivery="reviewed_text",
+        stream_actions={"acknowledge": acknowledge},
+        run_config=RunConfig(tracing_disabled=True),
+    )
+    first = await server.process(create_thread(), DEFAULT_CONTEXT)
+    assert isinstance(first, StreamingResult) and first.thread_id
+    events = [event async for event in first]
+    assert first.final_state is TurnState.FAILED
+    assert any(isinstance(event, ErrorEvent) for event in events)
+    assert all(b"Agent candidate" not in encode_message(event) for event in events)
+
+    action = await server.execute(
+        StreamWidgetAction(
+            thread_id=first.thread_id, action=IncomingAction(type="acknowledge")
+        ),
+        DEFAULT_CONTEXT,
+    )
+    assert isinstance(action, StreamingResult)
+    replies = [
+        event.item.content[0].text
+        async for event in action
+        if isinstance(event, ThreadItemDoneEvent)
+        and isinstance(event.item, AssistantMessageItem)
+    ]
+    assert replies == ["App acknowledgement"]
+    assert action.final_state is TurnState.COMPLETED
+    assert operations == ["tool", "Agent candidate"]
+    assert len(model.calls) == 2
 
 
 async def test_asgi_24_disconnect_during_output_review_allows_next_turn(tmp_path: Path):

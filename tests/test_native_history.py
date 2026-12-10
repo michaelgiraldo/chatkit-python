@@ -30,6 +30,7 @@ from turnspan.memory import ModelHistory
 from turnspan.models import (
     EndOfTurnItem,
     InferenceOptions,
+    Thread,
     UserMessageInput,
     UserMessageTextContent,
 )
@@ -165,6 +166,47 @@ async def test_native_tool_memory_survives_restart_and_earlier_retry(
     with closing(sqlite3.connect(path)) as db, db:
         for table in ("model_exchanges", "model_message_parents"):
             assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("removed_type", ["user_message", "assistant_message"])
+async def test_sqlite_item_removal_preserves_model_input_after_restart(
+    tmp_path: Path, removed_type: str
+):
+    path = tmp_path / "history.sqlite"
+
+    def reopen(model: ScriptedModel):
+        return Server(
+            Agent(name="History", model=model),
+            store=SQLiteThreadStore[RequestContext](path),
+            run_config=RunConfig(tracing_disabled=True),
+        )
+
+    server = reopen(ScriptedModel([[assistant_message("Original reply.")]]))
+    stream = await server.execute(
+        CreateThread(input=message("Original question.")), OWNER
+    )
+    assert isinstance(stream, StreamingResult) and stream.thread_id
+    thread = stream.thread_id
+    await run(stream)
+    visible = await server.execute(ReadThread(thread_id=thread), OWNER)
+    assert isinstance(visible, Thread)
+    removed = next(item for item in visible.items.data if item.type == removed_type)
+    await server.store.delete_thread_item(thread, removed.id, OWNER)
+
+    model = ScriptedModel([[assistant_message("Follow-up reply.")]])
+    restarted = reopen(model)
+    visible = await restarted.execute(ReadThread(thread_id=thread), OWNER)
+    assert isinstance(visible, Thread)
+    assert [item.type for item in visible.items.data] == [
+        kind for kind in ("user_message", "assistant_message") if kind != removed_type
+    ]
+    continuation = await restarted.execute(
+        AddUserMessage(thread_id=thread, input=message("Continue.")), OWNER
+    )
+    assert isinstance(continuation, StreamingResult)
+    await run(continuation)
+    saved_input = json.dumps(model.calls[0].input)
+    assert "Original question." in saved_input and "Original reply." in saved_input
 
 
 @pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])

@@ -405,13 +405,19 @@ rejects the request according to your app's authentication policy.
 Because ChatKit threads and items can contain user text, attachments, and tool output:
 
 - **Set retention for both histories.** Private native exchanges can contain tool arguments, results, and attachment content that never appeared in the browser. Include exchanges, pending continuations, transcript items, attachments, and any provider-stored responses in your policy.
-- **Treat item removal as a display change.** Deleting one transcript item does not erase content already saved in a native model exchange. For erasure, delete the thread and remove its attachments and provider-stored responses separately.
+- **Distinguish item removal from thread deletion.** Removing a transcript item leaves its saved model exchange available on later turns, even after a restart.
 - **Avoid storing unnecessary PII** in thread metadata or tool return values.
 - **Encrypt data at rest** using your database’s built‑in features or application‑level encryption where needed.
 
-With the packaged SQLite store, deleting a thread removes its transcript, native exchanges, and saved continuations. The bound attachment records and file bytes remain. Apply your app's
-retention policy to both by using the
-[attachment deletion flow](accept-rich-user-input.md#enforce-attachment-access-control).
+Deleting a thread from the packaged SQLite store removes its transcript, native
+exchanges and saved continuations. If your app also deletes attachments or
+provider responses, record the IDs needed for that work in a durable cleanup
+job before deleting the thread. A turn can create several provider responses.
+In Responses memory mode, each completed exchange records only the last
+response ID. Track each response your app needs to delete when it is created.
+Use the [attachment deletion flow](accept-rich-user-input.md#enforce-attachment-access-control)
+to remove bound attachment records and file bytes. Apply your retention policy
+separately to backups and traces.
 
 #### Test delayed and repeated cleanup
 

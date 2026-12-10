@@ -216,10 +216,17 @@ and provider-managed response IDs.
 ### Deliver reviewed text
 
 Add an output guardrail to the agent and pass `delivery="reviewed_text"` to
-`Server`. The browser receives final text after review. A failed check retains
-no candidate in completed model memory. Use streaming delivery for live
+`Server`. Turnspan sends the agent’s final text to the browser after the
+guardrail approves that text. A failed check retains no candidate in
+completed model memory. Use streaming delivery for live
 citations, images, or tools that return a value from the browser. Human
 approval of a server tool works with both policies.
+
+A server tool can act before the agent writes its final reply. If a tool
+sends an email that requires approval, require approval on the tool before it
+sends. A widget action that yields `TextReply` publishes the app’s own text
+directly. Apply any required content checks in that handler. A widget action
+that yields `RunAgent` uses the configured agent and its output guardrails.
 
 In streaming delivery, the browser can show an item before an agent or
 function-tool guardrail rejects the run. Turnspan asks the store to delete the
