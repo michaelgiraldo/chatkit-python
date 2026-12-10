@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 import pytest
-from agents import Agent, RunConfig
+from agents import Agent, GuardrailFunctionOutput, RunConfig, output_guardrail
 from agents.testing import ScriptedModel, assistant_message
 
 from tests._types import RequestContext
@@ -71,6 +71,98 @@ async def test_close_on_final_done_preserves_native_history(
     await run(follow)
     private = json.dumps(model.calls[0].input)
     assert "Visible verdict." in private and "First question." in private
+
+
+async def test_next_turn_after_cancel_uses_only_completed_native_history(
+    tmp_path: Path,
+):
+    path = tmp_path / "chat.db"
+
+    def reopen(model):
+        return Server(
+            Agent(name="Agent", model=model),
+            store=SQLiteThreadStore[RequestContext](path),
+            run_config=RunConfig(tracing_disabled=True),
+        )
+
+    server = reopen(ScriptedModel([[assistant_message("An interrupted answer.")]]))
+    stream = await server.execute(CreateThread(input=message("First question.")), OWNER)
+    assert isinstance(stream, StreamingResult) and stream.thread_id
+    async with stream:
+        async for event in stream:
+            if (
+                event.type == "thread.item.updated"
+                and event.update.type == "assistant_message.content_part.text_delta"
+            ):
+                break
+        else:
+            pytest.fail("Expected text before cancellation")
+    assert stream.final_state is TurnState.CANCELLED
+
+    restarted = reopen(model := ScriptedModel([[assistant_message("Next answer.")]]))
+    saved = await restarted.store.load_thread_items(
+        stream.thread_id, None, 10, "asc", OWNER
+    )
+    assert [item.type for item in saved.data] == ["user_message", "assistant_message"]
+    partial = saved.data[-1]
+    assert isinstance(partial, AssistantMessageItem) and partial.content[0].text
+
+    follow = await restarted.execute(
+        AddUserMessage(thread_id=stream.thread_id, input=message("Next question.")),
+        OWNER,
+    )
+    assert isinstance(follow, StreamingResult)
+    await run(follow)
+    assert model.calls[0].input == [
+        {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": "Next question."}],
+        }
+    ]
+
+
+@pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
+async def test_close_on_guardrail_error_records_failed_turn(
+    tmp_path: Path, delivery: Literal["streaming", "reviewed_text"]
+):
+    @output_guardrail
+    async def reject(ctx, agent, output: str):
+        return GuardrailFunctionOutput(output_info=None, tripwire_triggered=True)
+
+    outcomes = []
+
+    async def finished(turn, outcome):
+        outcomes.append(outcome)
+
+    path = tmp_path / "chat.db"
+    server = Server(
+        Agent(
+            name="Agent",
+            model=ScriptedModel([[assistant_message("A synthetic candidate.")]]),
+            output_guardrails=[reject],
+        ),
+        store=SQLiteThreadStore[RequestContext](path),
+        on_turn_finished=finished,
+        delivery=delivery,
+        run_config=RunConfig(tracing_disabled=True),
+    )
+    stream = await server.execute(CreateThread(input=message("Question.")), OWNER)
+    assert isinstance(stream, StreamingResult) and stream.thread_id and stream.turn_id
+    async with stream:
+        async for event in stream:
+            if event.type == "error":
+                break
+        else:
+            pytest.fail("Expected a guardrail error")
+
+    reopened = SQLiteThreadStore[RequestContext](path)
+    assert (
+        await reopened.load_turn_state(stream.thread_id, stream.turn_id, OWNER)
+        is TurnState.FAILED
+    )
+    assert stream.final_state is TurnState.FAILED
+    assert outcomes == [TurnOutcome.FAILED]
 
 
 async def test_atomic_reply_rolls_back_if_settling_fails(tmp_path: Path):

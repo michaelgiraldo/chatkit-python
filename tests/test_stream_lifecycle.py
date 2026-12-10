@@ -83,11 +83,10 @@ async def assert_cancelled_turn(
         thread_id, None, 10, "desc", DEFAULT_CONTEXT
     )
     assert [item.type for item in items.data] == [
-        "sdk_hidden_context",
         "assistant_message",
         "user_message",
     ]
-    assistant_message = items.data[1]
+    assistant_message = items.data[0]
     assert isinstance(assistant_message, AssistantMessageItem)
     assert assistant_message.id == "partial-answer"
     assert assistant_message.content[0].text == expected_text

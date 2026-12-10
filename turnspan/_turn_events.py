@@ -193,7 +193,7 @@ async def deliver_turn_events[TContext](
         with suppress(NotFoundError, TurnSupersededError):
             await server.store.require_current_turn(thread.id, turn_id, context)
             # A checkpoint or completed model reply may have committed during cancellation.
-            if (
+            if not stream_failed and (
                 await server.store.load_turn_state(thread.id, turn_id, context)
                 is TurnState.RUNNING
             ):

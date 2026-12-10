@@ -57,7 +57,6 @@ from .models import (
     AudioInput,
     FeedbackKind,
     Page,
-    SDKHiddenContextItem,
     StructuredInputAnswer,
     StructuredInputItem,
     StructuredInputMultipleChoice,
@@ -408,21 +407,6 @@ class Server[TContext = Any]:
                 await self.store.add_thread_item(
                     thread.id, item, context=context, turn_id=turn_id
                 )
-
-        # Add a hidden context item to the thread to indicate that the stream was cancelled.
-        # Otherwise, depending on the timing of the cancellation, subsequent responses may
-        # attempt to continue the cancelled response.
-        await self.store.add_thread_item(
-            thread.id,
-            SDKHiddenContextItem(
-                thread_id=thread.id,
-                created_at=datetime.now(UTC),
-                id=self.store.generate_item_id("sdk_hidden_context", thread, context),
-                content="The user cancelled the stream. Stop responding to the prior request.",
-            ),
-            context=context,
-            turn_id=turn_id,
-        )
 
     async def process(
         self, request: ChatKitReq, context: TContext

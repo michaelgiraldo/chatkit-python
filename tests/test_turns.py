@@ -707,7 +707,7 @@ async def test_stream_close_reports_cancelled_after_partial_reply_save(tmp_path:
     partial = next(item for item in items if item.id == "partial")
     assert isinstance(partial, AssistantMessageItem)
     assert partial.content[0].text == "Unfinished reply"
-    assert any(item.type == "sdk_hidden_context" for item in items)
+    assert [item.type for item in items] == ["user_message", "assistant_message"]
 
 
 async def test_close_after_user_message_reports_cancelled_before_respond(
@@ -735,18 +735,29 @@ async def test_close_after_user_message_reports_cancelled_before_respond(
 
 
 @pytest.mark.parametrize("raised", [False, True])
-async def test_stream_failure_reports_failed_once(tmp_path: Path, raised: bool):
+@pytest.mark.parametrize("close_on_error", [False, True])
+async def test_stream_failure_reports_failed_once(
+    tmp_path: Path, raised: bool, close_on_error: bool
+):
     async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
+        yield ThreadItemAddedEvent(item=assistant_message(turn, "partial", "Draft"))
         if raised:
             raise RuntimeError("Synthetic responder failure")
         yield ErrorEvent(message="Synthetic responder failure")
 
     server = RecordingServer(tmp_path, respond)
-    events = await server.consume(create_thread())
-    assert isinstance(events[-1], ErrorEvent)
-    ((turn, outcome, _),) = server.finished
+    async with await server.open_stream(create_thread()) as stream:
+        seen_error = False
+        async for event in stream:
+            if isinstance(event, ErrorEvent):
+                seen_error = True
+                if close_on_error:
+                    break
+    assert seen_error
+    ((turn, outcome, items),) = server.finished
     assert turn is server.received[0]
     assert outcome is TurnOutcome.FAILED
+    assert all(item.id != "partial" for item in items)
 
 
 async def test_accepting_a_local_successor_stops_an_idle_text_producer(tmp_path: Path):

@@ -81,7 +81,9 @@ async def run_turn[TContext](
     except TurnSupersededError, NotFoundError:
         outcome = TurnOutcome.SUPERSEDED
     except asyncio.CancelledError, GeneratorExit:
-        outcome = TurnOutcome.CANCELLED
+        # A client may close as soon as it receives the error event.
+        if outcome is not TurnOutcome.FAILED:
+            outcome = TurnOutcome.CANCELLED
         raise
     except Exception:
         outcome = TurnOutcome.FAILED
