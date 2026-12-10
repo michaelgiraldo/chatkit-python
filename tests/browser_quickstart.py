@@ -94,6 +94,12 @@ async def _check_browser(database: Path) -> None:
 
             await send("hello again")
             await expect(reply).to_have_count(2)
+            await send("remember")
+            await expect(chat.get_by_text("Saved.", exact=True)).to_be_visible()
+            await send("recall")
+            await expect(
+                chat.get_by_text("The code is PINE-42.", exact=True)
+            ).to_be_visible()
         finally:
             await browser.close()
 

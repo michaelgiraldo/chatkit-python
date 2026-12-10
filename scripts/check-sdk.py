@@ -78,10 +78,8 @@ def declared_minimums() -> tuple[str, str]:
     from packaging.version import Version
 
     with Path("pyproject.toml").open("rb") as manifest:
-        agents_extra = tomllib.load(manifest)["project"]["optional-dependencies"][
-            "agents"
-        ]
-    requirements = [Requirement(dependency) for dependency in agents_extra]
+        dependencies = tomllib.load(manifest)["project"]["dependencies"]
+    requirements = [Requirement(dependency) for dependency in dependencies]
     minimums: list[str] = []
     for name in ("openai", "openai-agents"):
         candidates = [
@@ -91,7 +89,9 @@ def declared_minimums() -> tuple[str, str]:
             and (requirement.marker is None or requirement.marker.evaluate())
         ]
         if len(candidates) != 1:
-            sys.exit(f"Expected one applicable {name} requirement in the agents extra.")
+            sys.exit(
+                f"Expected one applicable {name} requirement in the runtime dependencies."
+            )
         specifier = candidates[0]
         minimum = max(
             (
@@ -103,7 +103,7 @@ def declared_minimums() -> tuple[str, str]:
         )
         if minimum is None or minimum not in specifier:
             sys.exit(
-                f"Declare a supported inclusive minimum for {name} in the agents extra."
+                f"Declare a supported inclusive minimum for {name} in the runtime dependencies."
             )
         minimums.append(str(minimum))
     return minimums[0], minimums[1]

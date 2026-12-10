@@ -46,8 +46,8 @@ from pathlib import Path
 import gettext
 
 from agents import RunContextWrapper, function_tool
-from chatkit.agents import AgentContext
-from chatkit.events import ProgressUpdateEvent
+from turnspan.agents import AgentContext
+from turnspan.events import ProgressUpdateEvent
 
 
 LOCALE_DIR = Path(__file__).parent / "locales"
@@ -71,12 +71,12 @@ async def load_document(
     ctx: RunContextWrapper[AgentContext],
     document_id: str,
 ):
-    locale = ctx.context.request_context.locale
-    _ = get_translations(locale).gettext
-    await ctx.context.stream(
+    context = ctx.context.request_context
+    _ = get_translations(context.locale).gettext
+    await ctx.context.emit(
         ProgressUpdateEvent(icon="document", text=_("Loading document…"))
     )
-    doc = await get_document_by_id(document_id)
+    doc = await load_authorized_document(document_id, context)
     if not doc:
         raise ValueError(_("We couldn’t find that document."))
     return doc
@@ -160,13 +160,49 @@ These events can include **PII and message contents**, so avoid blanket-forwardi
 
 ### Monitor your ChatKit endpoint
 
-On the **backend**, you should still capture basic logs around your ChatKit endpoint so you can correlate client telemetry with server behavior:
+Turnspan writes failure diagnostics to Python’s `turnspan` logger. The
+message names the failed operation and exception class. A structured log
+handler can also read these fields from the `LogRecord`.
 
-- Incoming HTTP request (path, method, user id, thread id).
-- Calls to `ChatKitServer.process` and your `ThreadStore` implementation.
-- Outbound calls to OpenAI or other model providers.
-- Any errors raised from tools or your own business logic.
+| Field | What it tells you |
+| --- | --- |
+| `turnspan_operation` | Where to investigate, for example `claim_approval`, `commit_model_reply`, `encode_sse` or `finish_turn`. |
+| `turnspan_error_type` | The exception class, such as `OperationalError`. |
+| `turnspan_turn_id` | The affected turn when available. Failures during request admission can precede creation of a turn. |
 
+Include your app’s request ID in endpoint telemetry so you can correlate a
+failure that has no turn ID. Preserve these fields in your logging formatter.
+Turnspan’s failure records omit exception messages and tracebacks because a
+provider or store may include conversation contents in either. Configure your
+application server, SDK tracing and custom handlers separately.
+
+Use the reported operation to decide what to do next.
+
+- **`commit_model_reply`** means the store could not confirm the final
+  reply and model exchange. Check the stored turn and its last committed
+  exchange before retrying.
+- **`finish_turn`** means the final state could not be confirmed. After
+  restoring store access, reload the turn and check any external tool’s
+  receipt before deciding whether to run it again.
+- **`on_turn_finished`** means an application observer failed after the
+  store settled the turn. Recover the observer’s work using the saved outcome.
+- **`settle_cancelled_sqlite_work`** means a SQLite operation encountered a
+  problem while its caller was cancelling. Read the persisted state before
+  repeating the request.
+- **`encode_sse`** identifies a failure while framing an event for the
+  browser. Look at the event producer and reload the thread to see which
+  operations committed before delivery failed.
+
+The FastAPI adapter sends the message from `InvalidOperationError` or
+`UnsupportedOperationError` to the caller in HTTP 422 responses.
+`CustomStreamError` also carries a browser-facing message in streaming
+delivery. Put only user-facing text in those exceptions. Once an SSE response
+has started, an encoder or connection failure can end it before an error
+frame reaches the browser.
+
+Expected missing resources and conflicts have HTTP status codes for endpoint
+metrics. A visitor pressing Stop is an ordinary cancellation. Use the durable
+turn outcome to distinguish a cancellation from a model or store failure.
 
 ## Security and authentication
 
@@ -185,7 +221,7 @@ You should also be explicit about how you handle **prompt injection**:
 
 ### Authenticate your ChatKit endpoint
 
-The Python SDK expects your own app to handle authentication; `ChatKitServer` works with whatever `RequestContext` you choose. A common pattern is to:
+The Python SDK expects your own app to handle authentication; `Server` works with whatever `RequestContext` you choose. A common pattern is to:
 
 1. Authenticate the incoming HTTP request using your web framework (session middleware, OAuth bearer tokens, etc.).
 2. Build a `RequestContext` that includes the authenticated user id, org/tenant, and any roles or scopes.
@@ -197,7 +233,8 @@ This example assumes FastAPI authentication middleware that supplies
 ```python
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 
-from chatkit.fastapi import process_request
+from turnspan import Server
+from turnspan.fastapi import process_request
 
 
 def get_current_user(request: Request) -> str:
@@ -208,7 +245,7 @@ def get_current_user(request: Request) -> str:
 
 app = FastAPI()
 store = MyThreadStore(...)
-server = MyChatKitServer(store)
+server = Server(agent, store=store)
 
 
 @app.post("/chatkit")
@@ -227,21 +264,20 @@ and tools. Check the authenticated request context before returning or changing 
 ### Apply app request policy before processing
 
 If your app bounds request bodies or applies admission rules, read the body
-using your app's policy, then call `parse_request` and inspect the typed
-operation. Use `invalid_request_response` to render a parse error and
-`process_operation` to run an accepted operation with the authenticated
-context. The signed smoke example below exercises this path.
+using your app's policy. `parse_request` returns a validated browser request.
+Use `to_operation` to inspect its typed server command and `process_operation`
+to dispatch the original parsed request after authorization.
 
 This version replaces the endpoint above. Supply `read_chatkit_body` to enforce
 your app's body limit and `authorize_operation` to apply its policy to the
-parsed operation.
+typed command.
 
 ```python
 from fastapi import Depends, Request, Response
 
-from chatkit.errors import InvalidRequestError
-from chatkit.fastapi import invalid_request_response, process_operation
-from chatkit.protocol import parse_request
+from turnspan.errors import InvalidRequestError
+from turnspan.fastapi import invalid_request_response, process_operation
+from turnspan.protocol import parse_request, to_operation
 
 
 @app.post("/chatkit")
@@ -252,19 +288,19 @@ async def chatkit_endpoint(
     context = RequestContext(user_id=user_id, locale=resolve_locale(request))
     body = await read_chatkit_body(request)
     try:
-        operation = parse_request(body)
+        parsed = parse_request(body)
     except InvalidRequestError as error:
         return invalid_request_response(error)
 
-    await authorize_operation(operation, context)
-    return await process_operation(server, operation, context)
+    await authorize_operation(to_operation(parsed), context)
+    return await process_operation(server, parsed, context)
 ```
 
 ### Own custom HTTP delivery
 
 The FastAPI processing helpers return Turnspan's SSE response for streaming
 operations. If your endpoint needs custom buffering or send deadlines, call
-`server.process(operation, context)` directly after applying its request policy.
+`server.process(parsed_request, context)` with the validated browser request. If you already have a native conversation operation, use `server.execute(operation, context)`.
 The endpoint is responsible for mapping operation errors to HTTP responses
 and encoding immediate results with `encode_message`.
 
@@ -279,11 +315,11 @@ from collections.abc import AsyncIterator
 
 from fastapi import Response
 
-from chatkit.events import ThreadStreamEvent
-from chatkit.fastapi import ChatKitStreamingResponse
-from chatkit.protocol import encode_message
-from chatkit.requests import ChatKitReq
-from chatkit.server import StreamingResult
+from turnspan.events import ThreadStreamEvent
+from turnspan.fastapi import ChatKitStreamingResponse
+from turnspan.protocol import encode_message
+from turnspan.requests import ChatKitReq
+from turnspan.server import StreamingResult
 
 
 class ObservedResponse(ChatKitStreamingResponse):
@@ -295,8 +331,10 @@ class ObservedResponse(ChatKitStreamingResponse):
             yield event
 
 
-async def custom_response(operation: ChatKitReq, context: RequestContext) -> Response:
-    result = await server.process(operation, context)
+async def custom_response(
+    parsed_request: ChatKitReq, context: RequestContext
+) -> Response:
+    result = await server.process(parsed_request, context)
     if isinstance(result, StreamingResult):
         try:
             return ObservedResponse(result)
@@ -321,7 +359,8 @@ Run the [local signed smoke example](../examples/installed_app_smoke.py) from
 the Turnspan checkout before testing your deployed endpoint.
 
 ```sh
-uv run --locked --isolated --no-dev --group demo --extra fastapi python -m docs.examples.installed_app_smoke
+uv run --locked --isolated --no-dev --group demo --extra fastapi --extra sqlite \
+  python -m docs.examples.installed_app_smoke
 ```
 
 It runs a FastAPI route and SQLite store under Uvicorn on a loopback port,
@@ -335,7 +374,7 @@ After deploying, list threads through the same HTTPS endpoint the browser uses.
 A health check or successful sign-in can pass while the app's chat server or
 store still fails to initialize. Turnspan handles `threads.list` by calling
 `store.load_threads` with the authenticated request context. This reads history
-without creating a thread or invoking the responder.
+without creating a thread or running the agent.
 
 Use your app's normal session flow to obtain a short-lived credential for a
 fresh test visitor whose history is empty. Session issuance and the credential
@@ -364,21 +403,27 @@ rejects the request according to your app's authentication policy.
 
 Because ChatKit threads and items can contain user text, attachments, and tool output:
 
-- **Decide what you persist** and for how long. Apply retention policies to threads, items, and attachments.
+- **Set retention for both histories.** Private native exchanges can contain tool arguments, results, and attachment content that never appeared in the browser. Include exchanges, pending continuations, transcript items, attachments, and any provider-stored responses in your policy.
+- **Distinguish item removal from thread deletion.** Removing a transcript item leaves its saved model exchange available on later turns, even after a restart.
 - **Avoid storing unnecessary PII** in thread metadata or tool return values.
 - **Encrypt data at rest** using your database’s built‑in features or application‑level encryption where needed.
 
-With the packaged SQLite store, deleting a thread removes the thread and its
-items. The bound attachment records and file bytes remain. Apply your app's
-retention policy to both by using the
-[attachment deletion flow](accept-rich-user-input.md#enforce-attachment-access-control).
+Deleting a thread from the packaged SQLite store removes its transcript, native
+exchanges and saved continuations. If your app also deletes attachments or
+provider responses, record the IDs needed for that work in a durable cleanup
+job before deleting the thread. A turn can create several provider responses.
+In Responses memory mode, each completed exchange records only the last
+response ID. Track each response your app needs to delete when it is created.
+Use the [attachment deletion flow](accept-rich-user-input.md#enforce-attachment-access-control)
+to remove bound attachment records and file bytes. Apply your retention policy
+separately to backups and traces.
 
 #### Test delayed and repeated cleanup
 
 Your application decides when a thread expires. If cleanup runs asynchronously,
 test it with synthetic messages, a clock you can advance, and an expiration
 event you can hold and deliver twice. If you also store messages with a
-provider, record which provider conversation each cleanup call deletes.
+provider, record which provider-side resources your policy covers and how you remove them.
 
 | Scenario | What to verify |
 | --- | --- |

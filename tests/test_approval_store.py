@@ -7,17 +7,18 @@ from threading import Event
 
 import pytest
 
-from chatkit.errors import InvalidOperationError
-from chatkit.models import StructuredInputItem, ThreadMetadata
-from chatkit.sqlite import SQLiteThreadStore
-from chatkit.store import (
+from tests._types import RequestContext
+from turnspan.errors import InvalidOperationError
+from turnspan.models import StructuredInputItem, ThreadMetadata
+from turnspan.sqlite import SQLiteThreadStore
+from turnspan.store import (
     ApprovalThreadStore,
     ConflictError,
     NotFoundError,
     TurnSupersededError,
 )
-from chatkit.turns import ApprovalCheckpoint, TurnState
-from tests._types import RequestContext
+from turnspan.store_checks import check_approval_store
+from turnspan.turns import ApprovalCheckpoint, TurnState
 
 OWNER = RequestContext(user_id="example-owner")
 CHECKPOINT = ApprovalCheckpoint(
@@ -197,7 +198,7 @@ async def test_migrating_pre_package_store_preserves_a_pending_review(tmp_path: 
     ).checkpoint == CHECKPOINT
 
     with closing(sqlite3.connect(path)) as conn, conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (1,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (2,)
         conn.execute("PRAGMA user_version = 99")
     with pytest.raises(
         ValueError, match="Unsupported Turnspan SQLite schema version 99"
@@ -262,3 +263,16 @@ async def test_cancelled_approval_write_has_a_durable_outcome(
         assert (
             await reopened.load_accepted_approval(thread.id, receipt.turn_id, OWNER)
         ).checkpoint == CHECKPOINT
+
+
+async def test_approval_store_contract_across_connections(tmp_path: Path):
+    database = tmp_path / "approval-checks.db"
+    store = SQLiteThreadStore[RequestContext](database)
+    await check_approval_store(
+        store,
+        OWNER,
+        other_context=RequestContext(user_id="other"),
+        peer=SQLiteThreadStore(database),
+        context_factory=lambda context: RequestContext(user_id=context.user_id),
+    )
+    assert not (await store.load_threads(10, None, "asc", OWNER)).data

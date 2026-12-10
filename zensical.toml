@@ -4,11 +4,12 @@ site_url = "https://michaelgiraldo.github.io/chatkit-python/"
 repo_name = "michaelgiraldo/chatkit-python"
 repo_url = "https://github.com/michaelgiraldo/chatkit-python"
 exclude_docs = "**/__pycache__/"
-watch = ["chatkit"]
+watch = ["turnspan", "README.md"]
 nav = [
   { "Overview" = "index.md" },
   { "Quick start" = "quickstart.md" },
   { "Concepts" = [
+    { "Model memory" = "concepts/model-memory.md" },
     { "Threads and items" = "concepts/threads.md" },
     { "Thread stream events" = "concepts/thread-stream-events.md" },
     { "Tools" = "concepts/tools.md" },
@@ -18,7 +19,8 @@ nav = [
   ] },
   { "Guides" = [
     { "Pin an app to the fork" = "guides/pin-the-fork.md" },
-    { "Respond to a user message" = "guides/respond-to-user-message.md" },
+    { "Connect an agent and store" = "guides/respond-to-user-message.md" },
+    { "Implement a custom store" = "guides/custom-store.md" },
     { "Let users browse past threads" = "guides/browse-past-threads.md" },
     { "Accept rich user input" = "guides/accept-rich-user-input.md" },
     { "Let users pick tools and models" = "guides/let-users-pick-tools-and-models.md" },
@@ -33,33 +35,38 @@ nav = [
     { "Prepare your app for production" = "guides/prepare-your-app-for-production.md" },
   ] },
   { "API Reference" = [
-    { "Overview" = "api/chatkit/index.md" },
+    { "Overview" = "api/turnspan/index.md" },
     { "Modules" = [
-      { "actions" = "api/chatkit/actions.md" },
-      { "agent input" = "api/chatkit/agent_input.md" },
-      { "agents" = "api/chatkit/agents.md" },
-      { "attachments" = "api/chatkit/attachments.md" },
-      { "errors" = "api/chatkit/errors.md" },
-      { "events" = "api/chatkit/events.md" },
-      { "fastapi" = "api/chatkit/fastapi.md" },
-      { "icons" = "api/chatkit/icons.md" },
-      { "models" = "api/chatkit/models.md" },
-      { "operations" = "api/chatkit/operations.md" },
-      { "protocol" = "api/chatkit/protocol.md" },
-      { "requests" = "api/chatkit/requests.md" },
-      { "server" = "api/chatkit/server.md" },
-      { "SQLite" = "api/chatkit/sqlite.md" },
-      { "store" = "api/chatkit/store.md" },
-      { "store checks" = "api/chatkit/store_checks.md" },
-      { "templates" = "api/chatkit/templates.md" },
-      { "turns" = "api/chatkit/turns.md" },
-      { "widget models" = "api/chatkit/widget_models.md" },
-      { "widget stream" = "api/chatkit/widget_stream.md" },
-      { "widgets" = "api/chatkit/widgets.md" },
+      { "actions" = "api/turnspan/actions.md" },
+      { "agent input" = "api/turnspan/agent_input.md" },
+      { "agents" = "api/turnspan/agents.md" },
+      { "attachments" = "api/turnspan/attachments.md" },
+      { "errors" = "api/turnspan/errors.md" },
+      { "events" = "api/turnspan/events.md" },
+      { "fastapi" = "api/turnspan/fastapi.md" },
+      { "icons" = "api/turnspan/icons.md" },
+      { "models" = "api/turnspan/models.md" },
+      { "memory" = "api/turnspan/memory.md" },
+      { "operations" = "api/turnspan/operations.md" },
+      { "protocol" = "api/turnspan/protocol.md" },
+      { "requests" = "api/turnspan/requests.md" },
+      { "server" = "api/turnspan/server.md" },
+      { "SQLite" = "api/turnspan/sqlite.md" },
+      { "store" = "api/turnspan/store.md" },
+      { "store checks" = "api/turnspan/store_checks.md" },
+      { "templates" = "api/turnspan/templates.md" },
+      { "turns" = "api/turnspan/turns.md" },
+      { "widget models" = "api/turnspan/widget_models.md" },
+      { "widget stream" = "api/turnspan/widget_stream.md" },
+      { "widgets" = "api/turnspan/widgets.md" },
     ] },
   ] },
-  { "Release process / changelog" = "release.md" },
-  { "Upstream status" = "upstream-status.md" },
+  { "Upgrade from Turnspan 14" = "migrations/14-to-15.md" },
+  { "Changelog" = "release.md" },
+  { "For maintainers" = [
+    { "Verify and publish a release" = "maintainers/releasing.md" },
+    { "Review upstream changes" = "maintainers/upstream.md" },
+  ] },
   { "ChatKit JS Docs" = "https://openai.github.io/chatkit-js/" },
 ]
 
@@ -79,14 +86,6 @@ features = [
 
 [project.markdown_extensions."pymdownx.snippets"]
 check_paths = true
-
-[project.plugins.mkdocs-autoapi]
-autoapi_dir = "chatkit"
-autoapi_file_patterns = ["*.py"]
-# Omit internal logging and use the curated reference for widgets.
-autoapi_ignore = ["**/_*.py", "**/logger.py", "**/widgets.py"]
-autoapi_add_nav_entry = false
-autoapi_root = "api"
 
 [project.plugins.mkdocstrings.handlers.python]
 paths = ["."]

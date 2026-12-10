@@ -1,195 +1,58 @@
 from dataclasses import replace
 from datetime import datetime
-from typing import cast
 
 import pytest
 from openai.types.responses import (
-    EasyInputMessageParam,
     ResponseInputTextParam,
 )
-from openai.types.responses.response_input_item_param import Message
 from pydantic import JsonValue
 
-from chatkit._openai_continuation import (
+from turnspan._openai_continuation import (
     LocalContinuation,
     ResponsesContinuation,
     encode_continuation,
-)
-from chatkit.agent_input import (
-    ThreadItemConverter,
     prepare_client_tool_run,
-    simple_to_agent_input,
 )
-from chatkit.models import (
-    AssistantMessageContent,
-    AssistantMessageItem,
+from turnspan.agent_input import (
+    InputConverter,
+)
+from turnspan.models import (
     ClientToolCallItem,
-    CustomTask,
-    GeneratedImage,
-    GeneratedImageItem,
-    HiddenContextItem,
     InferenceOptions,
     StructuredInputAnswer,
     StructuredInputFreeform,
     StructuredInputItem,
     StructuredInputMultipleChoice,
     StructuredInputMultipleChoiceOption,
-    TaskItem,
     UserMessageItem,
     UserMessageTagContent,
     UserMessageTextContent,
-    WidgetItem,
 )
-from chatkit.turns import (
+from turnspan.turns import (
     ClientToolInvocation,
     ClientToolTurn,
 )
-from chatkit.widgets import Card, Text
 
 _THREAD_ID = "123"
 
 
-async def test_input_item_converter_quotes_last_user_message():
-    items = [
-        UserMessageItem(
-            id="123",
-            content=[UserMessageTextContent(text="Hello!")],
-            attachments=[],
-            inference_options=InferenceOptions(),
-            thread_id=_THREAD_ID,
-            quoted_text="Hi!",
-            created_at=datetime.now(),
-        ),
-        UserMessageItem(
-            id="123",
-            content=[UserMessageTextContent(text="I'm well, thank you!")],
-            attachments=[],
-            inference_options=InferenceOptions(),
-            thread_id=_THREAD_ID,
-            quoted_text="How are you doing?",
-            created_at=datetime.now(),
-        ),
-    ]
-
-    input_items = await simple_to_agent_input(items)
-    assert len(input_items) == 3
-    assert input_items[0] == {
-        "content": [
-            {
-                "text": "Hello!",
-                "type": "input_text",
-            },
-        ],
-        "role": "user",
-        "type": "message",
-    }
-    assert input_items[1] == {
-        "content": [
-            {
-                "text": "I'm well, thank you!",
-                "type": "input_text",
-            },
-        ],
-        "role": "user",
-        "type": "message",
-    }
-    assert input_items[2] == {
-        "content": [
-            {
-                "text": "The user is referring to this in particular: \nHow are you doing?",
-                "type": "input_text",
-            },
-        ],
-        "role": "user",
-        "type": "message",
-    }
-    # History adapters can reuse an object. Only the last position gets quote context.
-    assert await simple_to_agent_input([items[1], items[1]]) == [
-        input_items[1],
-        input_items[1],
-        input_items[2],
-    ]
-
-
-async def test_input_item_converter_to_input_items_mixed():
-    items = [
-        UserMessageItem(
-            id="123",
-            content=[UserMessageTextContent(text="Hello!")],
-            attachments=[],
-            inference_options=InferenceOptions(),
-            thread_id=_THREAD_ID,
-            quoted_text="Hi!",
-            created_at=datetime.now(),
-        ),
-        UserMessageItem(
-            id="123",
-            content=[UserMessageTextContent(text="I'm well, thank you!")],
-            attachments=[],
-            inference_options=InferenceOptions(),
-            thread_id=_THREAD_ID,
-            quoted_text="How are you doing?",
-            created_at=datetime.now(),
-        ),
-        AssistantMessageItem(
-            id="123",
-            content=[
-                AssistantMessageContent(text="How are "),
-                AssistantMessageContent(text="you doing?"),
-            ],
-            thread_id=_THREAD_ID,
-            created_at=datetime.now(),
-        ),
-        WidgetItem(
-            id="wd_123",
-            widget=Card(children=[Text(value="Hello, world!")]).build(),
-            thread_id=_THREAD_ID,
-            created_at=datetime.now(),
-        ),
-    ]
-
-    input_items = await simple_to_agent_input(items)
-    assert len(input_items) == 4
-    assert input_items[0] == {
-        "content": [
-            {
-                "text": "Hello!",
-                "type": "input_text",
-            },
-        ],
-        "role": "user",
-        "type": "message",
-    }
-    assert input_items[1] == {
-        "content": [
-            {
-                "text": "I'm well, thank you!",
-                "type": "input_text",
-            },
-        ],
-        "role": "user",
-        "type": "message",
-    }
-    assert input_items[2] == {
-        "content": "How are you doing?",
-        "type": "message",
-        "role": "assistant",
-    }
-    assert "type" in input_items[3]
-    widget_item = cast(EasyInputMessageParam, input_items[3])
-    assert widget_item.get("type") == "message"
-    assert widget_item.get("role") == "user"
-    text = widget_item.get("content")[0]["text"]  # type: ignore
-    assert (
-        "The following graphical UI widget (id: wd_123) was displayed to the user"
-        in text
+async def test_converter_passes_quoted_text_with_the_current_message():
+    item = UserMessageItem(
+        id="message",
+        thread_id=_THREAD_ID,
+        created_at=datetime.now(),
+        content=[UserMessageTextContent(text="What does this mean?")],
+        quoted_text="Quoted text",
+        inference_options=InferenceOptions(),
     )
-    assert "Hello, world!" in text
-    assert "created_at" not in text
+    inputs = await InputConverter().convert(item)
+    assert len(inputs) == 2
+    assert "What does this mean?" in str(inputs[0])
+    assert "Quoted text" in str(inputs[1])
 
 
 async def test_input_item_converter_user_input_with_tags():
-    class MyThreadItemConverter(ThreadItemConverter):
+    class MyInputConverter(InputConverter):
         async def tag_to_message_content(self, tag):
             return ResponseInputTextParam(
                 type="input_text", text=tag.text + " " + tag.data["key"]
@@ -209,7 +72,7 @@ async def test_input_item_converter_user_input_with_tags():
             created_at=datetime.now(),
         )
     ]
-    items = await MyThreadItemConverter().to_agent_input(items)
+    items = await MyInputConverter().convert(items[0])
 
     assert len(items) == 2
     assert items[0] == {
@@ -239,6 +102,28 @@ async def test_input_item_converter_user_input_with_tags():
     }
 
 
+async def test_mentions_with_the_same_label_resolve_their_own_ids():
+    looked_up = []
+
+    class Entities(InputConverter):
+        async def tag_to_message_content(self, tag):
+            looked_up.append(tag.id)
+            return ResponseInputTextParam(type="input_text", text=tag.id)
+
+    message = UserMessageItem(
+        id="message",
+        thread_id=_THREAD_ID,
+        created_at=datetime.now(),
+        content=[
+            UserMessageTagContent(text="Same label", id=id, data={})
+            for id in ("entity-a", "entity-b", "entity-a")
+        ],
+        inference_options=InferenceOptions(),
+    )
+    await Entities().convert(message)
+    assert looked_up == ["entity-a", "entity-b"]
+
+
 async def test_input_item_converter_user_input_with_tags_throws_by_default():
     items = [
         UserMessageItem(
@@ -256,171 +141,7 @@ async def test_input_item_converter_user_input_with_tags_throws_by_default():
     ]
 
     with pytest.raises(NotImplementedError):
-        await simple_to_agent_input(items)
-
-
-async def test_input_item_converter_generated_image_item():
-    items = [
-        GeneratedImageItem(
-            id="img_item_1",
-            thread_id=_THREAD_ID,
-            created_at=datetime.now(),
-            image=GeneratedImage(id="img_1", url="https://example.com/img.png"),
-        )
-    ]
-
-    input_items = await simple_to_agent_input(items)
-    assert len(input_items) == 1
-
-    message = cast(dict, input_items[0])
-    assert message.get("type") == "message"
-    assert message.get("role") == "user"
-
-    content = cast(list, message.get("content"))
-    assert content[0].get("type") == "input_text"
-    assert content[0].get("text") == "The following image was generated by the agent."
-    assert content[1].get("type") == "input_image"
-    assert content[1].get("file_id") is None
-    assert content[1].get("image_url") == "https://example.com/img.png"
-    assert content[1].get("detail") == "auto"
-
-
-async def test_input_item_converter_generated_image_item_without_image():
-    items = [
-        GeneratedImageItem(
-            id="img_item_1",
-            thread_id=_THREAD_ID,
-            created_at=datetime.now(),
-        )
-    ]
-
-    input_items = await simple_to_agent_input(items)
-    assert input_items == []
-
-
-async def test_input_item_converter_for_hidden_context_with_string_content():
-    items = [
-        HiddenContextItem(
-            id="123",
-            content="User pressed the red button",
-            thread_id=_THREAD_ID,
-            created_at=datetime.now(),
-        )
-    ]
-
-    # The default converter works for string content
-    items = await simple_to_agent_input(items)
-    assert len(items) == 1
-    assert items[0] == {
-        "content": [
-            {
-                "text": "Hidden context for the agent (not shown to the user):\n<HiddenContext>\nUser pressed the red button\n</HiddenContext>",
-                "type": "input_text",
-            },
-        ],
-        "role": "user",
-        "type": "message",
-    }
-
-
-async def test_input_item_converter_for_hidden_context_with_non_string_content():
-    items = [
-        HiddenContextItem(
-            id="123",
-            content={"harry": "potter", "hermione": "granger"},
-            thread_id=_THREAD_ID,
-            created_at=datetime.now(),
-        )
-    ]
-
-    # Default converter should throw
-    with pytest.raises(NotImplementedError):
-        await simple_to_agent_input(items)
-
-    class MyThreadItemConverter(ThreadItemConverter):
-        async def hidden_context_to_input(self, item: HiddenContextItem):
-            content = ",".join(item.content.keys())
-            return Message(
-                type="message",
-                content=[
-                    ResponseInputTextParam(
-                        type="input_text", text=f"<HIDDEN>{content}</HIDDEN>"
-                    )
-                ],
-                role="user",
-            )
-
-    items = await MyThreadItemConverter().to_agent_input(items)
-    assert len(items) == 1
-    assert items[0] == {
-        "content": [
-            {
-                "text": "<HIDDEN>harry,hermione</HIDDEN>",
-                "type": "input_text",
-            },
-        ],
-        "role": "user",
-        "type": "message",
-    }
-
-
-async def test_input_item_converter_with_client_tool_call():
-    items = [
-        UserMessageItem(
-            id="123",
-            content=[UserMessageTextContent(text="Call a client tool call xyz")],
-            attachments=[],
-            inference_options=InferenceOptions(),
-            thread_id=_THREAD_ID,
-            quoted_text="Hi!",
-            created_at=datetime.now(),
-        ),
-        TaskItem(
-            id="tsk_123",
-            created_at=datetime.now(),
-            task=CustomTask(title="Called xyx"),
-            thread_id=_THREAD_ID,
-        ),
-        ClientToolCallItem(
-            id="ctc_123",
-            thread_id=_THREAD_ID,
-            created_at=datetime.now(),
-            name="xyz",
-            arguments={"foo": "bar"},
-        ),
-        ClientToolCallItem(
-            id="ctc_123_done",
-            thread_id=_THREAD_ID,
-            created_at=datetime.now(),
-            name="xyz",
-            arguments={"foo": "bar"},
-            status="completed",
-            output={"success": True},
-        ),
-    ]
-
-    input_items = await simple_to_agent_input(items)
-    assert len(input_items) == 2
-    assert input_items[0] == {
-        "content": [
-            {
-                "text": "Call a client tool call xyz",
-                "type": "input_text",
-            },
-        ],
-        "role": "user",
-        "type": "message",
-    }
-    assert input_items[1] == {
-        "content": [
-            {
-                "text": "A message was displayed to the user that the following task was performed:\n<Task>\nCalled xyx\n</Task>",
-                "type": "input_text",
-            },
-        ],
-        "type": "message",
-        "role": "user",
-    }
+        await InputConverter().convert(items[0])
 
 
 def test_client_tool_continuation_replaces_only_the_deferred_output():
@@ -469,8 +190,6 @@ def test_client_tool_continuation_replaces_only_the_deferred_output():
     expected = [sibling, {**deferred, "output": "null"}]
     assert prepare_client_tool_run(turn) == {"input": expected}
     assert prepare_client_tool_run(turn) == {"input": expected}
-    with pytest.raises(ValueError, match="requires an OpenAI-managed continuation"):
-        prepare_client_tool_run(turn, conversation_id="conv_example")
 
     response = encode_continuation(
         ResponsesContinuation(response_id="resp_example", items=[sibling, deferred])
@@ -482,10 +201,6 @@ def test_client_tool_continuation_replaces_only_the_deferred_output():
     assert prepare_client_tool_run(response_turn) == {
         "input": expected,
         "previous_response_id": "resp_example",
-    }
-    assert prepare_client_tool_run(response_turn, conversation_id="conv_example") == {
-        "input": expected,
-        "conversation_id": "conv_example",
     }
 
     for fields in ({"adapter": "example.provider"}, {"version": 2}):
@@ -550,7 +265,7 @@ async def test_input_item_converter_with_structured_input():
         )
     ]
 
-    input_items = await simple_to_agent_input(items)
+    input_items = await InputConverter().convert(items[0])
     assert len(input_items) == 1
     assert input_items[0] == {
         "content": [

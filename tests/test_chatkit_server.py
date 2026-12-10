@@ -6,8 +6,13 @@ from typing import Any, cast
 
 import pytest
 
-from chatkit.errors import ErrorCode
-from chatkit.events import (
+from tests._types import RequestContext
+from tests.helpers.server import (
+    DEFAULT_CONTEXT,
+    make_server,
+)
+from turnspan.errors import ErrorCode
+from turnspan.events import (
     AssistantMessageContentPartTextDelta,
     ProgressUpdateEvent,
     ThreadItemAddedEvent,
@@ -16,7 +21,7 @@ from chatkit.events import (
     ThreadStreamEvent,
     WorkflowTaskAdded,
 )
-from chatkit.models import (
+from turnspan.models import (
     AssistantMessageContent,
     AssistantMessageItem,
     CustomTask,
@@ -29,31 +34,22 @@ from chatkit.models import (
     Workflow,
     WorkflowItem,
 )
-from chatkit.requests import (
+from turnspan.requests import (
     ItemFeedbackParams,
     ItemsFeedbackReq,
     ThreadCreateParams,
     ThreadsCreateReq,
 )
-from chatkit.server import StreamingResult
-from chatkit.store import (
-    NotFoundError,
-    StoreItemType,
-    default_generate_id,
-)
-from chatkit.turns import (
+from turnspan.server import StreamingResult
+from turnspan.store import NotFoundError
+from turnspan.turns import (
     Turn,
 )
-from chatkit.widget_stream import stream_widget
-from chatkit.widgets import Card, Text
-from tests._types import RequestContext
-from tests.helpers.server import (
-    DEFAULT_CONTEXT,
-    make_server,
-)
+from turnspan.widget_stream import stream_widget
+from turnspan.widgets import Card, Text
 
 
-async def test_stream_cancellation_persists_pending_assistant_message_and_hidden_context():
+async def test_stream_cancellation_persists_pending_assistant_message():
     async def responder(turn: Turn[RequestContext]) -> AsyncIterator[ThreadStreamEvent]:
         thread = turn.thread
         yield ThreadItemAddedEvent(
@@ -74,18 +70,6 @@ async def test_stream_cancellation_persists_pending_assistant_message_and_hidden
         raise asyncio.CancelledError()
 
     with make_server(responder) as server:
-        # Allow hidden_context id generation in this test store
-        original_generate_item_id = server.store.generate_item_id
-
-        def generate_item_id(
-            item_type: StoreItemType, thread: ThreadMetadata, context: Any
-        ):
-            if item_type == "sdk_hidden_context":
-                return default_generate_id("sdk_hidden_context")
-            return original_generate_item_id(item_type, thread, context)
-
-        server.store.generate_item_id = generate_item_id  # type: ignore[method-assign]
-
         stream = await server.process(
             ThreadsCreateReq(
                 params=ThreadCreateParams(
@@ -107,14 +91,12 @@ async def test_stream_cancellation_persists_pending_assistant_message_and_hidden
 
         thread = next(e.thread for e in events if e.type == "thread.created")
         items = await server.store.load_thread_items(
-            thread.id, None, 1, "desc", DEFAULT_CONTEXT
+            thread.id, None, 10, "asc", DEFAULT_CONTEXT
         )
-        hidden_context_item = items.data[-1]
-        assert hidden_context_item.type == "sdk_hidden_context"
-        assert (
-            hidden_context_item.content
-            == "The user cancelled the stream. Stop responding to the prior request."
-        )
+        assert [item.type for item in items.data] == [
+            "user_message",
+            "assistant_message",
+        ]
 
         assistant_message_item = await server.store.load_item(
             thread.id, "assistant-message-pending", DEFAULT_CONTEXT
@@ -137,17 +119,6 @@ async def test_stream_cancellation_does_not_persist_pending_empty_assistant_mess
         raise asyncio.CancelledError()
 
     with make_server(responder) as server:
-        original_generate_item_id = server.store.generate_item_id
-
-        def generate_item_id(
-            item_type: StoreItemType, thread: ThreadMetadata, context: Any
-        ):
-            if item_type == "sdk_hidden_context":
-                return default_generate_id("sdk_hidden_context")
-            return original_generate_item_id(item_type, thread, context)
-
-        server.store.generate_item_id = generate_item_id  # type: ignore[method-assign]
-
         stream = await server.process(
             ThreadsCreateReq(
                 params=ThreadCreateParams(
@@ -169,14 +140,9 @@ async def test_stream_cancellation_does_not_persist_pending_empty_assistant_mess
 
         thread = next(e.thread for e in events if e.type == "thread.created")
         items = await server.store.load_thread_items(
-            thread.id, None, 1, "desc", DEFAULT_CONTEXT
+            thread.id, None, 10, "asc", DEFAULT_CONTEXT
         )
-        hidden_context_item = items.data[-1]
-        assert hidden_context_item.type == "sdk_hidden_context"
-        assert (
-            hidden_context_item.content
-            == "The user cancelled the stream. Stop responding to the prior request."
-        )
+        assert [item.type for item in items.data] == ["user_message"]
 
         with pytest.raises(NotFoundError):
             await server.store.load_item(

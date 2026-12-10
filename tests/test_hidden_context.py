@@ -3,7 +3,9 @@ from datetime import datetime
 
 import pytest
 
-from chatkit.events import (
+from tests._types import RequestContext
+from tests.helpers.server import DEFAULT_CONTEXT, make_server
+from turnspan.events import (
     ErrorEvent,
     ThreadItemAddedEvent,
     ThreadItemDoneEvent,
@@ -12,7 +14,7 @@ from chatkit.events import (
     ThreadStreamEvent,
     ThreadUpdatedEvent,
 )
-from chatkit.models import (
+from turnspan.models import (
     HiddenContextItem,
     InferenceOptions,
     Page,
@@ -21,11 +23,9 @@ from chatkit.models import (
     UserMessageInput,
     UserMessageTextContent,
 )
-from chatkit.protocol import encode_message
-from chatkit.requests import ThreadCreateParams, ThreadsCreateReq
-from chatkit.turns import Turn, UserMessageTurn
-from tests._types import RequestContext
-from tests.helpers.server import DEFAULT_CONTEXT, make_server
+from turnspan.protocol import encode_message
+from turnspan.requests import ThreadCreateParams, ThreadsCreateReq
+from turnspan.turns import Turn, UserMessageTurn
 
 
 @pytest.mark.parametrize("paginated", [False, True])

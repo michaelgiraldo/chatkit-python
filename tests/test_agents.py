@@ -1,9 +1,10 @@
 import asyncio
+import sqlite3
 from collections.abc import AsyncIterator
-from contextlib import aclosing
+from contextlib import aclosing, closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -13,13 +14,20 @@ from agents import (
     ModelResponse,
     OutputGuardrailTripwireTriggered,
     RawResponsesStreamEvent,
+    RunConfig,
+    RunContextWrapper,
     RunItemStreamEvent,
     RunResultStreaming,
     StreamEvent,
     ToolCallItem,
     ToolCallOutputItem,
+    ToolGuardrailFunctionOutput,
     Usage,
+    function_tool,
+    tool_input_guardrail,
+    tool_output_guardrail,
 )
+from agents.testing import ScriptedModel, assistant_message, function_call
 from agents.tool_context import ToolContext
 from openai.types.responses import (
     ResponseFunctionToolCall,
@@ -46,21 +54,26 @@ from openai.types.responses.response_output_text import (
 from openai.types.responses.response_text_delta_event import ResponseTextDeltaEvent
 from pydantic import ValidationError
 
-from chatkit.agents import (
-    AgentContext,
-    accumulate_text,
-    stream_agent_response,
-)
-from chatkit.events import (
+from tests.helpers.agent_stream import RunResult, all_events, make_thread_and_store
+from tests.helpers.mock_store import SQLiteStore, seed_thread
+from tests.helpers.server import DEFAULT_CONTEXT
+from tests.helpers.turn_server import create_thread
+from turnspan._agent_stream import stream_agent_response
+from turnspan.agents import AgentContext, accumulate_text
+from turnspan.events import (
     AssistantMessageContentPartAnnotationAdded,
+    ClientEffectEvent,
+    ErrorEvent,
+    ProgressUpdateEvent,
     ThreadItemAddedEvent,
     ThreadItemDoneEvent,
+    ThreadItemRemovedEvent,
     ThreadItemReplacedEvent,
     ThreadItemUpdatedEvent,
     WorkflowTaskAdded,
     WorkflowTaskUpdated,
 )
-from chatkit.models import (
+from turnspan.models import (
     Annotation,
     AssistantMessageContent,
     AssistantMessageItem,
@@ -77,11 +90,9 @@ from chatkit.models import (
     Workflow,
     WorkflowItem,
 )
-from chatkit.turns import PersistWorkflow
-from chatkit.widgets import Card, Text
-from tests.helpers.agent_stream import RunResult, all_events, make_thread_and_store
-from tests.helpers.mock_store import SQLiteStore, seed_thread
-from tests.helpers.server import DEFAULT_CONTEXT
+from turnspan.server import Server, StreamingResult
+from turnspan.turns import PersistWorkflow, TurnState, _RejectedAgentOutput
+from turnspan.widgets import Card, Text
 
 thread, mock_store = make_thread_and_store()
 
@@ -177,7 +188,172 @@ async def test_added_workflow_task_uses_appended_index(second_title):
     assert isinstance(second_event.update, WorkflowTaskAdded)
     assert second_event.update.task_index == 1
     assert context.workflow_item is not None
-    assert second_event.update.task is context.workflow_item.workflow.tasks[1]
+    assert isinstance(first_event.item, WorkflowItem)
+    assert first_event.item.workflow.tasks == [CustomTask(title="Processing")]
+    assert second_event.update.task == context.workflow_item.workflow.tasks[1]
+
+
+@pytest.mark.parametrize("disconnect", [False, True])
+async def test_tool_workflow_emits_each_published_state(
+    tmp_path: Path, disconnect: bool
+):
+    @function_tool
+    async def report(ctx: RunContextWrapper[AgentContext]) -> str:
+        """Report synthetic progress."""
+        await ctx.context.add_workflow_task(CustomTask(title="First"))
+        step = CustomTask(title="Working")
+        await ctx.context.add_workflow_task(step)
+        step.title = "Finished"
+        await ctx.context.update_workflow_task(step, 1)
+        step.title = "Unpublished edit"
+        await ctx.context.end_workflow()
+        return "OK"
+
+    path = tmp_path / "threads.sqlite"
+    server = Server(
+        Agent(
+            name="Test",
+            model=ScriptedModel([
+                [function_call("report", {}, call_id="call_report")],
+                [assistant_message("Done.")],
+            ]),
+            tools=[report],
+        ),
+        store=SQLiteStore(path),
+        run_config=RunConfig(tracing_disabled=True),
+    )
+    stream = await server.process(create_thread(), DEFAULT_CONTEXT)
+    assert isinstance(stream, StreamingResult) and stream.thread_id
+    seen = []
+    async with stream:
+        async for event in stream:
+            if isinstance(
+                event, (ThreadItemAddedEvent, ThreadItemDoneEvent)
+            ) and isinstance(event.item, WorkflowItem):
+                seen.append((event.type, event.item.workflow.tasks))
+            elif isinstance(event, ThreadItemUpdatedEvent) and isinstance(
+                event.update, (WorkflowTaskAdded, WorkflowTaskUpdated)
+            ):
+                seen.append((event.update.type, [event.update.task]))
+                if disconnect:
+                    break
+
+    first = CustomTask(title="First")
+    working = CustomTask(title="Working")
+    finished = CustomTask(title="Finished")
+    expected = [("thread.item.added", [first]), ("workflow.task.added", [working])]
+    saved = await SQLiteStore(path).load_thread_items(
+        stream.thread_id, None, 10, "asc", DEFAULT_CONTEXT
+    )
+    workflows = [
+        item.workflow.tasks for item in saved.data if isinstance(item, WorkflowItem)
+    ]
+    if disconnect:
+        assert stream.final_state is TurnState.CANCELLED
+        assert workflows == []
+    else:
+        assert stream.final_state is TurnState.COMPLETED
+        expected.extend([
+            ("workflow.task.updated", [finished]),
+            ("thread.item.done", [first, finished]),
+        ])
+        assert workflows == [[first, finished]]
+    assert seen == expected
+
+
+async def test_queued_workflows_keep_their_own_completion_order():
+    thread, store = make_thread_and_store()
+    store.generate_item_id = Mock(side_effect=["first", "second", "widget", "third"])
+    context = AgentContext(
+        thread=thread, store=store, request_context=None, resume_from=None
+    )
+    for title in ["First", "Second"]:
+        await context.start_workflow(
+            Workflow(type="custom", tasks=[CustomTask(title=title)])
+        )
+    await context.stream_widget(Card(children=[]))
+    await context.add_workflow_task(CustomTask(title="Third"))
+    result = RunResult()
+    result.done()
+
+    events = await all_events(stream_agent_response(context, result))
+    assert [
+        (type(event), event.item.id)
+        for event in events
+        if isinstance(
+            event, (ThreadItemAddedEvent, ThreadItemDoneEvent, PersistWorkflow)
+        )
+    ] == [
+        (ThreadItemAddedEvent, "first"),
+        (ThreadItemDoneEvent, "first"),
+        (ThreadItemAddedEvent, "second"),
+        (ThreadItemDoneEvent, "second"),
+        (ThreadItemDoneEvent, "widget"),
+        (ThreadItemAddedEvent, "third"),
+        (PersistWorkflow, "third"),
+    ]
+    assert len(events) == 7
+
+
+@pytest.mark.parametrize("next_item", ["end", "widget", "workflow", "assistant"])
+async def test_empty_custom_workflow_stays_deferred(next_item):
+    thread, store = make_thread_and_store()
+    store.generate_item_id = Mock(side_effect=["empty", "visible"])
+    context = AgentContext(
+        thread=thread, store=store, request_context=None, resume_from=None
+    )
+    await context.start_workflow(Workflow(type="custom", tasks=[]))
+    result = RunResult()
+    if next_item == "widget":
+        await context.stream_widget(Card(children=[]))
+    elif next_item == "workflow":
+        await context.start_workflow(
+            Workflow(type="custom", tasks=[CustomTask(title="Next")])
+        )
+    elif next_item == "assistant":
+        result.add_event(
+            RawResponsesStreamEvent(
+                data=ResponseOutputItemAddedEvent(
+                    item=ResponseOutputMessage(
+                        id="reply",
+                        content=[],
+                        role="assistant",
+                        type="message",
+                        status="in_progress",
+                    ),
+                    output_index=0,
+                    sequence_number=0,
+                    type="response.output_item.added",
+                )
+            )
+        )
+    result.done()
+
+    events = await all_events(stream_agent_response(context, result))
+    assert all(
+        event.item.id != "empty"
+        for event in events
+        if isinstance(
+            event, (ThreadItemAddedEvent, ThreadItemDoneEvent, PersistWorkflow)
+        )
+    )
+
+
+async def test_explicit_summary_displays_a_workflow_with_no_tasks():
+    thread, store = make_thread_and_store()
+    context = AgentContext(
+        thread=thread, store=store, request_context=None, resume_from=None
+    )
+    await context.start_workflow(Workflow(type="custom", tasks=[]))
+    summary = CustomSummary(title="Complete")
+    await context.end_workflow(summary)
+    result = RunResult()
+    result.done()
+
+    (event,) = await all_events(stream_agent_response(context, result))
+    assert isinstance(event, ThreadItemDoneEvent)
+    assert isinstance(event.item, WorkflowItem)
+    assert event.item.workflow.summary == summary
 
 
 @pytest.mark.parametrize("second_text", ["Thinking", "Another thought"])
@@ -369,13 +545,9 @@ async def test_duplicate_client_tool_requests_fail_the_handoff():
             ),
         )
 
-    context.request_client_tool(
-        tool_context(1), name="get_selection", arguments={}, continuation="local"
-    )
+    context.request_client_tool(tool_context(1), name="get_selection", arguments={})
     with pytest.raises(ValueError, match="Only one client tool"):
-        context.request_client_tool(
-            tool_context(2), name="get_selection", arguments={}, continuation="local"
-        )
+        context.request_client_tool(tool_context(2), name="get_selection", arguments={})
 
     # The SDK can turn a callback exception into a tool result and complete.
     result = RunResult()
@@ -413,11 +585,13 @@ async def test_client_tool_handoff_requires_native_continuation(
         tool_call_id=call.call_id,
         tool_call=call,
     )
+    context._client_tool_continuation = (
+        "responses" if defect == "chat_completions" else "local"
+    )
     context.request_client_tool(
         tool_context,
         name="read_canvas_selection",
         arguments={"kind": "selection"},
-        continuation="responses" if defect == "chat_completions" else "local",
     )
     output = {
         "type": "function_call_output",
@@ -485,27 +659,22 @@ async def test_accumulate_text():
     ]
 
 
-async def test_stream_agent_response_yields_context_events_without_streaming_events():
+@pytest.mark.parametrize(
+    "event",
+    [
+        ProgressUpdateEvent(text="Loading"),
+        ClientEffectEvent(name="highlight", data={"index": 2}),
+    ],
+)
+async def test_agent_tool_effect_reaches_the_browser_while_the_model_is_silent(event):
     context = AgentContext(
         thread=thread, store=mock_store, request_context=None, resume_from=None
     )
     result = RunResult()
 
-    event = ThreadItemAddedEvent(
-        item=WidgetItem(
-            id="123",
-            created_at=datetime.now(),
-            thread_id=thread.id,
-            widget=Card(children=[Text(id="text", value="Hello, world!")]).build(),
-        ),
-    )
-
-    await context.stream(event)
-
+    await context.emit(event)
     response_streamer = stream_agent_response(context, result)
-    event = await response_streamer.__anext__()
-
-    assert isinstance(event, ThreadItemAddedEvent)
+    assert await anext(response_streamer) == event
 
     future = asyncio.ensure_future(response_streamer.__anext__())
     assert future.done() is False
@@ -527,16 +696,7 @@ async def test_stream_agent_response_maps_events():
     )
     result = RunResult()
 
-    event = ThreadItemAddedEvent(
-        item=WidgetItem(
-            id="123",
-            created_at=datetime.now(),
-            thread_id=thread.id,
-            widget=Card(children=[Text(id="text", value="Hello, world!")]).build(),
-        ),
-    )
-
-    await context.stream(event)
+    await context.emit(ProgressUpdateEvent(text="Working"))
     result.add_event(
         RawResponsesStreamEvent(
             type="raw_response_event",
@@ -557,7 +717,7 @@ async def test_stream_agent_response_maps_events():
     event2 = await response_streamer.__anext__()
 
     assert {getattr(event1, "type", None), getattr(event2, "type", None)} == {
-        "thread.item.added",
+        "progress_update",
         "thread.item.updated",
     }
 
@@ -575,8 +735,194 @@ async def test_stream_agent_response_maps_events():
     assert future.done() is True
 
 
+async def test_tool_cannot_publish_an_assistant_message_as_a_ui_effect():
+    context = AgentContext(
+        thread=thread, store=mock_store, request_context=None, resume_from=None
+    )
+    message = AssistantMessageItem(
+        id="untrusted-id",
+        thread_id=thread.id,
+        created_at=datetime.now(UTC),
+        content=[AssistantMessageContent(text="This did not come from the model.")],
+    )
+    with pytest.raises(TypeError, match="progress updates and client effects"):
+        await context.emit(cast(Any, ThreadItemDoneEvent(item=message)))
+    assert context._events.empty()
+
+
+async def _open_preview_turn(store: SQLiteStore, stage: str):
+    published = asyncio.Event()
+
+    @function_tool
+    async def preview(ctx: RunContextWrapper[AgentContext]) -> str:
+        """Show a synthetic preview."""
+        await ctx.context.stream_widget(Card(children=[]))
+        await ctx.context.stream_widget(Card(children=[]))
+        return "Preview ready"
+
+    async def reject(_data):
+        await published.wait()
+        return ToolGuardrailFunctionOutput.raise_exception()
+
+    @function_tool(
+        tool_input_guardrails=[tool_input_guardrail(reject)]
+        if stage == "tool_input"
+        else [],
+        tool_output_guardrails=[tool_output_guardrail(reject)]
+        if stage == "tool_output"
+        else [],
+    )
+    def verify() -> str:
+        """Check the preview."""
+        return "Synthetic result"
+
+    server = Server(
+        Agent(
+            name="Preview",
+            model=ScriptedModel([
+                [function_call("preview", {}, call_id="call_preview")],
+                [function_call("verify", {}, call_id="call_verify")],
+            ]),
+            tools=[preview, verify],
+        ),
+        store=store,
+        run_config=RunConfig(tracing_disabled=True),
+    )
+    stream = await server.process(create_thread(), DEFAULT_CONTEXT)
+    assert isinstance(stream, StreamingResult) and stream.thread_id and stream.turn_id
+    widget_ids = []
+    async with asyncio.timeout(5):
+        async for event in stream:
+            if isinstance(event, ThreadItemDoneEvent) and isinstance(
+                event.item, WidgetItem
+            ):
+                widget_ids.append(event.item.id)
+                if len(widget_ids) == 2:
+                    published.set()
+                    break
+    assert len(widget_ids) == 2
+    return stream, widget_ids
+
+
+@pytest.mark.parametrize("stage", ["tool_input", "tool_output"])
+@pytest.mark.parametrize("close_on_removal", [False, True])
+async def test_tool_tripwire_retracts_published_widgets(
+    tmp_path: Path, stage: str, close_on_removal: bool, caplog: pytest.LogCaptureFixture
+):
+    path = tmp_path / "preview.sqlite"
+    stream, widget_ids = await _open_preview_turn(SQLiteStore(path), stage)
+    assert stream.thread_id and stream.turn_id
+    events = []
+    async with asyncio.timeout(5), stream:
+        async for event in stream:
+            events.append(event)
+            if close_on_removal and isinstance(event, ThreadItemRemovedEvent):
+                break
+
+    assert isinstance(events[0], ThreadItemRemovedEvent)
+    if not close_on_removal:
+        assert isinstance(events[-1], ErrorEvent)
+        assert set(widget_ids) == {
+            e.item_id for e in events if isinstance(e, ThreadItemRemovedEvent)
+        }
+    assert stream.final_state is TurnState.FAILED
+    restarted = SQLiteStore(path)
+    saved = await restarted.load_thread_items(
+        stream.thread_id, None, 10, "asc", DEFAULT_CONTEXT
+    )
+    assert [item.type for item in saved.data] == ["user_message"]
+    assert (
+        await restarted.load_turn_state(
+            stream.thread_id, stream.turn_id, DEFAULT_CONTEXT
+        )
+        is TurnState.FAILED
+    )
+    expected = (
+        "ToolInputGuardrailTripwireTriggered"
+        if stage == "tool_input"
+        else "ToolOutputGuardrailTripwireTriggered"
+    )
+    assert any(
+        getattr(r, "turnspan_operation", None) == "agent_guardrail"
+        and r.__dict__["turnspan_error_type"] == expected
+        and r.__dict__["turnspan_turn_id"] == stream.turn_id
+        for r in caplog.records
+    )
+
+
+async def test_interrupted_guardrail_retraction_settles_the_batch(tmp_path: Path):
+    started = asyncio.Event()
+
+    class ObservedStore(SQLiteStore):
+        async def delete_thread_items(
+            self, thread_id, item_ids, context, *, turn_id=None
+        ):
+            started.set()
+            await super().delete_thread_items(
+                thread_id, item_ids, context, turn_id=turn_id
+            )
+
+    path = tmp_path / "preview.sqlite"
+    stream, _ = await _open_preview_turn(ObservedStore(path), "tool_output")
+    assert stream.thread_id and stream.turn_id
+    async with asyncio.timeout(5), stream:
+        with closing(sqlite3.connect(path)) as peer:
+            peer.execute("BEGIN IMMEDIATE")
+            read = asyncio.create_task(anext(stream))
+            try:
+                await started.wait()
+                read.cancel()
+                await asyncio.sleep(0)
+            finally:
+                peer.rollback()
+            with pytest.raises(asyncio.CancelledError):
+                await read
+    restarted = SQLiteStore(path)
+    saved = await restarted.load_thread_items(
+        stream.thread_id, None, 10, "asc", DEFAULT_CONTEXT
+    )
+    assert [item.type for item in saved.data] == ["user_message"]
+    assert (
+        await restarted.load_turn_state(
+            stream.thread_id, stream.turn_id, DEFAULT_CONTEXT
+        )
+        is TurnState.FAILED
+    )
+
+
+async def test_failed_guardrail_retraction_rolls_back_and_reports_storage_error(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    path = tmp_path / "preview.sqlite"
+    stream, widget_ids = await _open_preview_turn(SQLiteStore(path), "tool_input")
+    assert stream.thread_id
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("""CREATE TRIGGER fail_second_removal BEFORE DELETE ON items
+                   WHEN (SELECT COUNT(*) FROM items) = 2
+                   BEGIN SELECT RAISE(ABORT, 'private storage detail'); END""")
+    async with asyncio.timeout(5), stream:
+        events = [event async for event in stream]
+    assert len(events) == 1 and isinstance(events[0], ErrorEvent)
+    assert stream.final_state is TurnState.FAILED
+    saved = await SQLiteStore(path).load_thread_items(
+        stream.thread_id, None, 10, "asc", DEFAULT_CONTEXT
+    )
+    assert {item.id for item in saved.data if isinstance(item, WidgetItem)} == set(
+        widget_ids
+    )
+    assert "private storage detail" not in caplog.text
+    assert any(
+        getattr(r, "turnspan_operation", None) == "retract_agent_output"
+        and r.__dict__["turnspan_error_type"] == "IntegrityError"
+        and r.__dict__["turnspan_turn_id"] == stream.turn_id
+        for r in caplog.records
+    )
+
+
 @pytest.mark.parametrize("throw_guardrail", ["input", "output"])
-async def test_stream_agent_response_yields_item_removed_event(throw_guardrail):
+async def test_agent_tripwire_identifies_only_items_from_the_rejected_run(
+    throw_guardrail,
+):
     previous = WorkflowItem(
         id="saved_workflow",
         thread_id=thread.id,
@@ -608,7 +954,7 @@ async def test_stream_agent_response_yields_item_removed_event(throw_guardrail):
             ),
         )
     )
-    await context.stream(
+    await context._events.put(
         ThreadItemAddedEvent(
             item=AssistantMessageItem(
                 id="2",
@@ -619,7 +965,7 @@ async def test_stream_agent_response_yields_item_removed_event(throw_guardrail):
         )
     )
 
-    await context.stream(
+    await context._events.put(
         ThreadItemDoneEvent(
             item=WidgetItem(
                 id="3",
@@ -639,7 +985,7 @@ async def test_stream_agent_response_yields_item_removed_event(throw_guardrail):
             events.append(event)
             if isinstance(event, (ThreadItemAddedEvent, ThreadItemDoneEvent)):
                 seen.add(event.item.id)
-            if seen == {"1", "2", "3"}:
+            if seen == {"message_id", "2", "3"}:
                 break
 
     if throw_guardrail == "input":
@@ -647,19 +993,13 @@ async def test_stream_agent_response_yields_item_removed_event(throw_guardrail):
     else:
         result.throw_output_guardrails()
 
-    try:
-        async for event in iterator:
-            events.append(event)
-        assert False, "Guardrail should have been thrown from stream_agent_response"
-    except InputGuardrailTripwireTriggered, OutputGuardrailTripwireTriggered:
-        pass
-    except Exception as e:
-        assert False, f"Unexpected exception: {e}"
-
-    deleted_item_ids = {
-        event.item_id for event in events if event.type == "thread.item.removed"
-    }
-    assert deleted_item_ids == {"1", "2", "3"}
+    with pytest.raises(_RejectedAgentOutput) as stopped:
+        await all_events(iterator)
+    assert isinstance(
+        stopped.value.reason,
+        (InputGuardrailTripwireTriggered, OutputGuardrailTripwireTriggered),
+    )
+    assert set(stopped.value.item_ids) == {"message_id", "2", "3"}
     assert any(
         isinstance(event, ThreadItemReplacedEvent) and event.item.id == previous.id
         for event in events
@@ -700,12 +1040,13 @@ def _web_search_done(
     )
 
 
-async def test_interleaved_web_searches_keep_their_task_indices_and_citations():
+@pytest.mark.parametrize("second", ["search_second", "search_first"])
+async def test_interleaved_web_searches_keep_their_task_indices_and_citations(second):
     context = AgentContext(
         thread=thread, store=mock_store, request_context=None, resume_from=None
     )
     result = RunResult()
-    first, second = "search_first", "search_second"
+    first = "search_first"
     first_url, second_url = "https://example.com/first", "https://example.com/second"
     citation = ResponsesAnnotationURLCitation(
         type="url_citation",
@@ -721,7 +1062,7 @@ async def test_interleaved_web_searches_keep_their_task_indices_and_citations():
             output_index=0,
             sequence_number=0,
         ),
-        # Both starts have identical task data. Their provider IDs distinguish them.
+        # Both starts have identical task data and may reuse the same provider ID.
         _web_search_start(first, 1),
         _web_search_start(second, 2),
         ResponseWebSearchCallInProgressEvent(
@@ -849,7 +1190,7 @@ async def test_interleaved_web_searches_keep_their_task_indices_and_citations():
     ]
     assert len(answers) == 1
     answer = answers[0]
-    assert answer.id == "assistant_answer"
+    assert answer.id == "message_id"
     assert answer.content[0].annotations == [
         Annotation(source=URLSource(url=second_url, title="Source two"), index=6)
     ]
@@ -1009,6 +1350,7 @@ async def test_resumed_workflow_updates_existing_record(
         workflow=Workflow(type="custom", tasks=[CustomTask(title="Previous step")]),
     )
     store = Mock(
+        generate_item_id=Mock(return_value="message_id"),
         load_thread_items=AsyncMock(return_value=Page(data=[previous])),
         add_thread_item=AsyncMock(),
         save_item=AsyncMock(),
@@ -1086,7 +1428,7 @@ async def test_server_only_context_leaves_the_display_workflow_open(item_type):
             content="note",
         )
     )
-    await context.stream(hidden)
+    await context._events.put(hidden)
     result = RunResult()
     result.done()
 
@@ -1122,7 +1464,7 @@ async def test_prequeued_workflow_completion_does_not_reopen_workflow():
     assert context.workflow_item is None
     store.add_thread_item.assert_not_awaited()
     with pytest.raises(asyncio.QueueShutDown):
-        await context.stream(done)
+        await context.emit(ProgressUpdateEvent(text="Too late"))
 
 
 async def test_fresh_stream_ignores_saved_workflow():
@@ -1151,7 +1493,8 @@ async def test_fresh_stream_ignores_saved_workflow():
     assert isinstance(added, ThreadItemAddedEvent)
     assert isinstance(added.item, WorkflowItem)
     assert added.item.id == "queued_workflow"
-    assert context.workflow_item is added.item
+    assert context.workflow_item == added.item
+    assert context.workflow_item is not added.item
     store.load_thread_items.assert_not_awaited()
     assert persisted == PersistWorkflow(item=added.item, replace=False)
     store.add_thread_item.assert_not_awaited()

@@ -16,22 +16,22 @@ from agents import (
 )
 from agents.testing import ScriptedModel, assistant_message, function_call
 
-from chatkit.agents import AgentContext, AgentResponder
-from chatkit.errors import InvalidOperationError
-from chatkit.events import ThreadItemDoneEvent, ThreadItemUpdatedEvent
-from chatkit.models import (
+from tests._types import RequestContext
+from tests.helpers.provider import client_tool_stream, mock_client, responses_stream
+from turnspan.agents import AgentContext
+from turnspan.errors import InvalidOperationError
+from turnspan.events import ThreadItemDoneEvent, ThreadItemUpdatedEvent
+from turnspan.models import (
     AssistantMessageItem,
     InferenceOptions,
     UserMessageInput,
     UserMessageTextContent,
 )
-from chatkit.operations import CreateThread
-from chatkit.server import ChatKitServer, StreamingResult
-from chatkit.sqlite import SQLiteThreadStore
-from chatkit.store import ApprovalThreadStore, ConflictError
-from chatkit.turns import TurnState
-from tests._types import RequestContext
-from tests.helpers.provider import client_tool_stream, mock_client, responses_stream
+from turnspan.operations import CreateThread
+from turnspan.server import Server, StreamingResult
+from turnspan.sqlite import SQLiteThreadStore
+from turnspan.store import ApprovalThreadStore, ConflictError
+from turnspan.turns import TurnState
 
 
 @pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
@@ -81,7 +81,7 @@ async def test_packaged_approval_survives_lost_response_and_reopen(
 
         def reopen(
             policy: Literal["streaming", "reviewed_text"] = delivery,
-        ) -> ChatKitServer[RequestContext]:
+        ) -> Server[RequestContext]:
             store = SQLiteThreadStore[RequestContext](database)
             agent = Agent[AgentContext[RequestContext]](
                 name="Approval example",
@@ -90,12 +90,12 @@ async def test_packaged_approval_survives_lost_response_and_reopen(
                 tools=[client_read, server_lookup],
                 output_guardrails=[check_answer],
             )
-            responder = AgentResponder(
+            return Server(
                 agent,
+                store=store,
                 run_config=RunConfig(tracing_disabled=True),
                 delivery=policy,
             )
-            return ChatKitServer(store, responder=responder.bind(store))
 
         server = reopen()
         original = await server.execute(
@@ -193,7 +193,7 @@ async def test_nested_review_separates_reused_provider_call_ids(
     ) -> GuardrailFunctionOutput:
         return GuardrailFunctionOutput(output_info=None, tripwire_triggered=False)
 
-    def reopen(*, resuming: bool) -> ChatKitServer[RequestContext]:
+    def reopen(*, resuming: bool) -> Server[RequestContext]:
         def child(branch: str) -> Agent[AgentContext[RequestContext]]:
             return Agent(
                 name=branch,
@@ -231,10 +231,12 @@ async def test_nested_review_separates_reused_provider_call_ids(
             output_guardrails=[check_answer],
         )
         store = SQLiteThreadStore[RequestContext](database)
-        responder = AgentResponder(
-            agent, run_config=RunConfig(tracing_disabled=True), delivery=delivery
+        return Server(
+            agent,
+            store=store,
+            run_config=RunConfig(tracing_disabled=True),
+            delivery=delivery,
         )
-        return ChatKitServer(store, responder=responder.bind(store))
 
     server = reopen(resuming=False)
     original = await server.execute(

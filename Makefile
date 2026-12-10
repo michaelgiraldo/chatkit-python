@@ -1,4 +1,4 @@
-.PHONY: sync install format format-check lint pyright test sdk-check sdk-min-check build wheel-check demo docs-check serve-docs check candidate-check release-check stable-install-check stable-install-write browser-install browser-check
+.PHONY: sync install format format-check lint pyright test sdk-check sdk-min-check build wheel-check demo docs-check stable-docs serve-docs check candidate-check release-check stable-install-check stable-install-write browser-install browser-check
 
 # Pass the version explicitly because uv --no-config skips .python-version.
 TURNSPAN_PYTHON ?= $(shell cat .python-version)
@@ -45,7 +45,7 @@ wheel-check:
 	$(UV) run --no-project --isolated python scripts/check-release.py --working-tree --imports-only
 
 demo:
-	$(UV) run $(UV_LOCK_ARGS) --isolated --no-dev --group demo --extra fastapi uvicorn docs.examples.quickstart:app --host 127.0.0.1 --port $(DEMO_PORT)
+	$(UV) run $(UV_LOCK_ARGS) --isolated --no-dev --group demo --extra fastapi --extra sqlite uvicorn docs.examples.quickstart:app --host 127.0.0.1 --port $(DEMO_PORT)
 
 browser-install:
 	$(UV) run $(UV_LOCK_ARGS) --isolated --no-dev --group browser playwright install chromium
@@ -55,6 +55,11 @@ browser-check:
 
 docs-check:
 	$(DOCS_RUN) zensical build --clean --strict
+	$(UV) run --no-project --isolated python scripts/check-docs-links.py --site site
+
+stable-docs:
+	$(UV) run --no-project --isolated python scripts/build-stable-docs.py
+	$(UV) run --no-project --isolated python scripts/check-docs-links.py --site build/stable-docs --stable
 
 serve-docs:
 	$(DOCS_RUN) zensical serve
@@ -65,7 +70,7 @@ candidate-check:
 	$(UV) run --no-project --isolated python scripts/check-release.py --working-tree
 
 release-check:
-	$(UV) run --no-project --isolated python scripts/check-release.py --sha "$(shell git rev-parse HEAD)" $(if $(RELEASE_OUTPUT_DIR),--output-dir "$(RELEASE_OUTPUT_DIR)")
+	$(UV) run --no-project --isolated python scripts/check-release.py --sha "$(shell git rev-parse HEAD)" --browser $(if $(RELEASE_OUTPUT_DIR),--output-dir "$(RELEASE_OUTPUT_DIR)")
 
 stable-install-check:
 	$(UV) run --no-project --isolated python scripts/check-release.py --stable-install --expected-sha "$$EXPECTED_SHA"

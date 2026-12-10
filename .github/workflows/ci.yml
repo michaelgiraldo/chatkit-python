@@ -17,6 +17,7 @@ permissions:
 
 env:
   UV_FROZEN: "1"
+  UV_PYTHON_PREFERENCE: only-system
 
 jobs:
   ci:
@@ -27,6 +28,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          check-latest: true
 
       - name: Setup uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -52,20 +59,23 @@ jobs:
       - name: Test minimum SDK versions
         run: make sdk-min-check
 
-      - name: Build docs
+      - name: Build and check checkout docs
         run: make docs-check
+
+      - name: Build and check the stable manual
+        run: make stable-docs
 
       - name: Build and verify installed distributions
         run: make wheel-check
 
-      - name: Upload validated docs
+      - name: Upload verified stable manual
         if: >-
           github.repository == 'michaelgiraldo/chatkit-python' &&
           github.ref == 'refs/heads/main' &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: site
+          path: build/stable-docs
 
   test-python-315:
     name: Tests (Python 3.15)
@@ -75,6 +85,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+          check-latest: true
 
       - name: Setup uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -105,6 +121,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Deploy validated docs
+      - name: Deploy stable manual
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

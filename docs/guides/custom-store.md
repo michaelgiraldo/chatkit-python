@@ -1,0 +1,224 @@
+# Implement a custom conversation store
+
+Use this guide when an app needs its own database adapter. For a
+single-host deployment, the [packaged SQLite store](respond-to-user-message.md#use-the-packaged-sqlite-store)
+already implements the contract.
+
+## Store threads, turns, and model history
+
+Implement `ThreadStore` to persist threads, turn state, and transcript
+items. Add `claim_pending_item` for forms, `claim_client_tool` for browser
+callbacks, `truncate_after` for retries, and `delete_thread` for thread
+deletion when the app uses those features. Override `generate_thread_id`
+and `generate_item_id` if you need external or deterministic identifiers.
+
+Keep private model exchanges outside the transcript. Use `load_model_history`
+to read the authorized predecessor of a running turn. Stage new exchanges
+privately with `stage_model_exchange` and discard them on failure,
+cancellation, or supersession. [Model memory](../concepts/model-memory.md)
+
+Use `patch_thread` to update saved fields. Yield the result of
+`Server.update_thread` when a connected client should see an edit. For
+`load_thread_items(..., include_hidden=False)`, filter private items before
+computing the page and its cursor.
+
+When feedback is enabled, `require_feedback_targets` checks the thread,
+each distinct item, and the registration of any pending client tool under
+the caller's context. If your store applies additional visibility rules in
+browser listings, enforce those rules in this method too. A store can batch
+the reads and raise `NotFoundError` if any requested target is unavailable.
+
+## Admit a turn and commit its reply
+
+Keep one current turn ID per authenticated thread. `begin_turn` saves the
+trigger, supersedes the current turn, and cancels any pending callback in
+one transaction. Include the keyword-only parameter `verified_attachments`
+with a default of `()` in a custom store. The server passes an empty tuple
+for text-only messages. A retry and a successful pending-item claim establish
+their new owner in the same transaction as the history change.
+
+Check ownership inside each turn-scoped write transaction. Another request
+can take ownership between a separate read and write. Keep model and
+network calls outside the transaction. Pass `turn.id` to app-managed store
+writes that belong to the response. A transient event already in flight can
+still reach the browser while a newer turn takes ownership.
+
+Implement `commit_model_reply` as one write transaction. Check the running
+owner, insert the final assistant item, and commit the native model exchange.
+With `finish_turn=True`, settle the turn in that same transaction. A widget
+action that embeds an agent can continue emitting application results after
+the model reply commits.
+
+When a streaming guardrail rejects output, Turnspan calls
+`delete_thread_items` before sending removal events to the browser.
+The base implementation deletes items individually. Override it to remove
+the rejected run's items and cancel their pending callbacks in one
+transaction if partial retraction would be unsafe for the app.
+[Reviewed text and streaming](respond-to-user-message.md#deliver-reviewed-text)
+
+Use [`finish_turn_state`](../api/turnspan/turns.md)
+to calculate a terminal transition after reading the saved state and current
+ownership inside the store transaction. The helper leaves superseded turns
+alone. Closing an ordinary accepted stream before it starts marks it
+abandoned. A saved approval successor can be opened again while accepted.
+
+## Claim forms and retry messages
+
+If a visitor submits an older form from a second tab while a newer reply is
+starting or running, the FastAPI adapter returns HTTP 409. The newer reply
+continues and the form stays pending. To implement this behavior, save the
+issuing turn ID with the form. Compare it with the active turn inside the
+transaction that claims the form. A form issued by the active turn can be
+answered immediately. Once the newer reply finishes, an older pending form
+can be submitted again. Save the original submission and successor ID in the
+same transaction. An identical submission returns the same successor. A
+different submission for that form raises a conflict.
+
+For a retry, `truncate_after` returns the retained `UserMessageItem`.
+Restore the model predecessor recorded at admission. Before returning, atomically make later items disappear from pagination and direct
+`load_item` reads using the same stable order as `load_thread_items`. For
+stores with a bounded transaction size, commit the visibility change in one
+operation and reclaim inactive records separately under your retention
+policy. Test retrying a history larger than a single write batch.
+
+## Bind attachments to messages
+
+To support uploads, pass an `AttachmentService` backed by an
+`AttachmentFileStore`. Implement `AttachmentRecordStore` on your conversation
+store and bind verified files in the transaction that accepts the message.
+Supply the service's `prepare_upload` callback for two-phase uploads.
+[Attachment setup](accept-rich-user-input.md#configure-an-upload-strategy)
+
+## Implement the client tool lifecycle
+
+Extend `ClientToolThreadStore` from `turnspan.store` to enable browser tool
+callbacks. It requires the registration, claim, lookup, status, and cancellation
+methods below in addition to the `ThreadStore` contract. Apps that serve text
+or structured input can use `ThreadStore` directly.
+
+Keep the browser's `ClientToolCallItem` in the transcript and the
+`ClientToolInvocation` in private storage, keyed by the same authenticated
+owner, thread, and item ID. The private record holds the original turn ID,
+provider call ID, and any native model data. Apply your application's
+model-history access and retention rules to that record.
+
+- In `register_client_tool_call`, verify the originating turn is current
+  and running, then insert both records and the pending status in one
+  transaction. Reject another pending call in the same thread, reuse of
+  a callback ID, and attempts to write a tool item through ordinary
+  transcript methods.
+- In `claim_client_tool`, load the exact scoped item by ID and verify the
+  pending status and originating turn ownership. In the same transaction
+  save the completed item and lifecycle status, accept the successor, and link it
+  as `continuation_turn_id`. Return the thread, completed item, and private
+  invocation to the server. A repeat with the same JSON output returns
+  that invocation and its saved successor ID. Reject a changed output.
+  Leave an accepted successor recoverable if the request closes before start.
+- Expose `load_client_tool_status` and `load_client_tool_invocation` only
+  through the authorized store. From the invocation, use its
+  `continuation_turn_id` with `load_turn_state` to tell whether the
+  accepted callback's agent ran.
+- In `truncate_after`, cancel the pending call as part of the retry.
+  In `delete_thread_item`, cancel the pending call if its item is deleted.
+  Keep lifecycle records after retry or item deletion so
+  `load_client_tool_status` can still report their state. In
+  `delete_thread`, remove those records with the rest of the thread.
+- In browser-visible pagination (`include_hidden=False`), exclude pending
+  tool items with cancelled or unregistered callbacks before calculating
+  the page and cursor.
+- Make `cancel_client_tool_call` safe to repeat. It cancels only the
+  specified pending ID. If the call is already completed or cancelled, or a
+  different ID is pending, keep that state unchanged. ChatKit uses this
+  during cleanup when a stream fails to finish its browser-tool handoff.
+  Finishing a current turn without a handoff also closes its pending
+  callback.
+
+Test concurrent claims and verify that cancellation and completion remain
+effective after reopening durable storage. Treat the returned tool output
+as client input before using it in any application decision.
+
+## Use one ordering for history and retries
+
+Normalize `created_at` to UTC and order by `(created_at, id)`. Use the
+same order for history pages, cursor lookups, and retry truncation. Test
+with two items that share a timestamp and with a retry at a page boundary.
+
+## Check your app's store
+
+Run `check_thread_store` for every thread store, including text-only apps. It
+checks user isolation, turn ownership, native model history, and concurrent
+patches. It follows history cursors in both directions through interleaved
+visible items and app and SDK context notes. Each visible item
+must appear exactly once, and a browser cursor must never expose a private
+item ID. Set `check_structured_input=False`, `check_retry=False`, or
+`check_thread_deletion=False` for features your app leaves disabled.
+
+For browser tools, also run `check_client_tool_store` to verify private
+invocations, exact callback claims, cancellation, and visible history. It
+accepts the same flags for retry and thread deletion.
+
+For widget edits, run `check_widget_store` on two connections to exercise
+revision checks and competing writes.
+
+For human tool approvals, run `check_approval_store` against the two store
+connections. It verifies owner isolation, replay of identical decisions, and
+that two workers cannot start the same approved continuation.
+
+Run these checks against a disposable database. The example uses two SQLite
+connections. Substitute your own adapter to check its implementation. Each
+check creates a synthetic thread.
+When `check_thread_deletion=False`, dispose of the database to remove it.
+
+If your request context holds mutable state, pass a `context_factory` to the
+thread, browser tool, and approval checks. It receives the visitor's template
+and returns a new context with the same user and tenant identity. Two submissions from one visitor then have
+separate request state. Operations within a single simulated turn share their
+context. Omitting the factory reuses the supplied contexts.
+
+```python
+from dataclasses import dataclass
+
+import pytest
+
+from turnspan.sqlite import SQLiteThreadStore
+from turnspan.store_checks import (
+    check_approval_store,
+    check_client_tool_store,
+    check_thread_store,
+    check_widget_store,
+)
+
+
+@dataclass(frozen=True)
+class RequestContext:
+    user_id: str
+
+
+def new_request(template: RequestContext) -> RequestContext:
+    return RequestContext(user_id=template.user_id)
+
+
+@pytest.mark.asyncio
+async def test_app_store(tmp_path):
+    path = tmp_path / "contract.sqlite3"
+    store = SQLiteThreadStore[RequestContext](path)
+    peer = SQLiteThreadStore[RequestContext](path)
+    user = RequestContext(user_id="example-user")
+    other = RequestContext(user_id="other-example-user")
+    await check_thread_store(
+        store, user, other_context=other, peer=peer, context_factory=new_request
+    )
+    await check_approval_store(
+        store, user, other_context=other, peer=peer, context_factory=new_request
+    )
+    # Include these checks for stores that support widget edits or browser tools.
+    await check_widget_store(store, user, other_context=other, peer=peer)
+    await check_client_tool_store(
+        store, user, other_context=other, peer=peer, context_factory=new_request
+    )
+```
+
+Supply independent store instances sharing the test database so the two
+calls can contend across connections. The SQLite example runs those
+transactions in separate workers. An adapter that calls a synchronous
+driver directly on the event loop runs the calls in sequence.

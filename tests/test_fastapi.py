@@ -1,24 +1,36 @@
+import asyncio
+import json
+import logging
 from collections.abc import Iterator
 from datetime import timedelta
 
 import pytest
+from agents import Agent
 from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from pydantic_core import PydanticSerializationError
 
-from chatkit.errors import InvalidRequestError
-from chatkit.events import (
+from tests._types import RequestContext
+from tests.helpers.mock_store import seed_thread
+from tests.helpers.server import DEFAULT_CONTEXT, decode_event, make_server
+from tests.helpers.storage_contract import make_thread
+from turnspan.actions import IncomingAction
+from turnspan.errors import InvalidRequestError
+from turnspan.events import (
+    ClientEffectEvent,
+    ErrorEvent,
     ProgressUpdateEvent,
     SyncCustomActionResponse,
     ThreadCreatedEvent,
 )
-from chatkit.fastapi import (
+from turnspan.fastapi import (
     ChatKitStreamingResponse,
     invalid_request_response,
     process_operation,
     process_request,
 )
-from chatkit.models import (
+from turnspan.models import (
     AssistantMessageContent,
     AssistantMessageItem,
     HiddenContextItem,
@@ -27,20 +39,18 @@ from chatkit.models import (
     StructuredInputItem,
     ThreadItem,
     ThreadMetadata,
+    TranscriptionResult,
     WidgetItem,
 )
-from chatkit.protocol import encode_message, encode_sse, parse_request
-from chatkit.server import ChatKitServer, StreamingResult
-from chatkit.turns import TurnOutcome, TurnState
-from chatkit.widgets import Card, Text
-from tests._types import RequestContext
-from tests.helpers.mock_store import seed_thread
-from tests.helpers.server import DEFAULT_CONTEXT, decode_event, make_server
-from tests.helpers.storage_contract import make_thread
+from turnspan.operations import StreamWidgetAction
+from turnspan.protocol import encode_message, encode_sse, parse_request
+from turnspan.server import Server, StreamingResult
+from turnspan.turns import PreviewWidget, ReplaceWidget, TurnOutcome, TurnState
+from turnspan.widgets import Card, Text
 
 
 def make_client(
-    server: ChatKitServer[RequestContext], *, raise_server_exceptions: bool = True
+    server: Server[RequestContext], *, raise_server_exceptions: bool = True
 ) -> TestClient:
     app = FastAPI()
 
@@ -55,6 +65,103 @@ def make_client(
 def client() -> Iterator[TestClient]:
     with make_server() as server, make_client(server) as test_client:
         yield test_client
+
+
+def test_feedback_without_handler_is_a_noop(client: TestClient):
+    response = client.post(
+        "/chatkit",
+        json={
+            "type": "items.feedback",
+            "params": {"thread_id": "no-thread", "item_ids": [], "kind": "positive"},
+        },
+    )
+    assert response.status_code == 200
+    assert response.json() == {}
+
+
+async def test_feedback_only_reaches_app_for_visible_items_in_callers_thread():
+    calls = []
+    thread = make_thread("feedback")
+    other = make_thread("unrelated")
+    peer = make_thread("second-thread")
+
+    def record(thread_id, item_ids, kind, context):
+        calls.append((thread_id, item_ids, kind, context))
+
+    with make_server(handle_feedback=record) as server, make_client(server) as http:
+
+        def submit(thread_id, item_ids):
+            return http.post(
+                "/chatkit",
+                json={
+                    "type": "items.feedback",
+                    "params": {
+                        "thread_id": thread_id,
+                        "item_ids": item_ids,
+                        "kind": "positive",
+                    },
+                },
+            )
+
+        for owner, target in (
+            (DEFAULT_CONTEXT, thread),
+            (DEFAULT_CONTEXT, peer),
+            (RequestContext(user_id="another-owner"), other),
+        ):
+            await seed_thread(server.store, target, owner)
+            await server.store.add_thread_item(
+                target.id,
+                AssistantMessageItem(
+                    id=f"reply-{target.id}",
+                    thread_id=target.id,
+                    created_at=target.created_at,
+                    content=[AssistantMessageContent(text="Example")],
+                ),
+                owner,
+            )
+        await server.store.add_thread_item(
+            thread.id,
+            AssistantMessageItem(
+                id="second-reply",
+                thread_id=thread.id,
+                created_at=thread.created_at,
+                content=[AssistantMessageContent(text="Follow-up")],
+            ),
+            DEFAULT_CONTEXT,
+        )
+        for hidden_type in (HiddenContextItem, SDKHiddenContextItem):
+            await server.store.add_thread_item(
+                thread.id,
+                hidden_type(
+                    id=hidden_type.__name__,
+                    thread_id=thread.id,
+                    created_at=thread.created_at,
+                    content="Synthetic context",
+                ),
+                DEFAULT_CONTEXT,
+            )
+
+        visible = f"reply-{thread.id}"
+        for thread_id, item_ids in (
+            (thread.id, [visible, "absent"]),
+            (thread.id, [visible, HiddenContextItem.__name__]),
+            (thread.id, [SDKHiddenContextItem.__name__]),
+            (thread.id, [f"reply-{peer.id}"]),
+            (other.id, [f"reply-{other.id}"]),
+            (other.id, []),
+            ("missing", []),
+        ):
+            response = submit(thread_id, item_ids)
+            assert response.status_code == 404
+            assert response.json() == {"detail": "ChatKit resource not found."}
+        assert calls == []
+        selected = ["second-reply", visible, "second-reply"]
+        assert submit(thread.id, selected).status_code == 200
+        assert submit(thread.id, []).status_code == 200
+        assert calls == [
+            (thread.id, selected, "positive", DEFAULT_CONTEXT),
+            (thread.id, [], "positive", DEFAULT_CONTEXT),
+        ]
 
 
 def test_process_request_streams_and_returns_json(client: TestClient):
@@ -141,9 +248,7 @@ def test_adapters_render_invalid_request_from_server(
         assert issue["location"] == ["type"]
 
 
-@pytest.mark.parametrize(
-    "reply", ["widget", "empty", "hidden_context_item", "sdk_hidden_context"]
-)
+@pytest.mark.parametrize("reply", ["durable", "preview", "empty"])
 async def test_sync_widget_reply_visibility(reply: str):
     thread = make_thread()
     sender = WidgetItem(
@@ -156,22 +261,11 @@ async def test_sync_widget_reply_visibility(reply: str):
         update={"widget": Card(children=[Text(value="Done")]).build()}
     )
     replies = {
-        "widget": updated,
+        "durable": ReplaceWidget(sender, updated.widget),
+        "preview": PreviewWidget(sender, updated.widget),
         "empty": None,
-        "hidden_context_item": HiddenContextItem(
-            id="app-note",
-            thread_id=thread.id,
-            created_at=thread.created_at,
-            content="App only",
-        ),
-        "sdk_hidden_context": SDKHiddenContextItem(
-            id="sdk-note",
-            thread_id=thread.id,
-            created_at=thread.created_at,
-            content="SDK only",
-        ),
     }
-    result = SyncCustomActionResponse(updated_item=replies[reply])
+    result = replies[reply]
     with (
         make_server(
             sync_action_callback=lambda *_: result, sync_action_name="confirm"
@@ -193,12 +287,24 @@ async def test_sync_widget_reply_visibility(reply: str):
         )
 
     assert response.status_code == 200
-    if reply == "widget":
+    if reply != "empty":
         assert response.json() == {
             "updated_item": updated.model_dump(mode="json", exclude_none=True)
         }
     else:
         assert response.json() == {}
+
+
+@pytest.mark.parametrize("item_type", [HiddenContextItem, SDKHiddenContextItem])
+def test_encoder_excludes_hidden_items_in_sync_browser_results(item_type):
+    thread = make_thread()
+    hidden = item_type(
+        id="private",
+        thread_id=thread.id,
+        created_at=thread.created_at,
+        content="Private note",
+    )
+    assert encode_message(SyncCustomActionResponse(updated_item=hidden)) == b"{}"
 
 
 def test_app_can_use_chatkit_streaming_response_with_direct_server_processing():
@@ -525,10 +631,11 @@ def test_tool_output_requires_a_correlated_envelope(client: TestClient, result: 
     )
     assert response.status_code == 422
     assert response.headers["content-type"] == "application/json"
-    assert all(
-        issue["location"][:3] == ["threads.add_client_tool_output", "params", "result"]
-        for issue in response.json()["detail"]
-    )
+    for issue in response.json()["detail"]:
+        envelope = ["threads.add_client_tool_output", "params", "result"]
+        assert issue["location"][:3] == envelope
+        if issue["type"] == "extra_forbidden":
+            assert issue["location"] == envelope
 
 
 def test_tool_output_requires_a_pending_call_before_sending_headers(client: TestClient):
@@ -571,7 +678,9 @@ def test_tool_output_requires_a_pending_call_before_sending_headers(client: Test
         ),
     ],
 )
-def test_process_request_propagates_unexpected_store_failure(monkeypatch, failure):
+def test_process_request_propagates_unexpected_store_failure(
+    monkeypatch, failure, caplog
+):
     async def fail_to_load_thread(
         thread_id: str, context: RequestContext
     ) -> ThreadMetadata:
@@ -587,3 +696,155 @@ def test_process_request_propagates_unexpected_store_failure(monkeypatch, failur
                     "params": {"thread_id": "example-thread"},
                 },
             )
+
+    (record,) = [
+        r for r in caplog.records if r.name == "turnspan" and r.levelname == "ERROR"
+    ]
+    assert vars(record)["turnspan_operation"] == "ReadThread"
+    assert vars(record)["turnspan_error_type"] == type(failure).__name__
+    assert record.exc_info is None
+
+
+def test_unencodable_sync_reply_reports_operation_and_preserves_error(
+    monkeypatch, caplog
+):
+    # A custom serializer can fail after the operation successfully returns.
+    failure = RuntimeError("synthetic transcription content")
+
+    def fail(_reply):
+        raise failure
+
+    monkeypatch.setattr("turnspan.fastapi.encode_message", fail)
+    with (
+        make_server(
+            transcribe_callback=lambda *_: TranscriptionResult(text="done")
+        ) as server,
+        make_client(server) as client,
+    ):
+        with pytest.raises(RuntimeError) as caught:
+            client.post(
+                "/chatkit",
+                json={
+                    "type": "input.transcribe",
+                    "params": {"audio_base64": "YQ==", "mime_type": "audio/wav"},
+                },
+            )
+    assert caught.value is failure
+    (record,) = [
+        r for r in caplog.records if r.name == "turnspan" and r.levelname == "ERROR"
+    ]
+    assert vars(record)["turnspan_operation"] == "input.transcribe.encode"
+    assert vars(record)["turnspan_error_type"] == "RuntimeError"
+    assert record.exc_info is None
+    assert str(failure) not in caplog.text
+
+
+async def test_unencodable_sse_reports_turn_and_closes_producer(monkeypatch, caplog):
+    closed = False
+
+    async def events():
+        nonlocal closed
+        try:
+            yield ProgressUpdateEvent(text="synthetic progress")
+        finally:
+            closed = True
+
+    def fail(_event):
+        raise PydanticSerializationError("synthetic progress")
+
+    monkeypatch.setattr("turnspan.fastapi.encode_sse", fail)
+    result = StreamingResult(events(), turn_id="test-turn")
+    response = ChatKitStreamingResponse(result)
+
+    async def receive():
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    async def send(_message):
+        pass
+
+    with pytest.raises(PydanticSerializationError):
+        await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+    assert closed
+    (record,) = [
+        r for r in caplog.records if r.name == "turnspan" and r.levelname == "ERROR"
+    ]
+    assert vars(record)["turnspan_operation"] == "encode_sse"
+    assert vars(record)["turnspan_turn_id"] == "test-turn"
+    assert vars(record)["turnspan_error_type"] == "PydanticSerializationError"
+    assert record.exc_info is None
+    assert "synthetic progress" not in caplog.text
+
+
+@pytest.mark.parametrize("valid", [False, True])
+async def test_widget_action_validates_effect_before_yielding(valid: bool):
+    payload = {"rows": [None, True, {"score": 1.5}]} if valid else {"rows": [object()]}
+
+    async def show_effect(_turn):
+        yield ClientEffectEvent.model_validate({"name": "highlight", "data": payload})
+
+    thread = make_thread()
+    with make_server() as fixture:
+        store = fixture.store
+        await seed_thread(store, thread, DEFAULT_CONTEXT)
+        server = Server(
+            Agent(name="unused"), store=store, stream_actions={"highlight": show_effect}
+        )
+        op = StreamWidgetAction(
+            thread_id=thread.id, action=IncomingAction(type="highlight")
+        )
+        stream = await server.execute(op, DEFAULT_CONTEXT)
+        assert isinstance(stream, StreamingResult) and stream.turn_id
+        async with stream:
+            events = [event async for event in stream]
+        state = await store.load_turn_state(thread.id, stream.turn_id, DEFAULT_CONTEXT)
+    effects = [event for event in events if isinstance(event, ClientEffectEvent)]
+    if valid:
+        (effect,) = effects
+        assert json.loads(encode_message(effect))["data"] == payload
+        assert state is TurnState.COMPLETED
+    else:
+        assert not effects
+        assert any(isinstance(event, ErrorEvent) for event in events)
+        assert state is TurnState.FAILED
+
+
+def test_app_log_context_preserves_original_http_operation_failure(monkeypatch, caplog):
+    original_factory = logging.getLogRecordFactory()
+
+    def app_record(*args, **kwargs):
+        record = original_factory(*args, **kwargs)
+        vars(record).update(turn_id="app-turn", error_type="app-context")
+        return record
+
+    problem = RuntimeError("Synthetic database detail")
+
+    async def fail(*args, **kwargs):
+        raise problem
+
+    with make_server() as server, make_client(server) as client:
+        monkeypatch.setattr(server.store, "load_thread", fail)
+        logging.setLogRecordFactory(app_record)
+        try:
+            with pytest.raises(RuntimeError) as caught:
+                client.post(
+                    "/chatkit",
+                    json={
+                        "type": "threads.get_by_id",
+                        "params": {"thread_id": "example"},
+                    },
+                )
+        finally:
+            logging.setLogRecordFactory(original_factory)
+
+    assert caught.value is problem
+    (record,) = [
+        r for r in caplog.records if r.name == "turnspan" and r.levelname == "ERROR"
+    ]
+    fields = vars(record)
+    assert (fields["turn_id"], fields["error_type"]) == ("app-turn", "app-context")
+    assert fields["turnspan_turn_id"] is None
+    assert fields["turnspan_operation"] == "ReadThread"
+    assert fields["turnspan_error_type"] == "RuntimeError"
+    assert record.exc_info is None
+    assert str(problem) not in caplog.text

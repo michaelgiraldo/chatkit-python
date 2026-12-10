@@ -1,10 +1,11 @@
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import aclosing
+from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
 from typing import Literal, cast
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import httpx2
 import pytest
@@ -21,32 +22,35 @@ from agents import (
 )
 from pydantic import ValidationError
 
-from chatkit.agents import AgentContext, resume_agent_response, stream_agent_response
-from chatkit.errors import CustomStreamError, ErrorCode, InvalidOperationError
-from chatkit.events import (
+from tests._types import RequestContext
+from tests.helpers.agent_stream import resume_agent_response
+from tests.helpers.mock_store import SQLiteStore
+from tests.helpers.provider import client_tool_stream, mock_client, responses_stream
+from tests.helpers.server import DEFAULT_CONTEXT
+from tests.helpers.turn_server import RecordingServer, create_thread
+from turnspan._agent_stream import stream_agent_response
+from turnspan.agents import AgentContext
+from turnspan.errors import CustomStreamError, ErrorCode, InvalidOperationError
+from turnspan.events import (
     ErrorEvent,
     StreamOptionsEvent,
     ThreadItemDoneEvent,
     ThreadItemUpdatedEvent,
 )
-from chatkit.models import AssistantMessageItem, ThreadMetadata
-from chatkit.protocol import encode_message
-from chatkit.requests import ThreadGetByIdParams, ThreadsGetByIdReq
-from chatkit.store import ApprovalThreadStore, ConflictError, ThreadStore
-from chatkit.turns import (
+from turnspan.models import AssistantMessageItem, ThreadMetadata
+from turnspan.protocol import encode_message
+from turnspan.requests import ThreadGetByIdParams, ThreadsGetByIdReq
+from turnspan.server import Server
+from turnspan.store import ApprovalThreadStore, ConflictError, ThreadStore
+from turnspan.turns import (
     ApprovalCheckpoint,
     ApprovalRequired,
     ApprovalTurn,
-    ResponderEvent,
     Turn,
     TurnOutcome,
     TurnState,
+    _RunEvent,
 )
-from tests._types import RequestContext
-from tests.helpers.mock_store import SQLiteStore
-from tests.helpers.provider import client_tool_stream, mock_client, responses_stream
-from tests.helpers.server import DEFAULT_CONTEXT
-from tests.helpers.turn_server import RecordingServer, create_thread
 
 
 @pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
@@ -101,7 +105,7 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
         )
         run_config = RunConfig(tracing_disabled=True)
 
-        async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+        async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
             context = AgentContext(
                 thread=turn.thread,
                 store=server.store,
@@ -283,7 +287,7 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
 async def test_turn_fails_when_approval_checkpoint_cannot_be_saved(
     tmp_path: Path, error: str, monkeypatch: pytest.MonkeyPatch
 ):
-    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         yield ApprovalRequired(
             ApprovalCheckpoint(
                 sdk_version=version("openai-agents"),
@@ -331,7 +335,7 @@ async def test_approval_becomes_claimable_only_after_responder_closes(
         delivery="streaming",
     )
 
-    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         nonlocal ran_past_pause
         try:
             yield ApprovalRequired(checkpoint)
@@ -416,7 +420,7 @@ async def test_cancelling_delivery_after_approval_commit_keeps_review_pending(
         delivery="streaming",
     )
 
-    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         yield ApprovalRequired(checkpoint)
 
     server = RecordingServer(tmp_path, respond)
@@ -445,3 +449,35 @@ async def test_cancelling_delivery_after_approval_commit_keeps_review_pending(
         await server.store.load_pending_approval(turn.thread.id, turn.id, turn.context)
         == checkpoint.pending_review_ids
     )
+
+
+@pytest.mark.parametrize("stage", ["claim_approval", "load_accepted_approval"])
+@pytest.mark.parametrize("expected", [False, True])
+async def test_approval_store_errors_at_the_python_boundary(
+    tmp_path, monkeypatch, caplog, stage, expected
+):
+    store = SQLiteStore(tmp_path / "review.sqlite3")
+    server = Server(Agent(name="review"), store=store)
+    thread = ThreadMetadata(id="thread", created_at=datetime.now(UTC))
+    await store.begin_turn(thread.id, "turn", DEFAULT_CONTEXT, create_thread=thread)
+    error = (
+        ConflictError("private decisions") if expected else OSError("private decisions")
+    )
+    monkeypatch.setattr(store, stage, AsyncMock(side_effect=error))
+    operation = (
+        server.resume_approval(thread.id, "turn", {"review": True}, DEFAULT_CONTEXT)
+        if stage == "claim_approval"
+        else server.continue_approval(thread.id, "turn", DEFAULT_CONTEXT)
+    )
+    with pytest.raises(type(error)) as caught:
+        await operation
+    assert caught.value is error
+    failures = [record for record in caplog.records if record.name == "turnspan"]
+    if expected:
+        assert not failures
+    else:
+        (failure,) = failures
+        assert failure.turnspan_operation == stage
+        assert failure.turnspan_error_type == "OSError"
+        assert failure.exc_info is None
+        assert "private decisions" not in failure.getMessage()

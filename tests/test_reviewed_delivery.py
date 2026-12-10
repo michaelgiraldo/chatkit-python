@@ -19,46 +19,59 @@ from agents import (
     function_tool,
     output_guardrail,
 )
+from agents.testing import ScriptedModel, assistant_message, function_call
 from agents.tool_context import ToolContext
 from fastapi import FastAPI, Request
 from starlette.types import Message, Scope
 
-from chatkit.agents import AgentContext, AgentResponder, stream_agent_response
-from chatkit.errors import CustomStreamError, ErrorCode, InvalidOperationError
-from chatkit.events import (
+from tests._types import RequestContext
+from tests.helpers.mock_store import SQLiteStore
+from tests.helpers.provider import client_tool_stream, mock_client, responses_stream
+from tests.helpers.server import DEFAULT_CONTEXT, decode_event
+from tests.helpers.turn_server import RecordingServer, create_thread
+from turnspan._agent_stream import stream_agent_response
+from turnspan.actions import IncomingAction
+from turnspan.agents import AgentContext
+from turnspan.errors import CustomStreamError, ErrorCode, InvalidOperationError
+from turnspan.events import (
     ErrorEvent,
     ProgressUpdateEvent,
     ThreadCreatedEvent,
     ThreadItemDoneEvent,
     ThreadStreamEvent,
 )
-from chatkit.fastapi import process_request
-from chatkit.models import (
+from turnspan.fastapi import process_request
+from turnspan.models import (
     AssistantMessageItem,
     AssistantMessagePhase,
+    InferenceOptions,
     Thread,
     ThreadMetadata,
+    UserMessageInput,
     UserMessageItem,
     UserMessageTextContent,
 )
-from chatkit.protocol import encode_message
-from chatkit.requests import (
+from turnspan.operations import StreamWidgetAction
+from turnspan.protocol import encode_message
+from turnspan.requests import (
     ThreadAddUserMessageParams,
     ThreadGetByIdParams,
     ThreadsAddUserMessageReq,
     ThreadsGetByIdReq,
 )
-from chatkit.server import ChatKitServer, StreamingResult
-from chatkit.turns import ResponderEvent, Turn, TurnOutcome, UserMessageTurn
-from tests._types import RequestContext
-from tests.helpers.mock_store import SQLiteStore
-from tests.helpers.provider import client_tool_stream, mock_client, responses_stream
-from tests.helpers.server import DEFAULT_CONTEXT, decode_event
-from tests.helpers.turn_server import RecordingServer, create_thread
+from turnspan.server import Server, StreamingResult
+from turnspan.turns import (
+    TextReply,
+    Turn,
+    TurnOutcome,
+    TurnState,
+    UserMessageTurn,
+    _RunEvent,
+)
 
 
 def make_reviewed_server(path: Path, agent: Agent) -> RecordingServer:
-    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
         context = AgentContext(
             thread=turn.thread,
             store=server.store,
@@ -66,7 +79,7 @@ def make_reviewed_server(path: Path, agent: Agent) -> RecordingServer:
             resume_from=None,
         )
         # This UI event is outside the final output inspected by the SDK.
-        await context.stream(ProgressUpdateEvent(text="Unreviewed progress"))
+        await context.emit(ProgressUpdateEvent(text="Unreviewed progress"))
         assert isinstance(turn.input, UserMessageTurn)
         (part,) = turn.input.message.content
         assert isinstance(part, UserMessageTextContent)
@@ -116,8 +129,9 @@ async def test_rejected_new_message_stays_out_of_later_model_input(
         )
 
     async with mock_client(provider) as client:
-        responder = AgentResponder(
-            Agent[AgentContext[RequestContext]](
+        server = Server(
+            store=store,
+            agent=Agent[AgentContext[RequestContext]](
                 name="Synthetic",
                 model=OpenAIResponsesModel("gpt-6-luna", client),
                 model_settings=ModelSettings(store=False),
@@ -125,10 +139,6 @@ async def test_rejected_new_message_stays_out_of_later_model_input(
             ),
             delivery=delivery,
             run_config=RunConfig(tracing_disabled=True),
-        )
-        server = ChatKitServer(
-            store,
-            responder=responder.bind(store),
             prepare_user_message=prepare_user_message,
         )
         create = create_thread()
@@ -269,7 +279,7 @@ async def test_reviewed_text_releases_only_approved_final_reply(
         ((_, outcome, _),) = server.finished
         if decision == "pass":
             (reply,) = replies
-            assert reply.id == "msg_1"
+            assert reply.id != "msg_1"
             assert reply.phase == "final_answer"
             assert b'"phase"' not in encode_message(ThreadItemDoneEvent(item=reply))
             assert [part.text for part in reply.content] == ["Example reply"]
@@ -332,7 +342,7 @@ async def test_reviewed_text_preserves_its_provider_message_phase(
     assert outcome is TurnOutcome.COMPLETED
     (reply,) = [item for item in saved if isinstance(item, AssistantMessageItem)]
     assert reply.phase == expected_phase
-    assert (reply.id == "msg_1") == (expected_phase == "final_answer")
+    assert reply.id != "msg_1"
     assert [part.text for part in reply.content] == ["Example reply"]
 
 
@@ -345,7 +355,7 @@ async def test_reviewed_text_withholds_intermediate_model_items_and_browser_tool
         """Read a selection."""
         if finish == "browser_handoff":
             ctx.context.request_client_tool(
-                ctx, name="read", arguments={"source": source}, continuation="local"
+                ctx, name="read", arguments={"source": source}
             )
         return "Selection"
 
@@ -425,10 +435,71 @@ async def test_reviewed_text_withholds_intermediate_model_items_and_browser_tool
         assert [part.text for part in reply.content] == ["Selection"]
         assert outcome is TurnOutcome.COMPLETED
     else:
-        assert [(item.id, item.content[0].text) for item in replies] == [
-            ("msg_2", "Example reply")
-        ]
+        (reply,) = replies
+        assert reply.id != "msg_2"
+        assert reply.content[0].text == "Example reply"
         assert outcome is TurnOutcome.COMPLETED
+
+
+async def test_review_applies_to_agent_text_after_tools_and_skips_app_replies(
+    tmp_path: Path,
+):
+    operations = []
+
+    @function_tool
+    async def record_receipt() -> str:
+        """Record a synthetic receipt."""
+        operations.append("tool")
+        return "Recorded"
+
+    @output_guardrail
+    async def decline(_ctx, _agent, output: str):
+        operations.append(output)
+        return GuardrailFunctionOutput(output_info=None, tripwire_triggered=True)
+
+    async def acknowledge(turn):
+        yield TextReply("App acknowledgement")
+
+    model = ScriptedModel([
+        [function_call("record_receipt", {}, call_id="call_record")],
+        [assistant_message("Agent candidate")],
+    ])
+    server = Server(
+        Agent(
+            name="Writer",
+            model=model,
+            tools=[record_receipt],
+            output_guardrails=[decline],
+        ),
+        store=SQLiteStore(tmp_path / "review.sqlite"),
+        delivery="reviewed_text",
+        stream_actions={"acknowledge": acknowledge},
+        run_config=RunConfig(tracing_disabled=True),
+    )
+    first = await server.process(create_thread(), DEFAULT_CONTEXT)
+    assert isinstance(first, StreamingResult) and first.thread_id
+    events = [event async for event in first]
+    assert first.final_state is TurnState.FAILED
+    assert any(isinstance(event, ErrorEvent) for event in events)
+    assert all(b"Agent candidate" not in encode_message(event) for event in events)
+
+    action = await server.execute(
+        StreamWidgetAction(
+            thread_id=first.thread_id, action=IncomingAction(type="acknowledge")
+        ),
+        DEFAULT_CONTEXT,
+    )
+    assert isinstance(action, StreamingResult)
+    replies = [
+        event.item.content[0].text
+        async for event in action
+        if isinstance(event, ThreadItemDoneEvent)
+        and isinstance(event.item, AssistantMessageItem)
+    ]
+    assert replies == ["App acknowledgement"]
+    assert action.final_state is TurnState.COMPLETED
+    assert operations == ["tool", "Agent candidate"]
+    assert len(model.calls) == 2
 
 
 async def test_asgi_24_disconnect_during_output_review_allows_next_turn(tmp_path: Path):
@@ -548,7 +619,7 @@ async def test_asgi_24_disconnect_during_output_review_allows_next_turn(tmp_path
                 if isinstance(event, ThreadItemDoneEvent)
                 and isinstance(event.item, AssistantMessageItem)
             ]
-            assert reply.id == "msg_2"
+            assert reply.id != "msg_2"
             assert [part.text for part in reply.content] == ["Reviewed reply"]
             loaded = await reload_thread()
             assert [
@@ -561,3 +632,63 @@ async def test_asgi_24_disconnect_during_output_review_allows_next_turn(tmp_path
             TurnOutcome.CANCELLED,
             TurnOutcome.COMPLETED,
         ]
+
+
+@pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
+async def test_reused_native_message_id_produces_distinct_saved_replies(
+    tmp_path, delivery
+):
+    from agents.testing import ScriptedModel, assistant_message
+
+    from turnspan.operations import AddUserMessage, CreateThread
+
+    @output_guardrail
+    async def accept(_context, _agent, _output):
+        return GuardrailFunctionOutput(output_info=None, tripwire_triggered=False)
+
+    path = tmp_path / "replies.db"
+    config = RunConfig(tracing_disabled=True)
+    thread_id = ""
+    message_ids = set()
+    for text in ("one", "two"):
+        agent = Agent(
+            name="example",
+            model=ScriptedModel([
+                [assistant_message(text, item_id="repeated-native-id")]
+            ]),
+            output_guardrails=[accept],
+        )
+        server = Server(
+            agent, store=SQLiteStore(path), run_config=config, delivery=delivery
+        )
+        message = UserMessageInput(
+            content=[UserMessageTextContent(text=text)],
+            attachments=[],
+            inference_options=InferenceOptions(),
+        )
+        operation = (
+            AddUserMessage(thread_id=thread_id, input=message)
+            if thread_id
+            else CreateThread(input=message)
+        )
+        stream = await server.execute(operation, DEFAULT_CONTEXT)
+        assert isinstance(stream, StreamingResult)
+        assert stream.thread_id is not None
+        thread_id = stream.thread_id
+        events = [event async for event in stream]
+        (reply,) = [
+            event.item
+            for event in events
+            if isinstance(event, ThreadItemDoneEvent)
+            and isinstance(event.item, AssistantMessageItem)
+        ]
+        assert reply.id != "repeated-native-id"
+        assert reply.content[0].text == text
+        message_ids.add(reply.id)
+    assert len(message_ids) == 2
+    history = await SQLiteStore(path).load_thread_items(
+        thread_id, None, 20, "asc", DEFAULT_CONTEXT
+    )
+    assert {
+        item.id for item in history.data if isinstance(item, AssistantMessageItem)
+    } == message_ids

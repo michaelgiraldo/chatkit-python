@@ -13,11 +13,11 @@ from pydantic import (
     field_validator,
 )
 
-from chatkit.actions import Action, IncomingAction
-from chatkit.events import ThreadItemDoneEvent
-from chatkit.models import WidgetItem
-from chatkit.protocol import encode_message
-from chatkit.widgets import Button, Card
+from turnspan.actions import Action, IncomingAction
+from turnspan.events import ThreadItemDoneEvent
+from turnspan.models import WidgetItem
+from turnspan.protocol import encode_message
+from turnspan.widgets import Button, Card
 
 type SaveName = Literal["save"]
 type AliasedSaveName = SaveName

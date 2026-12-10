@@ -5,7 +5,7 @@ Use widgets to turn assistant responses into rich, interactive UIs. Design widge
 This guide covers:
 
 - Designing and loading widget templates
-- Streaming widgets from `respond` and from tools
+- Displaying widgets from registered actions and agent tools
 - Handling widget actions on the server and client
 - Building editable forms with widgets
 
@@ -30,7 +30,7 @@ the working directory.
 ```python
 from pathlib import Path
 
-from chatkit.templates import WidgetTemplate
+from turnspan.templates import WidgetTemplate
 
 message_template = WidgetTemplate.from_file(
     Path(__file__).parent / "widgets" / "channel_message.widget"
@@ -57,7 +57,7 @@ root replacement event. A child builder such as `Text` also provides `.build()`
 for manually constructed component replacement events.
 
 ```python
-from chatkit.widgets import Card, Text
+from turnspan.widgets import Card, Text
 
 widget = Card(children=[Text(value="Your order is ready.")]).build()
 ```
@@ -67,51 +67,27 @@ To insert a raw child in a builder that accepts arbitrary components, first
 construct it with `WidgetComponent.model_validate(data)`. These canonical
 models preserve extension properties and explicit JSON nulls.
 
-## Stream widgets from `respond`
+## Show a widget from an action
 
-Use `stream_widget` to emit a one-off widget or stream updates from an async
-generator. Add this method to your server subclass using your app's
-`RequestContext` type.
+A registered server action can publish a widget without running the agent.
+Yield a `ShowWidget` result. Turnspan generates the item ID and saves the
+widget before publishing it to the browser.
 
 ```python
-from collections.abc import AsyncIterator
-from contextlib import aclosing
-
-from chatkit.turns import Turn
-from chatkit.events import ThreadStreamEvent
-from chatkit.widget_stream import stream_widget
+from turnspan.turns import ShowWidget
 
 
-async def respond(self, turn: Turn[RequestContext]) -> AsyncIterator[ThreadStreamEvent]:
-    user_name = "Harry Potter"
-    message = "Yer a wizard, Harry"
-    message_widget = build_message_widget(user_name=user_name, message=message)
-    async with aclosing(
-        stream_widget(
-            turn.thread,
-            message_widget,
-            copy_text=f"Message to {user_name}: {message}",
-            generate_id=lambda item_type: self.store.generate_item_id(
-                item_type, turn.thread, turn.context
-            ),
-        )
-    ) as events:
-        async for event in events:
-            yield event
+async def show_message(turn):
+    yield ShowWidget(build_message_widget(user_name="Support", message="Hello!"))
 ```
-
-To stream gradual updates, yield successive widget states from an async
-generator. `stream_widget` emits updates for each change. A producer that
-yields zero states produces no widget. Use `aclosing` when forwarding events
-so a disconnect also closes the widget producer.
 
 ## Stream widgets from tools
 
-Tools can enqueue widgets via `AgentContext.stream_widget`; `stream_agent_response` forwards them to the client.
+Call `ctx.context.stream_widget` from an Agents SDK function tool to show a widget during ordinary streaming delivery. The server handles delivery and cancellation.
 
 ```python
 from agents import RunContextWrapper, function_tool
-from chatkit.agents import AgentContext
+from turnspan.agents import AgentContext
 
 
 @function_tool(description_override="Display a sample widget to the user.")
@@ -131,8 +107,8 @@ Layout and property changes replace the widget client-side.
 from collections.abc import AsyncGenerator
 
 from agents import RunContextWrapper, Runner, function_tool
-from chatkit.agents import AgentContext
-from chatkit.widget_models import WidgetRoot
+from turnspan.agents import AgentContext
+from turnspan.widget_models import WidgetRoot
 
 
 @function_tool
@@ -219,18 +195,15 @@ The turn uses the same completion and cancellation hooks as a user message.
 
 ```python
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
 
-from chatkit.errors import CustomStreamError
-from chatkit.models import HiddenContextItem
-from chatkit.server import ChatKitServer
-from chatkit.turns import ResponderEvent, ShowWidget, Turn, WidgetActionTurn
+from turnspan.errors import CustomStreamError
+from turnspan.server import Server
+from turnspan.turns import ActionResult, ShowWidget, Turn, WidgetActionTurn
 
 
-async def send_message(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEvent]:
+async def send_message(turn: Turn[RequestContext]) -> AsyncIterator[ActionResult]:
     if not isinstance(turn.input, WidgetActionTurn):
         return
-    thread, context = turn.thread, turn.context
     payload = turn.input.action.payload
     if not isinstance(payload, dict) or not isinstance(
         text := payload.get("text"), str
@@ -238,19 +211,10 @@ async def send_message(turn: Turn[RequestContext]) -> AsyncIterator[ResponderEve
         raise CustomStreamError("Expected a text message.")
     await send_to_chat(text)
 
-    hidden = HiddenContextItem(
-        id=store.generate_item_id("message", thread, context),
-        thread_id=thread.id,
-        created_at=datetime.now(UTC),
-        content=f"User sent message: {text}",
-    )
-    await store.add_thread_item(thread.id, hidden, context, turn_id=turn.id)
     yield ShowWidget(build_message_widget(user_name="Support", message=text))
 
 
-server = ChatKitServer(
-    store, responder=respond, stream_actions={"send_message": send_message}
-)
+server = Server(agent, store=store, stream_actions={"send_message": send_message})
 ```
 
 Treat action payloads as untrusted input from the client.
@@ -352,13 +316,13 @@ the action payload. Update the todo for the authenticated user, then yield
 ```python
 from collections.abc import AsyncIterator
 
-from chatkit.errors import CustomStreamError
-from chatkit.turns import ReplaceWidget, ResponderEvent, Turn, WidgetActionTurn
+from turnspan.errors import CustomStreamError
+from turnspan.turns import ReplaceWidget, ActionResult, Turn, WidgetActionTurn
 
 
 async def update_todo_action(
     turn: Turn[RequestContext],
-) -> AsyncIterator[ResponderEvent]:
+) -> AsyncIterator[ActionResult]:
     if not isinstance(turn.input, WidgetActionTurn):
         return
     payload, sender = turn.input.action.payload, turn.input.sender

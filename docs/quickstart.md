@@ -1,8 +1,9 @@
 # Quick start
 
-Run the self-hosted ChatKit demo from a checkout of this fork. It uses sample
-replies and widgets and runs without a model API key. To add the SDK to an
-application, follow [Install Turnspan in an app](index.md#install-turnspan-in-an-app).
+Run the local demo to send a message, try an interactive widget, and reopen a
+conversation in ChatKit. The demo runs a scripted agent and needs no model
+API key. To install a wheel in an app, use the command from the
+[corresponding GitHub release](https://github.com/michaelgiraldo/chatkit-python/releases).
 
 ## Run your ChatKit server
 
@@ -13,14 +14,14 @@ make demo
 ```
 
 Open [the demo on port 8000](http://127.0.0.1:8000/). The page loads the
-official ChatKit browser client from its CDN and sends requests to
+ChatKit web component from OpenAI’s CDN and sends requests to
 `/chatkit` on the same local server. To use a different port, run
 `make demo DEMO_PORT=8001` and open that port in the browser.
 
-The CDN serves OpenAI's managed browser runtime. For your own frontend,
-the current packages are [`@openai/chatkit` 1.9.0](https://github.com/openai/chatkit-js/releases/tag/@openai%2Fchatkit@1.9.0)
-for TypeScript definitions and [`@openai/chatkit-react` 1.6.1](https://github.com/openai/chatkit-js/releases/tag/@openai%2Fchatkit-react@1.6.1)
-for React bindings. Both use the [ChatKit browser script](https://openai.github.io/chatkit-js/quickstart/).
+The browser needs network access to load the ChatKit script. To embed
+the same component in your own frontend, use `@openai/chatkit` for TypeScript
+definitions or `@openai/chatkit-react` for React bindings.
+[Browser setup](https://openai.github.io/chatkit-js/quickstart/)
 
 You can also install the checkout into a Python 3.14 or 3.15 virtual
 environment and start the demo with pip.
@@ -43,22 +44,25 @@ python -m uvicorn docs.examples.quickstart:app --host 127.0.0.1 --port 8000
 
 ## How the demo works
 
-The [runnable backend](examples/quickstart.py) receives every ChatKit
-request at `/chatkit`. Its responder yields `TextReply` or `ShowWidget` using the context and
-trigger on a `Turn`. The widget button has its own registered action
-handler, which yields `ReplaceWidget`. The
-[shared app factory](examples/demo_app.py) handles the HTTP route and passes
-the parsed request and app context to `chatkit.fastapi.process_operation`. The adapter
-closes streams on disconnect and returns JSON errors for invalid requests,
-missing resources, and conflicting thread state.
+The [example agent](examples/quickstart.py) has two tools. One displays a
+widget. Clicking its button invokes a server-side action that yields
+`ReplaceWidget`. The other looks up a reference code and returns it to the
+agent. To see how model history differs from the visible transcript, send
+`remember`. The browser shows **Saved.** Reload the thread and send `recall`.
+The reply includes **PINE-42**, the result of the earlier tool call.
+
+The [shared app factory](examples/demo_app.py) parses requests at `/chatkit`
+and passes each request and its user context to
+`turnspan.fastapi.process_operation`. The adapter handles disconnects and
+returns HTTP errors for invalid requests, missing resources, and conflicts.
 [Server integration guide](guides/respond-to-user-message.md)
 
 ## Store chat data
 
-The demos use the [packaged SQLite store](api/chatkit/sqlite.md) for threads
+The demos use the [packaged SQLite store](api/turnspan/sqlite.md) for threads
 and items. The canned demo saves to `chatkit-demo.db` and the model demo
-to `chatkit-model.db` in the checkout by default. They each use one demo owner. Supply the authenticated
-user ID in the request context when integrating your own application.
+to `chatkit-model.db` in the checkout by default. Both use one demo owner.
+In your own app, supply the authenticated user ID in the request context.
 Configure [attachment storage](guides/accept-rich-user-input.md#configure-an-upload-strategy)
 when your app supports files.
 
@@ -82,7 +86,7 @@ curl --no-buffer --fail-with-body http://127.0.0.1:8000/chatkit \
 ```
 
 Look for a `thread.item.done` event with `item.type` set to `assistant_message`
-and the text `Hello, world!`. The sample responder runs without an API key.
+and the text `Hello, world!`. The deterministic model runs without an API key.
 
 Run `make browser-install` once to install Playwright's Chromium, then run
 `make browser-check` to build a wheel and exercise the official ChatKit
@@ -91,26 +95,27 @@ access to load the component.
 
 ## Generate model responses
 
-Run the [model-backed example](examples/model_quickstart.py) with the same
-browser UI. Set `OPENAI_API_KEY` in your environment before starting the server.
+Stop the scripted demo before starting the [model-backed example](examples/model_quickstart.py)
+on port 8000. Set `OPENAI_API_KEY` in your environment before starting the
+server.
 The example defaults to `gpt-6.2-sol`. To use a different model available to your
 project, pass its ID to `create_app`.
 
 ```sh
-uv run --locked --isolated --no-dev --group demo --extra fastapi --extra agents uvicorn docs.examples.model_quickstart:app --host 127.0.0.1 --port 8000
+uv run --locked --isolated --no-dev --group demo --extra fastapi --extra sqlite \
+  uvicorn docs.examples.model_quickstart:app --host 127.0.0.1 --port 8000
 ```
 
 Open [the model demo](http://127.0.0.1:8000/) and send a message, then a
-follow-up. The app streams model responses and gives the model recent saved
-messages in chronological order. It stores local conversations in
-`chatkit-model.db`. Pass a separate `database` path to `create_app` for a
-different database.
+follow-up. The app streams the reply and stores the completed model exchange
+separately from the visible transcript. To use a different SQLite file,
+pass a `database` path to `create_app`.
 
 ``` {.python}
 --8<-- "docs/examples/model_quickstart.py"
 ```
 
-`AgentResponder` reads model history from the bound store and converts agent
-events into ChatKit responses. It also closes the run when the client stops
-the response. See [Respond to a user message](guides/respond-to-user-message.md)
-for model input customization and continuations.
+Turnspan starts the agent and closes the run when the client disconnects.
+See [Model memory](concepts/model-memory.md) for what the next turn can recall
+and [Respond to a user message](guides/respond-to-user-message.md) for server
+configuration.

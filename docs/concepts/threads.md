@@ -1,18 +1,15 @@
 # Threads and items
 
-In ChatKit, a **thread** represents a single conversation. It is the unit that ties together everything that happens in that conversation: messages, widgets, actions, system signals, and metadata. A thread is stored as an ordered history of **thread items**, which ChatKit loads, paginates, and renders as needed.
+A **thread** is one conversation. Its ID identifies the conversation across
+browser requests, retries and server restarts.
 
 ## What is a thread?
 
-A thread is an ordered timeline that contains:
-
-- Conversation history (user and assistant messages)
-- Structured content such as widgets and workflows
-- Internal signals that guide processing or model behavior
-- Metadata like titles or status flags
-
-Your thread store persists the conversation. Your application decides whether
-visitors can update a thread or continue it.
+The thread has metadata such as its title and status. The browser reads an
+ordered transcript of messages, widgets and other thread items. Turnspan also
+keeps private model history for the thread so the agent can use a tool result
+that the browser never displayed. The store scopes both histories to the
+authenticated caller. [Model memory](model-memory.md)
 
 ## What are thread items?
 
@@ -21,56 +18,48 @@ Thread items are the individual records that make up a thread. Each item represe
 - A user message
 - An assistant response
 - A widget rendered by the assistant
-- A non-visible signal used only for model input
+- An app-owned record excluded from browser history
 
-ChatKit maintains the order of items, streams new ones as they are produced, and paginates them when history is loaded.
+Turnspan streams new items as they are produced and reads saved items from
+the store in pages. ChatKit renders both in the conversation view.
 
 ## How threads are created and updated
 
 A typical thread lifecycle looks like this:
 
-- **Thread creation**. On the first user message, ChatKit calls `store.begin_turn`
+- **Thread creation**. On the first user message, Turnspan calls `store.begin_turn`
   with the new thread and message. The store saves them together when it accepts
   the turn.
-- **Appending items**. ChatKit persists completed thread items as the server
+- **Appending items**. Turnspan persists completed thread items as the server
   streams them. Transient updates can reach the browser while an item is still
   in progress.
-- **Updating metadata**. Apply a [`ThreadPatch`](../api/chatkit/store.md#chatkit.store.ThreadPatch) to the saved thread. In a responder, yield `await self.update_thread(turn, {"title": "New title"})` to save the change and update the browser. Use `store.patch_thread` when the change needs no stream event.
+- **Updating metadata**. Apply a [`ThreadPatch`](../api/turnspan/store.md#thread-storage) to the saved thread. In a streaming widget action, yield `await server.update_thread(turn, {"title": "New title"})` to save the change and update the browser. Use `store.patch_thread` when the change needs no stream event.
 - **Loading history**: When history is enabled client-side, ChatKit retrieves past threads and their items. Users can continue an existing thread by default.
 - **Closing or locking**. Set the thread status to `closed` or `locked` to update the client's input UI. Enforce any write restrictions in your server. Delete a thread when it should be removed from history.
 
-
 ## How thread items are used
 
-Thread items serve two primary purposes in ChatKit:
-
-### Model input
-
-Your server's [`respond`](../api/chatkit/server.md#chatkit.server.ChatKitServer.respond) can load thread items and choose the history to include in model input. The same stored history is available when a user resumes a conversation.
-
-See [Respond to a user message](../guides/respond-to-user-message.md) for a full walkthrough.
-
-### UI rendering
-
-On the client, ChatKit.js renders items incrementally as they stream in for the active thread. When a past thread is loaded, the same persisted items are re-rendered to reconstruct the conversation UI.
+ChatKit renders items as they stream and reads saved items when a visitor
+reopens a thread. For a new model turn, Turnspan converts the incoming
+message or form and loads its private model history. The number of items on
+a browser history page has no bearing on the number of exchanges the agent
+receives. [Respond to a user message](../guides/respond-to-user-message.md)
 
 ## Core item types
 
 ### User messages
 
-[`UserMessageItem`](../api/chatkit/models.md#chatkit.models.UserMessageItem)s represent end-user input. They may include:
+[`UserMessageItem`](../api/turnspan/models.md#messages) represents end-user input and can include the following.
 
 - Plain text entered by the user
 - Optional `quoted_text` for reply-style UIs
 - Attachment metadata
 
-
 User text is not Markdown-rendered, but it may contain [@-mentions](../guides/accept-rich-user-input.md#-mentions-tag-entities-in-user-messages) if your integration enables them.
-
 
 ### Assistant messages
 
-[`AssistantMessageItem`](../api/chatkit/models.md#chatkit.models.AssistantMessageItem) holds assistant text and [inline annotations](../guides/add-annotations.md). Widgets, client tool calls, and structured inputs are separate thread items.
+[`AssistantMessageItem`](../api/turnspan/models.md#messages) holds assistant text and [inline annotations](../guides/add-annotations.md). Widgets, client tool calls, and structured inputs are separate thread items.
 
 Assistant text supports rich Markdown and is rendered progressively as it streams.
 
@@ -88,13 +77,9 @@ Assistant messages support:
 
 ### Hidden context items
 
-Hidden context items stay on the server. Your responder can include them in model input so the model can react to activity in the interface.
+Hidden context items stay on the server. They are separate from native model history. Return a function result or use the agent's request-scoped instructions to provide facts to the model.
 
-Typical use cases include recording widget actions, selection state, or system signals.
-
-- **[`HiddenContextItem`](../api/chatkit/models.md#chatkit.models.HiddenContextItem)**. Application-defined context. The default converter handles strings. Override `hidden_context_to_input` to pass structured content.
-
-- **[`SDKHiddenContextItem`](../api/chatkit/models.md#chatkit.models.SDKHiddenContextItem)**: Hidden context inserted by the ChatKit Python SDK for its own internal operations. Most applications do not need to modify this unless overriding conversion behavior.
+Use [`HiddenContextItem`](../api/turnspan/models.md#private-items) for an app's private record of an action or selection. Turnspan reserves [`SDKHiddenContextItem`](../api/turnspan/models.md#private-items) for internal records. Both are excluded from browser pagination.
 
 ## Thread item actions
 
@@ -102,19 +87,12 @@ Thread item actions are quick action buttons associated with an assistant turn. 
 
 Actions are configured client-side using the [threadItemActions option](https://openai.github.io/chatkit-js/api/openai/chatkit-react/type-aliases/threaditemactionsoption/).
 
-## Converting items to model input
+## Converting new input
 
-[`ThreadItemConverter`](../api/chatkit/agent_input.md#chatkit.agent_input.ThreadItemConverter) translates stored thread items into model-ready input items. The default converter understands common ChatKit item types such as messages, widgets, workflows, and tasks.
-
-You can override the converter when you need custom behavior. For example:
-
-- Formatting attachments for the model
-- Translating tags or mentions into structured input
-- Summarizing rich widgets into text the model can consume
-
-Custom conversion is typically paired with prompting so the model receives a coherent representation of the conversation.
+[`InputConverter`](../api/turnspan/agent_input.md) converts the current user message or submitted form into native agent input. Supply a factory to the server when your app needs to resolve tagged entities or verified attachments using the caller's permissions. A retry converts the selected message again and restores its original predecessor. For subsequent turns, Turnspan reads prior native exchanges from [model memory](model-memory.md).
 
 ## Related guides
+
 - [Respond to a user message](../guides/respond-to-user-message.md)
 - [Pass extra app context to your model](../guides/pass-extra-app-context-to-your-model.md)
 - [Add annotations in assistant messages](../guides/add-annotations.md)

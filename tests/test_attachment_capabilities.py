@@ -8,7 +8,10 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pydantic import AnyUrl
 
-from chatkit.attachments import (
+from tests._types import RequestContext
+from tests.helpers.mock_store import SQLiteStore, seed_thread
+from tests.helpers.server import DEFAULT_CONTEXT, EventServer
+from turnspan.attachments import (
     AttachmentFileStore,
     AttachmentService,
     DeletingAttachment,
@@ -17,19 +20,19 @@ from chatkit.attachments import (
     ReadyAttachment,
     UploadRequest,
 )
-from chatkit.errors import (
+from turnspan.errors import (
     CustomStreamError,
     InvalidOperationError,
     UnsupportedOperationError,
 )
-from chatkit.events import (
+from turnspan.events import (
     ErrorEvent,
     ThreadCreatedEvent,
     ThreadItemDoneEvent,
     ThreadStreamEvent,
 )
-from chatkit.fastapi import process_operation
-from chatkit.models import (
+from turnspan.fastapi import process_operation
+from turnspan.models import (
     Attachment,
     AttachmentUploadDescriptor,
     FileAttachment,
@@ -39,8 +42,8 @@ from chatkit.models import (
     UserMessageItem,
     UserMessageTextContent,
 )
-from chatkit.protocol import EmptyResult
-from chatkit.requests import (
+from turnspan.protocol import EmptyResult
+from turnspan.requests import (
     AttachmentCreateParams,
     AttachmentDeleteParams,
     AttachmentsCreateReq,
@@ -53,15 +56,12 @@ from chatkit.requests import (
     ThreadsCreateReq,
     ThreadsRetryAfterItemReq,
 )
-from chatkit.server import ChatKitServer, StreamingResult
-from chatkit.store import (
+from turnspan.server import StreamingResult
+from turnspan.store import (
     ConflictError,
     NotFoundError,
 )
-from chatkit.turns import Turn, TurnState
-from tests._types import RequestContext
-from tests.helpers.mock_store import SQLiteStore, seed_thread
-from tests.helpers.server import DEFAULT_CONTEXT
+from turnspan.turns import Turn, TurnState
 
 
 class DirectFileStore(AttachmentFileStore[RequestContext]):
@@ -97,8 +97,8 @@ class UploadGateway(DirectFileStore):
         return AttachmentService(files=self, prepare_upload=self.prepare_upload)
 
 
-class AttachmentTestServer(ChatKitServer[RequestContext]):
-    async def respond(
+class AttachmentTestServer(EventServer[RequestContext]):
+    async def _run_agent(
         self, turn: Turn[RequestContext]
     ) -> AsyncIterator[ThreadStreamEvent]:
         return
@@ -120,6 +120,40 @@ CREATE_THREAD = ThreadsCreateReq(
         )
     )
 )
+
+
+async def test_rejected_attachment_retry_preserves_the_active_branch(tmp_path: Path):
+    store = SQLiteStore(tmp_path / "retry.sqlite3")
+    server = AttachmentTestServer(store, attachments=UploadGateway().service())
+    await server.process(CREATE_ATTACHMENT, DEFAULT_CONTEXT)
+    stream = await server.process(CREATE_THREAD, DEFAULT_CONTEXT)
+    assert isinstance(stream, StreamingResult) and stream.thread_id
+    thread = stream.thread_id
+    target = next(
+        event.item.id
+        for event in [event async for event in stream]
+        if isinstance(event, ThreadItemDoneEvent)
+        and isinstance(event.item, UserMessageItem)
+    )
+    before = await store.load_thread_items(thread, None, 100, "asc", DEFAULT_CONTEXT)
+    await server.process(DELETE_ATTACHMENT, DEFAULT_CONTEXT)
+    await store.begin_turn(thread, "existing", DEFAULT_CONTEXT)
+    await store.start_turn(thread, "existing", DEFAULT_CONTEXT)
+    with pytest.raises(NotFoundError):
+        await server.process(
+            ThreadsRetryAfterItemReq(
+                params=ThreadRetryAfterItemParams(thread_id=thread, item_id=target)
+            ),
+            DEFAULT_CONTEXT,
+        )
+    assert (
+        await store.load_turn_state(thread, "existing", DEFAULT_CONTEXT)
+        is TurnState.RUNNING
+    )
+    assert (
+        await store.load_thread_items(thread, None, 100, "asc", DEFAULT_CONTEXT)
+        == before
+    )
 
 
 async def test_direct_upload_store_rejects_two_phase_http_create_and_can_delete(

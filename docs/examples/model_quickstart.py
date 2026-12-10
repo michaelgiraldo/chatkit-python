@@ -8,10 +8,10 @@ from agents import Agent, OpenAIResponsesModel, RunConfig
 from fastapi import FastAPI, Request
 from openai import AsyncOpenAI
 
-from chatkit.agents import AgentContext, AgentResponder
-from chatkit.server import ChatKitServer
-from chatkit.sqlite import SQLiteThreadStore
 from docs.examples.demo_app import DemoContext, create_example_app
+from turnspan.agents import AgentContext
+from turnspan.server import Server
+from turnspan.sqlite import SQLiteThreadStore
 
 _MODEL_INSTRUCTIONS = (
     "Send a message to stream a reply from the configured OpenAI model, "
@@ -34,13 +34,12 @@ def create_app(
                 instructions="You are a helpful assistant.",
                 model=OpenAIResponsesModel(model, provider),
             )
-            responder = AgentResponder(
-                agent, run_config=RunConfig(tracing_disabled=True)
+            app.state.server = Server(
+                agent, store=store, run_config=RunConfig(tracing_disabled=True)
             )
-            app.state.server = ChatKitServer(store, responder=responder.bind(store))
             yield
 
-    def get_server(request: Request) -> ChatKitServer[DemoContext]:
+    def get_server(request: Request) -> Server[DemoContext]:
         return request.app.state.server
 
     return create_example_app(

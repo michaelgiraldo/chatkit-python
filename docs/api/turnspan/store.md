@@ -1,0 +1,22 @@
+# Conversation store
+
+## Thread storage
+
+The `ThreadStore` contract covers thread metadata, items, model history, and
+turn state. `ThreadPatch` updates selected metadata fields. Use the
+[custom store guide](../../guides/custom-store.md) to implement paging,
+ownership checks, and transactions.
+
+## Browser tool callbacks
+
+`ClientToolThreadStore` saves the pending browser item and its private
+continuation. It claims the result once and can return the accepted
+continuation on a retry of the same result.
+
+## Approval storage
+
+`ApprovalThreadStore` saves the private agent checkpoint and its pending
+review IDs. When the app accepts a decision, the store records a successor
+turn that can reopen the approved run.
+
+::: turnspan.store

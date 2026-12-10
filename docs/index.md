@@ -1,37 +1,37 @@
 # Turnspan for ChatKit
 
---8<-- "README.md:start-here"
+--8<-- "README.md:intro"
 
-## Documentation
+## Start here
 
-These guides and API reference describe the checkout that built this site. For
-a stable install, use the matching source docs linked above. If you are testing
-a local candidate, read the guides from that checkout.
+These guides describe Turnspan 15. Follow the [quickstart](quickstart.md) to run
+a local chat, try a widget, and reopen a conversation. Then
+[connect your agent and store](guides/respond-to-user-message.md) to your
+own authenticated endpoint.
 
-- [Try the demo and connect a model](quickstart.md)
-- [Core concepts](concepts/threads.md)
-- [Respond to a user message](guides/respond-to-user-message.md)
-- [Prepare your app for production](guides/prepare-your-app-for-production.md)
-- [API reference](api/chatkit/index.md)
-- [Upgrade from Turnspan 13 to 14](https://github.com/michaelgiraldo/chatkit-python/blob/2da166e6c7d1390d88765b5fe3e9eab1d93977ea/docs/release.md#upgrading-from-turnspan-13)
-- [ChatKit JS docs](https://openai.github.io/chatkit-js/)
-- [Changelog](release.md)
-- [Upstream status](upstream-status.md)
+## Install from this checkout
+
+With Python 3.14 or 3.15, install from the repository root. The OpenAI Agents
+SDK is included. These extras add FastAPI integration and the SQLite store.
+For a published wheel, use the [latest release](https://github.com/michaelgiraldo/chatkit-python/releases/latest).
+
+```sh
+python -m pip install '.[fastapi,sqlite]'
+```
+
+[Choose install extras](guides/pin-the-fork.md#choose-install-extras) for your app.
 
 ## Project scope
 
-Turnspan connects the ChatKit browser component to an application-owned
-Python backend. It handles ChatKit requests, thread and widget events,
-stream cleanup, and the lifecycle of browser tools. It supplies a SQLite store
-for local and single-host applications and defines the contract for custom stores.
-The optional Agents SDK adapter translates model streams into ChatKit
-events and carries native model context across browser tool callbacks.
+| Turnspan handles | Your app supplies |
+| --- | --- |
+| ChatKit requests, streamed replies, widgets, and browser tool callbacks | An HTTP endpoint, authentication, and authorization |
+| Agent runs, conversation history, retries, and resumed approvals | An agent, tools, model configuration, and approval policy |
+| A conversation store interface and a SQLite implementation | Storage appropriate for your deployment and a place for uploaded files |
 
-Each application defines its responses, authentication, models, and
-provider configuration. Prompts, lead routing, other business rules, and
-app-specific tests belong with the application.
+## Choose a guide
 
-When proposing a change for Turnspan, ask whether a second application
-would need the same ChatKit server behavior. A browser tool result reaching
-the right pending call is a shared SDK behavior. What a business does with
-that result is an application decision.
+- [Understand model memory](concepts/model-memory.md) and [what the visitor sees](concepts/threads.md).
+- [Prepare an app for production](guides/prepare-your-app-for-production.md).
+- [Look up a Python entry point](api/turnspan/index.md).
+- [Upgrade from Turnspan 14](migrations/14-to-15.md) or read the [changelog](release.md).

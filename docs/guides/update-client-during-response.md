@@ -14,55 +14,30 @@ Use `ProgressUpdateEvent` when you need lightweight, real-time status. These upd
 
 ### From tools
 
-Inside a tool, use `AgentContext.stream` to enqueue progress events. In streaming
-mode, `stream_agent_response` forwards them alongside the reply. Progress stays
+Inside a tool, use `AgentContext.emit` to enqueue progress events. In streaming
+mode, the server forwards them alongside the reply. Progress stays
 out of the stored thread history.
 
 ```python
 from agents import RunContextWrapper, function_tool
-from chatkit.agents import AgentContext
-from chatkit.events import ProgressUpdateEvent
+from turnspan.agents import AgentContext
+from turnspan.events import ProgressUpdateEvent
 
 
 @function_tool()
 async def ingest_files(ctx: RunContextWrapper[AgentContext], paths: list[str]):
-    await ctx.context.stream(ProgressUpdateEvent(icon="document", text="Uploading..."))
+    await ctx.context.emit(ProgressUpdateEvent(icon="document", text="Uploading..."))
     await upload(paths)
 
-    await ctx.context.stream(
+    await ctx.context.emit(
         ProgressUpdateEvent(icon="search", text="Indexing and chunking...")
     )
     await index_files(paths)
 
-    await ctx.context.stream(ProgressUpdateEvent(icon="check", text="Done"))
+    await ctx.context.emit(ProgressUpdateEvent(icon="check", text="Done"))
 ```
 
-### From custom pipelines
-
-Custom responders and registered streaming widget handlers can yield
-`ProgressUpdateEvent` directly. This responder example uses your app's
-`RequestContext`, `search_tickets`, and `stream_summary` helpers.
-`stream_summary` is an async generator of ChatKit events.
-
-```python
-from collections.abc import AsyncIterator
-from contextlib import aclosing
-
-from chatkit.events import ProgressUpdateEvent, ThreadStreamEvent
-from chatkit.turns import Turn
-
-
-async def respond(self, turn: Turn[RequestContext]) -> AsyncIterator[ThreadStreamEvent]:
-    yield ProgressUpdateEvent(icon="search", text="Searching tickets...")
-    results = await search_tickets(turn.context)
-
-    yield ProgressUpdateEvent(icon="square-code", text="Generating summary...")
-    async with aclosing(stream_summary(results)) as events:
-        async for event in events:
-            yield event
-```
-
-Use short, action-oriented messages and throttle updates to meaningful stages instead of every percent to avoid noisy streams.
+Use short, action-oriented messages. Publish updates when a user can observe a meaningful step.
 
 ## Trigger client-side effects without blocking
 
@@ -72,33 +47,20 @@ Client effects are ephemeral: they stream immediately to ChatKit.js, trigger you
 
 ### Stream a client effect from your server
 
-Yield client effects directly from `respond`:
-
-```python
-from collections.abc import AsyncIterator
-
-from chatkit.turns import Turn
-from chatkit.events import ClientEffectEvent, ThreadStreamEvent
-
-
-async def respond(self, turn: Turn[RequestContext]) -> AsyncIterator[ThreadStreamEvent]:
-    yield ClientEffectEvent(
-        name="highlight_text",
-        data={"index": 142, "length": 35},
-    )
-```
-
-Or from tools, through `AgentContext`:
+From an agent tool, publish an effect with `AgentContext.emit`. Pass JSON
+values in `data`, including string-keyed objects, lists, and finite numbers.
+Convert dates and UUIDs to strings and use `model_dump(mode="json")` for
+Pydantic models before constructing the event.
 
 ```python
 from agents import RunContextWrapper, function_tool
-from chatkit.agents import AgentContext
-from chatkit.events import ClientEffectEvent
+from turnspan.agents import AgentContext
+from turnspan.events import ClientEffectEvent
 
 
 @function_tool()
 async def highlight_text(ctx: RunContextWrapper[AgentContext], index: int, length: int):
-    await ctx.context.stream(
+    await ctx.context.emit(
         ClientEffectEvent(
             name="highlight_text",
             data={"index": index, "length": length},
@@ -131,9 +93,9 @@ const chatkit = useChatKit({
 Client tool calls let the agent invoke browser or app callbacks
 while preparing an answer. Register the tool on the client and server. The
 Agents SDK ends its current run at the tool. ChatKit sends the request to the
-browser, and your responder starts a new run with the returned result.
+browser, and Turnspan continues the agent with the returned result.
 Use a `ClientToolThreadStore` to persist the callback and its invocation.
-[Store requirements](respond-to-user-message.md#implement-the-client-tool-lifecycle)
+[Store requirements](custom-store.md#implement-the-client-tool-lifecycle)
 
 Use client effects instead when you do not need to wait for the client callback response for the rest of your response.
 
@@ -147,18 +109,14 @@ example uses your application's `my_project` helper to supply the project ID.
 tools from the same response, and Turnspan preserves their outputs for
 continuation. Turnspan accepts one browser tool invocation per run.
 
-Choose a continuation strategy before running the agent. To override the
-responder's default for one request, pass `continuation="local"` to
-`request_client_tool` if your app holds the model input and output history.
-Pass `continuation="responses"` if OpenAI holds the preceding response or
-conversation. The browser handler name and parameters can differ from the
+By default, Turnspan retains the native input and tool results locally and uses them when the browser calls back. Set the server’s `client_tool_continuation` policy before running the agent. The browser handler name and parameters can differ from the
 model function name and arguments.
 [Agents SDK tool use](https://openai.github.io/openai-agents-python/agents/#tool-use-behavior)
 
 ```python
 from agents import Agent, StopAtTools, function_tool
 from agents.tool_context import ToolContext
-from chatkit.agents import AgentContext
+from turnspan.agents import AgentContext
 
 
 @function_tool(description_override="Read the user's current canvas selection.")
@@ -214,10 +172,9 @@ const chatkit = useChatKit({
 
 ### Stream and resume
 
-In `respond(self, turn)`, use `turn.thread` and `turn.context` to construct
-your `AgentContext`, then stream via `stream_agent_response`. The helper yields
-a server-only `ClientToolRequest`. Turnspan saves the pending call and its
-invocation together, then emits a `ThreadItemDoneEvent` with the browser item.
+Configure the native agent on the server with `Server(assistant, store=store)`.
+The runtime saves the pending browser item and its private invocation together
+before publishing the item to ChatKit.
 
 ChatKit.js posts the callback's return value as `params.result` in the
 existing `threads.add_client_tool_output` operation.
@@ -236,13 +193,11 @@ existing `threads.add_client_tool_output` operation.
 ```
 
 The Python request model exposes that result as
-[`ClientToolCallbackResult`](../api/chatkit/operations.md#chatkit.operations.ClientToolCallbackResult).
+[`ClientToolCallbackResult`](../api/turnspan/operations.md).
 The server uses the authenticated request context, the thread ID, and the
-item ID to find the pending invocation. It commits the claim and output before
-calling `respond` again. On that turn, `turn.input` is a `ClientToolTurn`.
-Read the browser result from `turn.input.tool_call.output`. The invocation's
-`model_continuation` holds an adapter ID, format version, and private payload.
-Use the originating adapter to interpret that payload.
+item ID to find the invocation. It commits the result and its successor turn
+in one transaction. Only the request that wins the start of that turn runs the
+agent. Keep the provider call ID and native continuation in the authorized store.
 
 | Identifier | Purpose |
 | --- | --- |
@@ -250,65 +205,18 @@ Use the originating adapter to interpret that payload.
 | Turnspan `turn.id` | Identifies the server execution that owns writes for the thread. |
 | Provider `invocation.call_id` | Associates a function output with its model tool call. |
 
-The browser item carries its name, arguments, status, and output. A custom
-responder can yield `ClientToolRequest(item=display_item, call_id=provider_call_id)`
-and supply a `ClientToolContinuation` if its adapter needs private state.
+The browser item carries its name, arguments, status, and output.
+Only include fields suitable for the browser in the tool arguments.
 
 ### Build the next model request
 
-With [`AgentResponder`](respond-to-user-message.md#generate-a-response-using-your-model),
-Turnspan prepares the native follow-up automatically. Browser tools use local
-replay by default. To use stored Responses instead, set
-`client_tool_continuation="responses"` when constructing the responder and
-enable response storage in the agent's model settings. Use a custom
-responder if your app supplies a provider-managed conversation ID.
+With local history, Turnspan restores the native input at the exact browser
+tool call, preserves sibling tool outputs, and inserts the browser result
+with the matching provider call ID. The visible thread supplies the UI
+history on reload.
 
-For a custom responder:
-
-Use `prepare_client_tool_run(turn.input)` to build keyword arguments for the
-next OpenAI runner call. It uses the original model `call_id` and preserves
-sibling server tool outputs. The helper is available with the `openai` and
-`agents` extras.
-
-| Strategy | Arguments returned by the helper |
-| --- | --- |
-| `local` | Full native `input` through the stopped run, with the browser result in its matching tool output. |
-| `responses` | Function outputs as `input` and the saved `previous_response_id`. Pass `conversation_id` to the helper when the app uses a provider-managed conversation. |
-
-For `responses`, configure the originating run so the provider retains the
-predecessor. For example, use `ModelSettings(store=True)` for response ID
-chaining when your application's provider retention policy allows it. Use
-one provider context identifier. Resolve a conversation ID from your
-authorized application state. Keep captured continuation data in server-side
-storage with the same access and retention rules as your model history.
-[OpenAI function calling](https://developers.openai.com/api/docs/guides/function-calling#handling-function-calls) ·
-[OpenAI conversation state](https://developers.openai.com/api/docs/guides/conversation-state)
-
-For example, a responder that uses saved response IDs can build the callback
-run as follows:
-
-```python
-from agents import Runner
-
-from chatkit.agent_input import prepare_client_tool_run
-from chatkit.turns import ClientToolTurn
-
-
-if isinstance(turn.input, ClientToolTurn):
-    result = Runner.run_streamed(
-        assistant,
-        context=agent_context,
-        **prepare_client_tool_run(turn.input),
-    )
-```
-
-Custom responders can use `ClientToolTurn` to receive the claimed result and
-their own adapter to prepare provider input.
-
-Prepare UI progress separately. Pass `resume_from=None` to start a fresh
-display workflow or load an explicitly linked
-[saved workflow](respond-to-user-message.md#prepare-workflow-progress)
-from trusted storage before starting the next run.
+For eligible Responses agents that use provider storage, configure
+`client_tool_continuation="responses"` on the server. Turnspan enables response storage and sends the recorded response ID with the new tool output. This option controls browser callbacks. `memory="responses"` controls continuation for ordinary messages. Choose local history when using output guardrails. Reviewed text delivery cannot publish a browser tool request. [Model memory](../concepts/model-memory.md)
 
 ### Know when a callback can complete
 
@@ -320,24 +228,25 @@ callback for that thread. Closing or failing a stream before it finishes the
 handoff cancels the exact call the stream opened if it is still pending.
 A result that already won the atomic claim stays completed.
 
-A callback for a missing, already completed, cancelled, or inaccessible
-invocation cannot resume the turn. The server matches the saved ID even when
-other items were written to the transcript after the tool request. See
-[implement the client tool lifecycle](respond-to-user-message.md#implement-the-client-tool-lifecycle)
-for storage requirements.
+The server matches the item ID even if other items were written to the
+transcript after the request. A missing or inaccessible item returns HTTP
+404. A cancelled call or a second submission with a different result returns
+HTTP 409. The store verifies the originating turn still owns the thread
+when it accepts the first result.
 
-Turn ownership also covers the first registration. Once a newer request
-owns the thread, an older responder cannot register a tool or persist a
-reply. A callback claim starts a new turn atomically. Its saved display
-status means the server accepted the result. Use its turn state to find
-out whether the responder started or finished. Inspect the turn identified
-by the private invocation's `continuation_turn_id`.
+Resend the same item ID and JSON output after a lost response. An authorized
+repeat returns the existing continuation. The public stream emits reply events
+only from the request that starts the turn. Reload the visible thread to see
+the saved reply after another request has finished. Read the private
+invocation's `continuation_turn_id` with `load_turn_state` to check its
+durable status. A structured form follows the same rules for its submitted answers.
 
 | What happened | What persisted |
 | --- | --- |
-| A newer message arrived before the older responder requested a tool. | The old turn is `SUPERSEDED`. Its first tool registration is rejected. |
-| ChatKit saved the callback and the response closed before the server started processing its stream. | The display item is `completed` and the continuation turn is `ABANDONED`. A second callback conflicts. |
-| The server processed the callback and saved the final reply. | The display item is `completed` and the continuation turn is `COMPLETED`. |
+| The result reached SQLite and the HTTP request closed before the stream was read. | The item is complete. The successor remains `ACCEPTED` and an identical submission can start it after restart. |
+| Two requests tried to run the same accepted result. | The first start changes the successor to `RUNNING`. The other stream closes without emitting events or executing tools. |
+| The server completed the reply before the client received it. | The successor is `COMPLETED` and the reply is available through normal thread history. |
+| A worker stopped responding after starting an external action. | Its durable state can still be `RUNNING`. Inspect the action's outcome before attempting recovery. Repeating the callback will not start another execution. |
 
 ### Verify the browser tool
 
@@ -346,8 +255,9 @@ by the private invocation's `continuation_turn_id`.
 2. Check that the browser receives its handler input and the next model run
    receives the tool results with the original `call_id` values. Use your
    application's selected continuation strategy.
-3. Repeat the callback, then try a callback from a turn superseded by a
-   new message. Check that both are rejected.
+3. Resubmit an identical result and verify that the agent starts only once.
+   Change the result and verify that it conflicts. Check that a callback
+   cancelled by a newer message also conflicts.
 4. With the real ChatKit browser client, trigger the same tool twice in one
    thread. Check that it receives two different item IDs, submits each
    corresponding callback, and displays the final reply. Inspect SSE and

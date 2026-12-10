@@ -15,11 +15,19 @@ const chatkit = useChatKit({
 
 ## Register a feedback handler
 
-Pass an async callback as `feedback=handler` when creating the server. The request supplies the thread and item IDs. Resolve them with the authenticated request context before recording feedback.
+Pass an async callback as `feedback=handler` when creating the server. Turnspan
+checks that the caller can read the thread and that every requested item is
+visible in that thread. If any target is unavailable, the FastAPI adapter
+returns 404 and the callback never runs. On success, the callback receives
+the original item IDs in order and the authenticated context.
+
+Your app chooses which item types accept feedback. The example below records
+feedback on assistant messages. Scope the feedback write to the same owner
+and thread, especially if permissions can change between the check and the write.
 
 ```python
-from chatkit.models import AssistantMessageItem, FeedbackKind
-from chatkit.server import ChatKitServer
+from turnspan.models import AssistantMessageItem, FeedbackKind
+from turnspan.server import Server
 
 
 async def add_feedback(
@@ -28,7 +36,6 @@ async def add_feedback(
     feedback: FeedbackKind,
     context: RequestContext,
 ) -> None:
-    await store.load_thread(thread_id, context)
     items = [await store.load_item(thread_id, item_id, context) for item_id in item_ids]
     message_ids = [item.id for item in items if isinstance(item, AssistantMessageItem)]
     if not message_ids:
@@ -41,7 +48,5 @@ async def add_feedback(
     )
 
 
-server = ChatKitServer(store, responder=respond, feedback=add_feedback)
+server = Server(agent, store=store, feedback=add_feedback)
 ```
-
-This example records feedback on assistant messages. Change the allowed item types to match the feedback your app collects.

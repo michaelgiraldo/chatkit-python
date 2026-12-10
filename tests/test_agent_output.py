@@ -35,12 +35,10 @@ from openai.types.responses.response_output_text import (
 from openai.types.responses.response_text_delta_event import ResponseTextDeltaEvent
 from openai.types.responses.response_text_done_event import ResponseTextDoneEvent
 
-from chatkit.agents import (
-    AgentContext,
-    ResponseStreamConverter,
-    stream_agent_response,
-)
-from chatkit.events import (
+from tests.helpers.agent_stream import RunResult, all_events, make_thread_and_store
+from turnspan._agent_stream import stream_agent_response
+from turnspan.agents import AgentContext, ResponseStreamConverter
+from turnspan.events import (
     AssistantMessageContentPartAdded,
     AssistantMessageContentPartAnnotationAdded,
     AssistantMessageContentPartDone,
@@ -50,7 +48,7 @@ from chatkit.events import (
     ThreadItemDoneEvent,
     ThreadItemUpdatedEvent,
 )
-from chatkit.models import (
+from turnspan.models import (
     Annotation,
     AssistantMessageContent,
     AssistantMessageItem,
@@ -60,12 +58,12 @@ from chatkit.models import (
     Page,
     URLSource,
 )
-from tests.helpers.agent_stream import RunResult, all_events, make_thread_and_store
 
 thread, mock_store = make_thread_and_store()
 
 
-async def test_chat_completions_allocates_a_new_id_when_an_output_index_is_reused():
+@pytest.mark.parametrize("native_id", ["__fake_id__", "repeated-message"])
+async def test_each_output_item_gets_a_new_id_when_native_identity_is_reused(native_id):
     store = Mock(
         generate_item_id=Mock(side_effect=["message_1", "message_2"]),
         load_thread_items=AsyncMock(return_value=Page()),
@@ -75,7 +73,7 @@ async def test_chat_completions_allocates_a_new_id_when_an_output_index_is_reuse
     )
     result = RunResult()
     placeholder = ResponseOutputMessage(
-        id="__fake_id__",
+        id=native_id,
         content=[],
         role="assistant",
         status="in_progress",
@@ -136,7 +134,7 @@ async def test_chat_completions_allocates_a_new_id_when_an_output_index_is_reuse
                 ),
             ),
             ThreadItemUpdatedEvent(
-                item_id="123",
+                item_id="message_id",
                 update=AssistantMessageContentPartTextDelta(
                     content_index=0,
                     delta="Hello, world!",
@@ -160,7 +158,7 @@ async def test_chat_completions_allocates_a_new_id_when_an_output_index_is_reuse
                 ),
             ),
             ThreadItemUpdatedEvent(
-                item_id="123",
+                item_id="message_id",
                 update=AssistantMessageContentPartAdded(
                     content_index=1,
                     content=AssistantMessageContent(text="New content", annotations=[]),
@@ -181,7 +179,7 @@ async def test_chat_completions_allocates_a_new_id_when_an_output_index_is_reuse
                 ),
             ),
             ThreadItemUpdatedEvent(
-                item_id="123",
+                item_id="message_id",
                 update=AssistantMessageContentPartDone(
                     content_index=0,
                     content=AssistantMessageContent(
@@ -210,7 +208,7 @@ async def test_chat_completions_allocates_a_new_id_when_an_output_index_is_reuse
                 ),
             ),
             ThreadItemUpdatedEvent(
-                item_id="123",
+                item_id="message_id",
                 update=AssistantMessageContentPartAnnotationAdded(
                     content_index=0,
                     annotation_index=0,
@@ -297,7 +295,7 @@ async def test_stream_agent_response_emits_annotation_added_events():
     events = await all_events(stream_agent_response(context, result))
     assert events == [
         ThreadItemUpdatedEvent(
-            item_id=item_id,
+            item_id="message_id",
             update=AssistantMessageContentPartAnnotationAdded(
                 content_index=0,
                 annotation_index=0,
@@ -308,7 +306,7 @@ async def test_stream_agent_response_emits_annotation_added_events():
             ),
         ),
         ThreadItemUpdatedEvent(
-            item_id=item_id,
+            item_id="message_id",
             update=AssistantMessageContentPartAnnotationAdded(
                 content_index=0,
                 annotation_index=1,
@@ -386,7 +384,7 @@ async def test_stream_agent_response_annotation_added_normalizes_annotations():
     events = await all_events(stream_agent_response(context, result))
     assert events == [
         ThreadItemUpdatedEvent(
-            item_id=item_id,
+            item_id="message_id",
             update=AssistantMessageContentPartAnnotationAdded(
                 content_index=0,
                 annotation_index=0,
@@ -397,7 +395,7 @@ async def test_stream_agent_response_annotation_added_normalizes_annotations():
             ),
         ),
         ThreadItemUpdatedEvent(
-            item_id=item_id,
+            item_id="message_id",
             update=AssistantMessageContentPartAnnotationAdded(
                 content_index=0,
                 annotation_index=1,
@@ -500,7 +498,7 @@ async def test_custom_annotation_conversion_used_by_stream_agent_response():
     assert len(events) == 2
 
     assert isinstance(events[0], ThreadItemUpdatedEvent)
-    assert events[0].item_id == "m_1"
+    assert events[0].item_id == "message_id"
     assert events[0].update == AssistantMessageContentPartAnnotationAdded(
         content_index=0,
         annotation_index=0,
@@ -516,7 +514,7 @@ async def test_custom_annotation_conversion_used_by_stream_agent_response():
 
     assert isinstance(events[1], ThreadItemDoneEvent)
     assert isinstance(events[1].item, AssistantMessageItem)
-    assert events[1].item.id == "m_1"
+    assert events[1].item.id == events[0].item_id
     assert events[1].item.content == [
         AssistantMessageContent(
             text="Hello!",
@@ -662,7 +660,7 @@ async def test_stream_agent_response_assistant_message_content_types():
         ),
         AssistantMessageContent(text="Can't do that", annotations=[]),
     ]
-    assert message.id == "1"
+    assert message.id == "message_id"
 
 
 async def test_stream_agent_response_image_generation_events():
@@ -710,7 +708,7 @@ async def test_stream_agent_response_image_generation_events():
     assert isinstance(event2.item, GeneratedImageItem)
     assert event2.item.id == event1.item.id
     assert event2.item.image == GeneratedImage(
-        id="img_call_1", url="data:image/png;base64,dGVzdA=="
+        id="message_id", url="data:image/png;base64,dGVzdA=="
     )
 
     with pytest.raises(StopAsyncIteration):
@@ -773,9 +771,9 @@ async def test_stream_agent_response_image_generation_events_with_custom_convert
     event2 = await stream.__anext__()
     assert isinstance(event2, ThreadItemDoneEvent)
     assert isinstance(event2.item, GeneratedImageItem)
-    assert converter.calls == [("img_call_1", "dGVzdA==", None)]
+    assert converter.calls == [(event1.item.id, "dGVzdA==", None)]
     assert event2.item.image == GeneratedImage(
-        id="img_call_1", url="https://example.com/img_call_1"
+        id=event1.item.id, url=f"https://example.com/{event1.item.id}"
     )
     with pytest.raises(StopAsyncIteration):
         await stream.__anext__()
@@ -841,19 +839,22 @@ async def test_stream_agent_response_image_generation_partial_progress():
     assert isinstance(partial_event.update, GeneratedImageUpdated)
     assert partial_event.update.progress == pytest.approx(1 / 3)
     assert partial_event.update.image == GeneratedImage(
-        id="img_call_1", url="data:image/png;base64,dGVzdA=="
+        id="message_id", url="data:image/png;base64,dGVzdA=="
     )
 
     assert isinstance(done_event, ThreadItemDoneEvent)
     assert isinstance(done_event.item, GeneratedImageItem)
     assert done_event.item.image == GeneratedImage(
-        id="img_call_1", url="data:image/png;base64,dGVzdA=="
+        id="message_id", url="data:image/png;base64,dGVzdA=="
     )
 
 
-async def test_interleaved_image_generation_keeps_each_preview_and_result():
+@pytest.mark.parametrize("second_provider_id", ["img_call_2", "img_call_1"])
+async def test_interleaved_image_generation_keeps_each_preview_and_result(
+    second_provider_id,
+):
     store = Mock(
-        generate_item_id=Mock(side_effect=["image_1", "image_2"]),
+        generate_item_id=Mock(side_effect=["image_1", "image_2", "message_1"]),
         load_thread_items=AsyncMock(return_value=Page()),
     )
     context = AgentContext(
@@ -864,7 +865,7 @@ async def test_interleaved_image_generation_keeps_each_preview_and_result():
         id="img_call_1", status="in_progress", type="image_generation_call"
     )
     second = ImageGenerationCall(
-        id="img_call_2", status="in_progress", type="image_generation_call"
+        id=second_provider_id, status="in_progress", type="image_generation_call"
     )
 
     for event in [
@@ -962,33 +963,33 @@ async def test_interleaved_image_generation_keeps_each_preview_and_result():
         assert event.item.id == item_id
         assert event.item.image is None
 
-    for index, item_id, provider_id, image_data, progress in (
-        (2, "image_1", first.id, "MQ==", 1 / 3),
-        (3, "image_2", second.id, "Mg==", 1 / 3),
-        (5, "image_1", first.id, "NA==", 2 / 3),
+    for index, item_id, image_data, progress in (
+        (2, "image_1", "MQ==", 1 / 3),
+        (3, "image_2", "Mg==", 1 / 3),
+        (5, "image_1", "NA==", 2 / 3),
     ):
         event = events[index]
         assert isinstance(event, ThreadItemUpdatedEvent)
         assert event.item_id == item_id
         assert isinstance(event.update, GeneratedImageUpdated)
         assert event.update.image == GeneratedImage(
-            id=provider_id, url=f"data:image/png;base64,{image_data}"
+            id=item_id, url=f"data:image/png;base64,{image_data}"
         )
         assert event.update.progress == pytest.approx(progress)
 
-    for index, item_id, provider_id, image_data in (
-        (4, "image_2", second.id, "Mw=="),
-        (6, "image_1", first.id, "NQ=="),
+    for index, item_id, image_data in (
+        (4, "image_2", "Mw=="),
+        (6, "image_1", "NQ=="),
     ):
         event = events[index]
         assert isinstance(event, ThreadItemDoneEvent)
         assert isinstance(event.item, GeneratedImageItem)
         assert event.item.id == item_id
         assert event.item.image == GeneratedImage(
-            id=provider_id, url=f"data:image/png;base64,{image_data}"
+            id=item_id, url=f"data:image/png;base64,{image_data}"
         )
 
     message = events[-1]
     assert isinstance(message, ThreadItemDoneEvent)
     assert isinstance(message.item, AssistantMessageItem)
-    assert message.item.id == "assistant_message"
+    assert message.item.id == "message_1"

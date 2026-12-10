@@ -5,8 +5,10 @@ from datetime import UTC, datetime
 
 import pytest
 
-from chatkit.errors import ErrorCode
-from chatkit.events import (
+from tests._types import RequestContext
+from tests.helpers.server import DEFAULT_CONTEXT, make_server
+from turnspan.errors import ErrorCode
+from turnspan.events import (
     AssistantMessageContentPartAdded,
     AssistantMessageContentPartAnnotationAdded,
     AssistantMessageContentPartDone,
@@ -20,7 +22,7 @@ from chatkit.events import (
     ThreadItemUpdatedEvent,
     ThreadStreamEvent,
 )
-from chatkit.models import (
+from turnspan.models import (
     Annotation,
     AssistantMessageContent,
     AssistantMessageItem,
@@ -31,14 +33,12 @@ from chatkit.models import (
     UserMessageItem,
     UserMessageTextContent,
 )
-from chatkit.requests import ThreadCreateParams, ThreadsCreateReq
-from chatkit.server import ChatKitServer, StreamingResult
-from chatkit.turns import Turn, TurnState
-from tests._types import RequestContext
-from tests.helpers.server import DEFAULT_CONTEXT, make_server
+from turnspan.requests import ThreadCreateParams, ThreadsCreateReq
+from turnspan.server import Server, StreamingResult
+from turnspan.turns import Turn, TurnState
 
 
-async def start_stream(server: ChatKitServer[RequestContext]) -> StreamingResult:
+async def start_stream(server: Server[RequestContext]) -> StreamingResult:
     request = ThreadsCreateReq(
         params=ThreadCreateParams(
             input=UserMessageInput(
@@ -77,17 +77,16 @@ def partial_message(thread: ThreadMetadata) -> ThreadItemAddedEvent:
 
 
 async def assert_cancelled_turn(
-    server: ChatKitServer[RequestContext], thread_id: str, expected_text: str
+    server: Server[RequestContext], thread_id: str, expected_text: str
 ) -> None:
     items = await server.store.load_thread_items(
         thread_id, None, 10, "desc", DEFAULT_CONTEXT
     )
     assert [item.type for item in items.data] == [
-        "sdk_hidden_context",
         "assistant_message",
         "user_message",
     ]
-    assistant_message = items.data[1]
+    assistant_message = items.data[0]
     assert isinstance(assistant_message, AssistantMessageItem)
     assert assistant_message.id == "partial-answer"
     assert assistant_message.content[0].text == expected_text
@@ -321,3 +320,39 @@ async def test_stream_accepts_responder_without_aclose():
         "progress_update",
     ]
     assert events[-1] == ProgressUpdateEvent(text="Ready")
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_stream_context_preserves_primary_failure_and_reports_close(
+    interrupted, caplog
+):
+    close_failure = OSError("private close detail")
+
+    async def events():
+        try:
+            yield ProgressUpdateEvent(text="working")
+        finally:
+            raise close_failure
+
+    result = StreamingResult(events(), turn_id="turn-1")
+    primary = ValueError("private caller detail")
+
+    async def consume():
+        async with result:
+            await anext(result)
+            if interrupted:
+                raise primary
+
+    with pytest.raises(ValueError if interrupted else OSError) as caught:
+        await consume()
+
+    if interrupted:
+        assert caught.value is primary
+        (failure,) = [r for r in caplog.records if r.name == "turnspan"]
+        assert failure.turnspan_operation == "close_interrupted_stream"
+        assert failure.turnspan_error_type == "OSError"
+        assert failure.turnspan_turn_id == result.turn_id
+        assert failure.exc_info is None
+        assert "private" not in caplog.text
+    else:
+        assert caught.value is close_failure

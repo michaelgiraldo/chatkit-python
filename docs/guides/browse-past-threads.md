@@ -45,52 +45,9 @@ Threads start untitled. Give them short, descriptive titles so the history list 
 
 ### Set a title directly
 
-Pass the active `Turn` and the title patch to `update_thread`, then yield the
-returned event.
-
-```python
-from chatkit.server import ChatKitServer
-from chatkit.turns import Turn
-
-
-class MyChatKitServer(ChatKitServer[RequestContext]):
-    async def respond(self, turn: Turn[RequestContext]):
-        ...
-        if not turn.thread.title:
-            yield await self.update_thread(turn, {"title": "Order #1234"})
-```
-
-ChatKit applies the patch to the latest stored thread. Yielding the
-`ThreadUpdatedEvent` updates the title in the connected client's history view.
-
-### Auto-generate a title after the first turn
-
-Generate a concise title after the first assistant turn once you have enough context. Skip if the thread already has a title or if there isn’t enough content to summarize.
-
-```python
-from contextlib import aclosing
-
-from chatkit.agents import stream_agent_response
-from chatkit.turns import Turn
-
-
-class MyChatKitServer(ChatKitServer[RequestContext]):
-    async def respond(self, turn: Turn[RequestContext]):
-        agent_context, result = start_agent_run(turn)
-
-        async with aclosing(stream_agent_response(agent_context, result)) as events:
-            async for event in events:
-                yield event
-
-        if turn.thread.title is None:
-            items = await self.store.load_thread_items(
-                turn.thread.id, after=None, limit=6, order="desc", context=turn.context
-            )
-            title = await generate_short_title(list(reversed(items.data)))
-            yield await self.update_thread(turn, {"title": title})
-```
-
-Use any model call you like for `generate_short_title`: run a tiny Agent, a simple completion, or your own heuristic. Keep titles brief (for example, 3–6 words).
+From an authorized endpoint call `await store.patch_thread(thread_id, {"title": title}, context)`.
+A streaming widget action can save the title and send it to the connected
+browser in one step by yielding `await server.update_thread(turn, {"title": title})`.
 
 ## Decide which threads can be continued
 
@@ -110,7 +67,7 @@ conversation is finished.
 
 
 ```python
-from chatkit.models import ActiveStatus, ClosedStatus, LockedStatus
+from turnspan.models import ActiveStatus, ClosedStatus, LockedStatus
 
 # lock (temporary pause)
 await store.patch_thread(
@@ -127,16 +84,19 @@ await store.patch_thread(thread.id, {"status": ActiveStatus()}, context)
 ```
 
 To update the connected client, yield the event returned by
-`await self.update_thread(turn, {"status": status})`.
+`await server.update_thread(turn, {"status": status})`.
 The server uses the active turn to scope the write. Calling the store directly only saves the status.
 
-You can also update the thread status from a custom client-facing endpoint that updates the store directly (outside of the ChatKit server request flow). If the user is currently viewing the thread, have the client call `chatkit.fetchUpdates()` after the status is persisted so the UI picks up the latest thread state.
+After a separate endpoint saves a title or status, the browser can request a
+refresh with `chatkit.fetchUpdates()`. The ChatKit web component can reuse a
+cached thread read. If the old value persists, reload the page and reopen the
+thread. Enforce the saved status in the backend even when a visitor still sees
+an enabled composer. [Upstream browser report](https://github.com/openai/chatkit-js/issues/220)
 
 ### Block server-side work when locked or closed
 
 Thread status controls how the client displays the composer. Enforce your
 write policy in the backend for locked or closed threads. Check it before
 dispatching a write operation, or enforce it in your store transaction when a
-thread could close concurrently. `respond` runs after ChatKit saves an
-incoming message or tool result, so it is too late to prevent that write.
+thread could close concurrently. Use `prepare_user_message` for admission of new messages and authorize other operations in the endpoint.
 

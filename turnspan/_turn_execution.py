@@ -1,0 +1,152 @@
+"""Run a turn and record its durable outcome."""
+
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import TYPE_CHECKING
+
+from ._stream import _closing_stream
+from ._turn_events import deliver_turn_events
+from .errors import ErrorCode
+from .events import (
+    ErrorEvent,
+    ThreadItemRemovedEvent,
+    ThreadItemReplacedEvent,
+    ThreadStreamEvent,
+)
+from .logger import log_failure
+from .store import ConflictError, NotFoundError, ThreadStore, TurnSupersededError
+from .turns import (
+    ApprovalTurn,
+    ClientToolTurn,
+    StructuredInputTurn,
+    Turn,
+    TurnOutcome,
+    TurnState,
+    _RejectedAgentOutput,
+)
+
+if TYPE_CHECKING:
+    from .server import Server
+
+
+async def finish_turn[TContext](
+    store: ThreadStore[TContext],
+    thread_id: str,
+    turn_id: str,
+    outcome: TurnOutcome,
+    context: TContext,
+) -> TurnState | None:
+    try:
+        return await store.finish_turn(thread_id, turn_id, outcome, context)
+    except NotFoundError:
+        # Deleting a thread also removes its turn records.
+        return None
+    except Exception as error:
+        log_failure("finish_turn", error, turn_id=turn_id)
+        raise
+
+
+async def run_turn[TContext](
+    server: Server[TContext],
+    turn: Turn[TContext],
+    *,
+    settle: Callable[[TurnOutcome], Awaitable[TurnState | None]],
+    read_state: Callable[[], Awaitable[TurnState | None]],
+    initial_events: list[ThreadStreamEvent] | None,
+    form_update: ThreadItemReplacedEvent | None,
+) -> AsyncIterator[ThreadStreamEvent]:
+    outcome = TurnOutcome.COMPLETED
+    thread, turn_id, context = turn.thread, turn.id, turn.context
+    # Only the stream that wins start may finish this turn.
+    try:
+        await server.store.start_turn(thread.id, turn_id, context)
+    except TurnSupersededError, NotFoundError:
+        await read_state()
+        return
+    except ConflictError:
+        if isinstance(turn.input, (ApprovalTurn, ClientToolTurn, StructuredInputTurn)):
+            # Only a claimed or settled receipt explains a duplicate start.
+            # An accepted receipt still needs execution; surface its start error.
+            if await read_state() is not TurnState.ACCEPTED:
+                return
+        raise
+    except Exception as error:
+        log_failure("start_turn", error, turn_id=turn_id)
+        raise
+
+    propagating_error = False
+    try:
+        for event in initial_events or ():
+            await server.store.require_current_turn(thread.id, turn_id, context)
+            yield event
+        async with _closing_stream(
+            deliver_turn_events(
+                server,
+                thread,
+                turn_id,
+                context,
+                lambda: server._response_events(turn),
+                form_update=form_update,
+            )
+        ) as events:
+            try:
+                async for event in events:
+                    if isinstance(event, ErrorEvent):
+                        outcome = TurnOutcome.FAILED
+                    yield event
+            except _RejectedAgentOutput as rejection:
+                outcome = TurnOutcome.FAILED
+                log_failure("agent_guardrail", rejection.reason, turn_id=turn_id)
+                if rejection.item_ids:
+                    try:
+                        await server.store.delete_thread_items(
+                            thread.id, rejection.item_ids, context, turn_id=turn_id
+                        )
+                    except NotFoundError, TurnSupersededError:
+                        raise
+                    except Exception as error:
+                        log_failure("retract_agent_output", error, turn_id=turn_id)
+                    else:
+                        for item_id in rejection.item_ids:
+                            await server.store.require_current_turn(
+                                thread.id, turn_id, context
+                            )
+                            yield ThreadItemRemovedEvent(item_id=item_id)
+                await server.store.require_current_turn(thread.id, turn_id, context)
+                yield ErrorEvent(code=ErrorCode.STREAM_ERROR, allow_retry=True)
+    except TurnSupersededError, NotFoundError:
+        outcome = TurnOutcome.SUPERSEDED
+    except asyncio.CancelledError, GeneratorExit:
+        propagating_error = True
+        # A client may close as soon as it receives the error event.
+        if outcome is not TurnOutcome.FAILED:
+            outcome = TurnOutcome.CANCELLED
+        raise
+    except Exception as error:
+        propagating_error = True
+        log_failure("run_turn", error, turn_id=turn_id)
+        outcome = TurnOutcome.FAILED
+        raise
+    finally:
+        try:
+            state = await settle(outcome)
+        except Exception:
+            # The store reported its finish error. A second failure must not
+            # replace the exception or cancellation already returning to the caller.
+            if not propagating_error:
+                raise
+        else:
+            if state is None or state is TurnState.SUPERSEDED:
+                outcome = TurnOutcome.SUPERSEDED
+            elif state in (
+                TurnState.COMPLETED,
+                TurnState.WAITING,
+                TurnState.FAILED,
+                TurnState.CANCELLED,
+            ):
+                outcome = TurnOutcome(state.value)
+            if server._on_turn_finished is not None:
+                try:
+                    await server._on_turn_finished(turn, outcome)
+                except Exception as error:
+                    log_failure("on_turn_finished", error, turn_id=turn_id)

@@ -6,13 +6,19 @@ from typing import Any
 import pytest
 from pydantic import AnyUrl
 
-from chatkit.attachments import (
+from tests._types import RequestContext
+from tests.helpers.mock_store import SQLiteStore
+from tests.helpers.server import (
+    DEFAULT_CONTEXT,
+    make_server,
+)
+from turnspan.attachments import (
     AttachmentFileStore,
     AttachmentService,
     PreparedUpload,
     UploadRequest,
 )
-from chatkit.models import (
+from turnspan.models import (
     Attachment,
     AttachmentUploadDescriptor,
     AudioInput,
@@ -23,8 +29,8 @@ from chatkit.models import (
     UserMessageInput,
     UserMessageTextContent,
 )
-from chatkit.protocol import encode_message
-from chatkit.requests import (
+from turnspan.protocol import encode_message
+from turnspan.requests import (
     AttachmentCreateParams,
     AttachmentDeleteParams,
     AttachmentsCreateReq,
@@ -37,12 +43,6 @@ from chatkit.requests import (
     ThreadCreateParams,
     ThreadsAddUserMessageReq,
     ThreadsCreateReq,
-)
-from tests._types import RequestContext
-from tests.helpers.mock_store import SQLiteStore
-from tests.helpers.server import (
-    DEFAULT_CONTEXT,
-    make_server,
 )
 
 

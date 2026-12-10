@@ -10,7 +10,9 @@ from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect, Request
 from starlette.types import Message, Scope
 
-from chatkit.events import (
+from tests._types import RequestContext
+from tests.helpers.server import DEFAULT_CONTEXT, decode_event, make_server
+from turnspan.events import (
     AssistantMessageContentPartTextDelta,
     ProgressUpdateEvent,
     ThreadCreatedEvent,
@@ -19,8 +21,8 @@ from chatkit.events import (
     ThreadItemUpdatedEvent,
     ThreadStreamEvent,
 )
-from chatkit.fastapi import ChatKitStreamingResponse, process_request
-from chatkit.models import (
+from turnspan.fastapi import ChatKitStreamingResponse, process_request
+from turnspan.models import (
     AssistantMessageContent,
     AssistantMessageItem,
     InferenceOptions,
@@ -30,7 +32,7 @@ from chatkit.models import (
     UserMessageTextContent,
     WidgetItem,
 )
-from chatkit.requests import (
+from turnspan.requests import (
     ThreadAddUserMessageParams,
     ThreadCreateParams,
     ThreadGetByIdParams,
@@ -38,12 +40,10 @@ from chatkit.requests import (
     ThreadsCreateReq,
     ThreadsGetByIdReq,
 )
-from chatkit.server import StreamingResult
-from chatkit.turns import Turn, UserMessageTurn
-from chatkit.widget_models import WidgetRoot
-from chatkit.widget_stream import stream_widget
-from tests._types import RequestContext
-from tests.helpers.server import DEFAULT_CONTEXT, decode_event, make_server
+from turnspan.server import StreamingResult
+from turnspan.turns import Turn, UserMessageTurn
+from turnspan.widget_models import WidgetRoot
+from turnspan.widget_stream import stream_widget
 
 
 @pytest.mark.parametrize(
@@ -372,3 +372,148 @@ async def test_http_disconnect_closes_widget_producer(asgi_version: str):
                 await app(scope, receive, send)
             assert widget_sent.is_set()
             assert finalized.is_set()
+
+
+@pytest.mark.parametrize("spec_version", ["2.3", "2.4"])
+@pytest.mark.parametrize("send_error", [BrokenPipeError, ValueError])
+async def test_http_send_failure_survives_secondary_cleanup_error(
+    spec_version: str, send_error: type[Exception], caplog: pytest.LogCaptureFixture
+):
+    primary = send_error("Synthetic HTTP failure")
+    closed = False
+
+    async def events() -> AsyncIterator[ThreadStreamEvent]:
+        nonlocal closed
+        try:
+            yield ProgressUpdateEvent(text="Working")
+        finally:
+            closed = True
+            raise RuntimeError("Synthetic private cleanup detail")
+
+    async def receive() -> Message:
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Message) -> None:
+        if message.get("body"):
+            raise primary
+
+    response = ChatKitStreamingResponse(StreamingResult(events(), turn_id="test-turn"))
+    scope: Scope = {"type": "http", "asgi": {"spec_version": spec_version}}
+    if spec_version == "2.4" and isinstance(primary, BrokenPipeError):
+        with pytest.raises(ClientDisconnect) as disconnected:
+            await response(scope, receive, send)
+        assert disconnected.value.__cause__ is primary
+    else:
+        with pytest.raises(send_error) as caught:
+            await response(scope, receive, send)
+        assert caught.value is primary
+    assert closed
+    (record,) = [r for r in caplog.records if r.name == "turnspan"]
+    assert vars(record)["turnspan_operation"] == "close_interrupted_stream"
+    assert vars(record)["turnspan_error_type"] == "RuntimeError"
+    assert vars(record)["turnspan_turn_id"] == "test-turn"
+    assert record.exc_info is None
+    assert "Synthetic private cleanup detail" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("spec", "stop", "failing_task"),
+    [
+        ("2.3", "cancel", "send"),
+        ("2.3", "disconnect", "send"),
+        ("2.4", "cancel", "send"),
+        ("2.4", "cancel", "disconnect"),
+        ("2.4", "cancel_during_close", "disconnect"),
+        ("2.4", "disconnect", "send"),
+        ("2.4", "send_failure", "disconnect"),
+    ],
+)
+async def test_http_task_cleanup_preserves_reason_for_stopping(
+    spec: str, stop: str, failing_task: str, caplog: pytest.LogCaptureFixture
+):
+    listening = asyncio.Event()
+    sending = asyncio.Event()
+    allow_stop = asyncio.Event()
+    cleaning = asyncio.Event()
+    allow_cleanup = asyncio.Event()
+    primary = ValueError("Synthetic delivery failure")
+
+    async def fail_during_cleanup():
+        cleaning.set()
+        await allow_cleanup.wait()
+        raise RuntimeError("Synthetic private cleanup detail")
+
+    async def receive() -> Message:
+        listening.set()
+        try:
+            if stop == "disconnect":
+                await allow_stop.wait()
+                return {"type": "http.disconnect"}
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if failing_task == "disconnect":
+                await fail_during_cleanup()
+            raise
+        raise AssertionError("Unexpected receive")
+
+    async def send(message: Message):
+        if not message.get("body"):
+            return
+        sending.set()
+        try:
+            if stop == "cancel_during_close":
+                await allow_stop.wait()
+                return
+            if stop == "send_failure":
+                await allow_stop.wait()
+                raise primary
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if failing_task == "send":
+                await fail_during_cleanup()
+            raise
+
+    async def events():
+        yield ProgressUpdateEvent(text="Working")
+
+    loop = asyncio.get_running_loop()
+    previous_handler = loop.get_exception_handler()
+    unhandled = []
+    response = ChatKitStreamingResponse(StreamingResult(events(), turn_id="test-turn"))
+    scope: Scope = {"type": "http", "asgi": {"spec_version": spec}}
+    async with asyncio.timeout(5):
+        task = asyncio.create_task(response(scope, receive, send))
+        loop.set_exception_handler(lambda _, context: unhandled.append(context))
+        try:
+            await listening.wait()
+            await sending.wait()
+            if stop == "cancel":
+                task.cancel()
+            else:
+                allow_stop.set()
+            await cleaning.wait()
+            if stop in {"cancel", "cancel_during_close"}:
+                task.cancel()
+            allow_cleanup.set()
+            if stop in {"cancel", "cancel_during_close"}:
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            elif stop == "send_failure":
+                with pytest.raises(ValueError) as caught:
+                    await task
+                assert caught.value is primary
+            else:
+                await task
+            await asyncio.sleep(0)
+        finally:
+            allow_cleanup.set()
+            loop.set_exception_handler(previous_handler)
+
+    assert unhandled == []
+    (record,) = [r for r in caplog.records if r.name == "turnspan"]
+    assert vars(record)["turnspan_operation"] == f"chatkit-http-{failing_task}"
+    assert vars(record)["turnspan_error_type"] == "RuntimeError"
+    assert vars(record)["turnspan_turn_id"] == "test-turn"
+    assert record.exc_info is None
+    assert "Synthetic private cleanup detail" not in caplog.text
