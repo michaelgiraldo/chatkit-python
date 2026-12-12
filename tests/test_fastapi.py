@@ -10,13 +10,18 @@ from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from pydantic_core import PydanticSerializationError
+from starlette.requests import ClientDisconnect
 
 from tests._types import RequestContext
 from tests.helpers.mock_store import seed_thread
 from tests.helpers.server import DEFAULT_CONTEXT, decode_event, make_server
 from tests.helpers.storage_contract import make_thread
 from turnspan.actions import IncomingAction
-from turnspan.errors import InvalidRequestError
+from turnspan.errors import (
+    InvalidOperationError,
+    InvalidRequestError,
+    UnsupportedOperationError,
+)
 from turnspan.events import (
     ClientEffectEvent,
     ErrorEvent,
@@ -678,9 +683,7 @@ def test_tool_output_requires_a_pending_call_before_sending_headers(client: Test
         ),
     ],
 )
-def test_process_request_propagates_unexpected_store_failure(
-    monkeypatch, failure, caplog
-):
+def test_process_request_redacts_unexpected_store_failure(monkeypatch, failure, caplog):
     async def fail_to_load_thread(
         thread_id: str, context: RequestContext
     ) -> ThreadMetadata:
@@ -688,15 +691,17 @@ def test_process_request_propagates_unexpected_store_failure(
 
     with make_server() as server, make_client(server) as client:
         monkeypatch.setattr(server.store, "load_thread", fail_to_load_thread)
-        with pytest.raises(type(failure)):
-            client.post(
-                "/chatkit",
-                json={
-                    "type": "threads.get_by_id",
-                    "params": {"thread_id": "example-thread"},
-                },
-            )
+        response = client.post(
+            "/chatkit",
+            json={
+                "type": "threads.get_by_id",
+                "params": {"thread_id": "example-thread"},
+            },
+        )
 
+    assert response.status_code == 500
+    assert "Reload" in response.json()["detail"]
+    assert "Synthetic" not in response.text
     (record,) = [
         r for r in caplog.records if r.name == "turnspan" and r.levelname == "ERROR"
     ]
@@ -705,7 +710,7 @@ def test_process_request_propagates_unexpected_store_failure(
     assert record.exc_info is None
 
 
-def test_unencodable_sync_reply_reports_operation_and_preserves_error(
+def test_unencodable_sync_reply_reports_operation_and_redacts_error(
     monkeypatch, caplog
 ):
     # A custom serializer can fail after the operation successfully returns.
@@ -721,15 +726,16 @@ def test_unencodable_sync_reply_reports_operation_and_preserves_error(
         ) as server,
         make_client(server) as client,
     ):
-        with pytest.raises(RuntimeError) as caught:
-            client.post(
-                "/chatkit",
-                json={
-                    "type": "input.transcribe",
-                    "params": {"audio_base64": "YQ==", "mime_type": "audio/wav"},
-                },
-            )
-    assert caught.value is failure
+        response = client.post(
+            "/chatkit",
+            json={
+                "type": "input.transcribe",
+                "params": {"audio_base64": "YQ==", "mime_type": "audio/wav"},
+            },
+        )
+    assert response.status_code == 500
+    assert "Reload" in response.json()["detail"]
+    assert str(failure) not in response.text
     (record,) = [
         r for r in caplog.records if r.name == "turnspan" and r.levelname == "ERROR"
     ]
@@ -809,7 +815,7 @@ async def test_widget_action_validates_effect_before_yielding(valid: bool):
         assert state is TurnState.FAILED
 
 
-def test_app_log_context_preserves_original_http_operation_failure(monkeypatch, caplog):
+def test_app_log_context_survives_redacted_http_failure(monkeypatch, caplog):
     original_factory = logging.getLogRecordFactory()
 
     def app_record(*args, **kwargs):
@@ -826,25 +832,147 @@ def test_app_log_context_preserves_original_http_operation_failure(monkeypatch, 
         monkeypatch.setattr(server.store, "load_thread", fail)
         logging.setLogRecordFactory(app_record)
         try:
-            with pytest.raises(RuntimeError) as caught:
-                client.post(
-                    "/chatkit",
-                    json={
-                        "type": "threads.get_by_id",
-                        "params": {"thread_id": "example"},
-                    },
-                )
+            response = client.post(
+                "/chatkit",
+                json={
+                    "type": "threads.get_by_id",
+                    "params": {"thread_id": "example"},
+                },
+            )
         finally:
             logging.setLogRecordFactory(original_factory)
 
-    assert caught.value is problem
+    assert response.status_code == 500
+    assert str(problem) not in response.text
     (record,) = [
         r for r in caplog.records if r.name == "turnspan" and r.levelname == "ERROR"
     ]
     fields = vars(record)
     assert (fields["turn_id"], fields["error_type"]) == ("app-turn", "app-context")
     assert fields["turnspan_turn_id"] is None
+    assert fields["turnspan_request_id"] == response.headers["x-request-id"]
+    assert fields["turnspan_request_id"] in response.json()["detail"]
     assert fields["turnspan_operation"] == "ReadThread"
     assert fields["turnspan_error_type"] == "RuntimeError"
     assert record.exc_info is None
     assert str(problem) not in caplog.text
+
+
+def _create_thread_body():
+    return {
+        "type": "threads.create",
+        "params": {
+            "input": {
+                "content": [{"type": "input_text", "text": "Hello"}],
+                "attachments": [],
+                "inference_options": {},
+            },
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("operation", "previous_error", "state"),
+    [
+        ("start_turn", False, TurnState.ACCEPTED),
+        ("finish_turn", False, TurnState.RUNNING),
+        ("finish_turn", True, TurnState.RUNNING),
+    ],
+)
+async def test_unconfirmed_turn_reports_one_safe_sse_error(
+    operation, previous_error, state, monkeypatch, caplog
+):
+    async def respond(_turn):
+        if previous_error:
+            yield ErrorEvent(message="Check your selection.", allow_retry=False)
+
+    affected = []
+
+    async def fail(thread_id, turn_id, *args, **kwargs):
+        affected.append((thread_id, turn_id))
+        raise OSError("private storage detail")
+
+    with make_server(responder=respond) as server, make_client(server) as client:
+        monkeypatch.setattr(server.store, operation, fail)
+        response = client.post("/chatkit", json=_create_thread_body())
+        ((thread_id, turn_id),) = affected
+        assert (
+            await server.store.load_turn_state(thread_id, turn_id, DEFAULT_CONTEXT)
+            is state
+        )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = [decode_event(line) for line in response.content.splitlines() if line]
+    (error,) = [e for e in events if isinstance(e, ErrorEvent)]
+    assert not error.allow_retry and error.message
+    if previous_error:
+        assert error.message == "Check your selection."
+    else:
+        assert "Reload" in error.message
+        assert response.headers["x-request-id"] in error.message
+    assert "private storage detail" not in response.text + caplog.text
+    (record,) = [
+        r for r in caplog.records if r.name == "turnspan" and r.levelname == "ERROR"
+    ]
+    assert vars(record)["turnspan_operation"] == operation
+    assert vars(record)["turnspan_turn_id"] == turn_id
+
+
+@pytest.mark.parametrize("error", [asyncio.CancelledError(), ClientDisconnect()])
+async def test_stream_recovery_does_not_translate_disconnects(error):
+    async def events():
+        yield ProgressUpdateEvent(text="Working")
+        raise error
+
+    result = StreamingResult(events())
+    stream = ChatKitStreamingResponse(result).stream_events(result)
+    async with result:
+        assert isinstance(await anext(stream), ProgressUpdateEvent)
+        with pytest.raises(type(error)) as raised:
+            await anext(stream)
+    assert raised.value is error
+
+
+async def test_http_response_setup_failure_abandons_unopened_turn(monkeypatch, caplog):
+    affected = []
+
+    def fail(result):
+        affected.append((result.thread_id, result.turn_id))
+        raise RuntimeError("private setup detail")
+
+    monkeypatch.setattr("turnspan.fastapi.ChatKitStreamingResponse", fail)
+    with make_server() as server, make_client(server) as client:
+        response = client.post("/chatkit", json=_create_thread_body())
+        ((thread_id, turn_id),) = affected
+        assert (
+            await server.store.load_turn_state(thread_id, turn_id, DEFAULT_CONTEXT)
+            is TurnState.ABANDONED
+        )
+    assert response.status_code == 500
+    assert "private setup detail" not in response.text + caplog.text
+    (record,) = [
+        r for r in caplog.records if r.name == "turnspan" and r.levelname == "ERROR"
+    ]
+    assert vars(record)["turnspan_operation"] == "create_stream_response"
+    assert vars(record)["turnspan_turn_id"] == turn_id
+
+
+@pytest.mark.parametrize("error", [UnsupportedOperationError, InvalidOperationError])
+@pytest.mark.parametrize("public", [False, True])
+def test_visitor_text_requires_explicit_opt_in(monkeypatch, error, public):
+    async def reject(*args, **kwargs):
+        if public:
+            raise error.public("Choose another file.")
+        raise error("private input from callback")
+
+    with make_server() as server, make_client(server) as client:
+        monkeypatch.setattr(server.store, "load_thread", reject)
+        response = client.post(
+            "/chatkit",
+            json={"type": "threads.get_by_id", "params": {"thread_id": "test"}},
+        )
+    assert response.status_code == 422
+    assert "private" not in response.text
+    assert ("Choose another file." in response.text) is public
+    assert response.headers["x-request-id"]

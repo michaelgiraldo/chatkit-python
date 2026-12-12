@@ -597,7 +597,7 @@ async def test_prepare_user_message_rejects_before_writes(
         thread: ThreadMetadata, item: UserMessageItem, context: RequestContext
     ) -> UserMessageItem:
         if rejection == "invalid":
-            raise InvalidOperationError("The file cannot be used.")
+            raise InvalidOperationError.public("The file cannot be used.")
         if rejection == "stream":
             raise CustomStreamError("The file cannot be used.")
         raise RuntimeError("Synthetic moderation service failure")

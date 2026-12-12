@@ -295,7 +295,7 @@ class Server[TContext = Any]:
         if self._attachments is None or not isinstance(
             self.store, AttachmentRecordStore
         ):
-            raise UnsupportedOperationError("Attachments are unavailable.")
+            raise UnsupportedOperationError.public("Attachments are unavailable.")
         return self._attachments, self.store
 
     @scoped
@@ -558,7 +558,7 @@ class Server[TContext = Any]:
             case operations.PrepareAttachmentUpload():
                 service, records = self._require_attachments()
                 if service.prepare_upload is None:
-                    raise UnsupportedOperationError(
+                    raise UnsupportedOperationError.public(
                         "Two-phase attachment uploads are unavailable."
                     )
                 prepared = await service.prepare_upload(
@@ -588,11 +588,13 @@ class Server[TContext = Any]:
                 return EmptyResult()
             case operations.TranscribeAudio():
                 if self._transcriber is None:
-                    raise UnsupportedOperationError("Transcription is unavailable.")
+                    raise UnsupportedOperationError.public(
+                        "Transcription is unavailable."
+                    )
                 try:
                     audio_bytes = base64.b64decode(request.audio_base64, validate=True)
                 except ValueError as error:
-                    raise InvalidOperationError(
+                    raise InvalidOperationError.public(
                         "Audio must be Base64 encoded."
                     ) from error
                 return await self._transcriber(
@@ -685,7 +687,7 @@ class Server[TContext = Any]:
                     context=context,
                 )
                 if not isinstance(item, StructuredInputItem):
-                    raise InvalidOperationError(
+                    raise InvalidOperationError.public(
                         "The requested item does not accept structured input."
                     )
 
@@ -727,8 +729,8 @@ class Server[TContext = Any]:
                             target.message.model_copy(deep=True)
                         )
                     except NotImplementedError:
-                        raise UnsupportedOperationError(
-                            "The configured input converter cannot retry this message."
+                        raise UnsupportedOperationError.public(
+                            "This message cannot be retried here. The conversation is unchanged."
                         ) from None
                 await self.store.begin_retry(
                     thread_metadata.id, turn_id, context, target=target
@@ -744,7 +746,7 @@ class Server[TContext = Any]:
 
             case operations.StreamWidgetAction():
                 if request.action.type not in self._stream_actions:
-                    raise UnsupportedOperationError(
+                    raise UnsupportedOperationError.public(
                         "This streaming action is unavailable."
                     )
                 thread_metadata = await self.store.load_thread(
@@ -779,7 +781,9 @@ class Server[TContext = Any]:
     ) -> SyncCustomActionResponse:
         handler = self._sync_actions.get(request.action.type)
         if handler is None:
-            raise UnsupportedOperationError("This synchronous action is unavailable.")
+            raise UnsupportedOperationError.public(
+                "This synchronous action is unavailable."
+            )
         thread_metadata = await self.store.load_thread(
             request.thread_id, context=context
         )

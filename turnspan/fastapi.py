@@ -10,6 +10,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
 
+from ._recovery import recovery_event, recovery_message
 from ._request import request_scope
 from ._stream import _close_after_error, _close_stream, _closing_stream
 from ._tasks import settle_task, wait_for_task
@@ -18,13 +19,18 @@ from .errors import (
     InvalidOperationError,
     InvalidRequestError,
     NotFoundError,
+    Recovery,
     UnsupportedOperationError,
 )
-from .events import ThreadStreamEvent
+from .events import ErrorEvent, ThreadStreamEvent
 from .logger import log_failure
 from .protocol import encode_message, encode_sse, parse_request
 from .requests import ChatKitReq
 from .server import Server, StreamingResult
+
+
+def _unconfirmed_response() -> JSONResponse:
+    return JSONResponse({"detail": recovery_message(Recovery.VERIFY)}, status_code=500)
 
 
 @asynccontextmanager
@@ -75,7 +81,26 @@ class ChatKitStreamingResponse(StreamingResponse):
         self, result: StreamingResult
     ) -> AsyncIterator[ThreadStreamEvent]:
         """Yield events for SSE encoding. Override to observe or buffer events."""
-        async for event in result:
+        error_sent = False
+        while True:
+            # HTTP headers have already been sent. An unconfirmed start or finish
+            # is reported by the turn runner. Only recover iterator failures here,
+            # leaving encoding, transport and cancellation to their own handlers.
+            try:
+                event = await anext(result, None)
+            except ClientDisconnect:
+                raise
+            except Exception:
+                task = asyncio.current_task()
+                if task is not None and task.cancelling():
+                    raise
+                if not error_sent:
+                    yield recovery_event(Recovery.VERIFY)
+                return
+            if event is None:
+                return
+            if isinstance(event, ErrorEvent):
+                error_sent = True
             yield event
 
     async def stream_response(self, send: Send) -> None:
@@ -203,13 +228,21 @@ async def process_request[TContext](
 
     Return 400 for malformed JSON, 404 for a missing resource, 409 for a
     thread-state conflict, and 422 for an invalid or unsupported request.
+    Return a redacted 500 for unexpected operation failures before streaming.
     Close the event stream on disconnect.
     """
-    with request_scope(observer=server._on_diagnostic, fresh=True):
+    with request_scope(observer=server._on_diagnostic, fresh=True) as scope:
         try:
             operation = parse_request(await request.body())
         except InvalidRequestError as error:
             return invalid_request_response(error)
+        except ClientDisconnect:
+            raise
+        except Exception as error:
+            log_failure("read_request", error)
+            response = _unconfirmed_response()
+            response.headers["X-Request-ID"] = scope.request_id
+            return response
         return await process_operation(server, operation, context)
 
 
@@ -241,22 +274,39 @@ async def _process_operation[TContext](
         return JSONResponse({"detail": "ChatKit resource not found."}, status_code=404)
     except ConflictError:
         return JSONResponse(
-            {"detail": "The request conflicts with the current thread state."},
+            {
+                "detail": "The conversation changed. Reload it and check the latest update."
+            },
             status_code=409,
         )
     except (InvalidOperationError, UnsupportedOperationError) as error:
-        return JSONResponse({"detail": str(error)}, status_code=422)
+        fallback = (
+            "This action is unavailable. Choose another action or contact support."
+            if isinstance(error, UnsupportedOperationError)
+            else "This request couldn't be applied. Check your input and the conversation."
+        )
+        return JSONResponse(
+            {"detail": error.public_message or fallback}, status_code=422
+        )
+    except ClientDisconnect:
+        raise
+    except Exception:
+        # Server.execute reports the original exception before it reaches HTTP.
+        return _unconfirmed_response()
 
     if isinstance(result, StreamingResult):
         try:
             return ChatKitStreamingResponse(result)
-        except BaseException:
+        except BaseException as error:
             with CancelScope(shield=True):
                 await _close_after_error(result, turn_id=result.turn_id)
-            raise
+            if not isinstance(error, Exception) or isinstance(error, ClientDisconnect):
+                raise
+            log_failure("create_stream_response", error, turn_id=result.turn_id)
+            return _unconfirmed_response()
     try:
         body = encode_message(result)
     except Exception as error:
         log_failure(f"{operation.type}.encode", error)
-        raise
+        return _unconfirmed_response()
     return Response(content=body, media_type="application/json")
