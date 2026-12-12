@@ -34,6 +34,7 @@ from ._openai_continuation import (
     ResponsesContinuation,
     encode_continuation,
 )
+from ._request import failure_stage
 from ._stream import _close_stream
 from ._web_search import _WebSearchProgress
 from .agents import (
@@ -42,7 +43,7 @@ from .agents import (
     ResponseStreamConverter,
     _ClientToolRequest,
 )
-from .errors import BaseStreamError, ErrorCode, StreamError
+from .errors import BaseStreamError, ConfigurationError, ErrorCode, StreamError
 from .events import (
     ThreadItemAddedEvent,
     ThreadItemDoneEvent,
@@ -272,7 +273,9 @@ def _reviewed_text_message(
 ) -> AssistantMessageItem | None:
     text = result.final_output
     if not result.is_complete or not isinstance(text, str):
-        raise ValueError("Reviewed text delivery requires a completed string output.")
+        raise ConfigurationError(
+            "Reviewed text delivery requires a completed string output."
+        )
     checks = result.output_guardrail_results
     if not checks or not all(
         check.agent is result.last_agent
@@ -280,7 +283,7 @@ def _reviewed_text_message(
         and not check.output.tripwire_triggered
         for check in checks
     ):
-        raise ValueError(
+        raise ConfigurationError(
             "Reviewed text delivery requires a passed output guardrail for the final text."
         )
 
@@ -394,7 +397,8 @@ async def stream_agent_response(
                 raise ValueError(
                     "Reviewed text delivery cannot issue a browser tool request."
                 )
-            message = _reviewed_text_message(context, result, reviewed_phases)
+            with failure_stage("validate_policy"):
+                message = _reviewed_text_message(context, result, reviewed_phases)
             if message is not None:
                 yield ThreadItemDoneEvent(item=message)
             return

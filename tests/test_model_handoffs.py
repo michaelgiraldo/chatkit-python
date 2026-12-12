@@ -133,10 +133,9 @@ async def test_provider_mode_checks_handoff_target_before_model_call(
         stream = await build().execute(CreateThread(input=message("Delegate")), OWNER)
         assert isinstance(stream, StreamingResult)
         await run(stream, TurnState.FAILED)
-        reason = (
-            "Output guardrails" if incompatible == "guardrail" else "response storage"
-        )
-        assert reason in caplog.text
+        (record,) = [r for r in caplog.records if r.name == "turnspan"]
+        assert vars(record)["turnspan_operation"] == "validate_policy"
+        assert vars(record)["turnspan_turn_id"] == stream.turn_id
     else:
         with pytest.raises(ValueError, match="guardrails|storage"):
             build()
@@ -191,7 +190,9 @@ def test_invalid_reviewed_delivery_fails_at_construction(tmp_path: Path, invalid
 
 
 @pytest.mark.parametrize("review", ["agent", "run_config", "dynamic", "missing"])
-async def test_reviewed_delivery_checks_the_final_agent(tmp_path: Path, review: str):
+async def test_reviewed_delivery_checks_the_final_agent(
+    tmp_path: Path, review: str, caplog: pytest.LogCaptureFixture
+):
     child = Agent(
         name="Child",
         model=ScriptedModel([[assistant_message("Candidate.")]]),
@@ -219,6 +220,9 @@ async def test_reviewed_delivery_checks_the_final_agent(tmp_path: Path, review: 
         # An opaque handoff can choose its target only at run time.
         events = await run(stream, TurnState.FAILED)
         assert "Candidate." not in str(events)
+        (record,) = [r for r in caplog.records if r.name == "turnspan"]
+        assert vars(record)["turnspan_operation"] == "validate_policy"
+        assert "Candidate." not in caplog.text
     else:
         events = await run(stream)
         assert [

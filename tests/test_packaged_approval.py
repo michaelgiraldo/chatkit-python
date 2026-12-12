@@ -381,7 +381,7 @@ async def test_pending_reviews_bind_same_tool_calls_after_restart(
 
 
 async def test_pending_reviews_require_owner_current_turn_and_bound_ids(
-    paused_labels, monkeypatch: pytest.MonkeyPatch
+    paused_labels, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ):
     server, scope, executed, model, _ = paused_labels
     thread, parent, owner = scope
@@ -403,6 +403,10 @@ async def test_pending_reviews_require_owner_current_turn_and_bound_ids(
     with pytest.raises(ValueError, match="does not match its pending reviews"):
         await server.pending_reviews(*scope, summarize=summarize)
     summarize.assert_not_called()
+    assert any(
+        getattr(r, "turnspan_operation", None) == "verify_checkpoint"
+        for r in caplog.records
+    )
     assert executed == [] and not model.calls
 
 
@@ -419,5 +423,8 @@ async def test_failed_review_formatter_leaves_pending_calls_private(
             await server.pending_reviews(*scope, summarize=summarize)
         assert "private-tool-note" not in str(error.value)
     assert "private-tool-note" not in caplog.text
+    assert [
+        vars(r)["turnspan_operation"] for r in caplog.records if r.name == "turnspan"
+    ] == ["format_review"] * 3
     assert await server.store.load_turn_state(*scope) is TurnState.WAITING
     assert executed == [] and not model.calls

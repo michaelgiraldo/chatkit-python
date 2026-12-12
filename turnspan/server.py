@@ -4,6 +4,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from inspect import iscoroutinefunction
 from types import MappingProxyType, TracebackType
 from typing import (
     Any,
@@ -17,6 +18,7 @@ from agents import Agent, RunConfig
 
 from turnspan.errors import (
     BaseStreamError,
+    ConfigurationError,
     CustomStreamError,
     InvalidOperationError,
     InvalidRequestError,
@@ -33,7 +35,7 @@ from ._browser_output import (
 )
 from ._client_tools import require_client_tool_store
 from ._reply_events import reply_events, widget_root
-from ._request import RequestScope, current_request, scoped
+from ._request import RequestScope, current_request, failure_stage, scoped
 from ._stream import _close_after_error, _close_stream, _closing_stream
 from ._turn_events import stream_error_event
 from ._turn_execution import finish_turn, run_turn
@@ -114,7 +116,9 @@ type SyncActionHandler[TContext] = Callable[
 
 
 @contextmanager
-def _report_operation_errors(operation: str) -> Iterator[None]:
+def _report_operation_errors(
+    operation: str, *, turn_id: str | None = None
+) -> Iterator[None]:
     """Record unexpected failures before returning a reply or opening a stream."""
     try:
         yield
@@ -122,13 +126,17 @@ def _report_operation_errors(operation: str) -> Iterator[None]:
         BaseStreamError,
         ConflictError,
         NotFoundError,
-        InvalidOperationError,
         InvalidRequestError,
         UnsupportedOperationError,
     ):
         raise
+    except InvalidOperationError as error:
+        request = current_request()
+        if request and request.stage_for(error) == "format_review":
+            log_failure(operation, error, turn_id=turn_id)
+        raise
     except Exception as error:
-        log_failure(operation, error)
+        log_failure(operation, error, turn_id=turn_id)
         raise
 
 
@@ -260,6 +268,12 @@ class Server[TContext = Any]:
             client_tool_continuation=client_tool_continuation,
         )
         self._allow_cancel = allow_cancel
+        if iscoroutinefunction(on_diagnostic) or iscoroutinefunction(
+            type(on_diagnostic).__call__
+        ):
+            raise ConfigurationError(
+                "on_diagnostic must be synchronous. Enqueue slow work in the application."
+            )
         self._on_diagnostic = on_diagnostic
         self._on_turn_finished = on_turn_finished
         self._prepare_user_message = prepare_user_message
@@ -289,17 +303,20 @@ class Server[TContext = Any]:
         self, attachment: Attachment, context: TContext
     ) -> Attachment:
         """Register verified bytes after an app-owned direct upload."""
-        service, records = self._require_attachments()
-        attachment = attachment.model_copy(
-            update={"upload_descriptor": None, "thread_id": None}
-        )
-        reference = await service.files.verify_upload(attachment, context)
-        if not reference:
-            raise ConflictError("The attachment upload is not complete.")
-        await records.create_attachment_record(
-            ReadyAttachment(attachment=attachment, file_reference=reference), context
-        )
-        return attachment
+        with _report_operation_errors("register_uploaded_attachment"):
+            service, records = self._require_attachments()
+            attachment = attachment.model_copy(
+                update={"upload_descriptor": None, "thread_id": None}
+            )
+            with failure_stage("verify_upload"):
+                reference = await service.files.verify_upload(attachment, context)
+            if not reference:
+                raise ConflictError("The attachment upload is not complete.")
+            await records.create_attachment_record(
+                ReadyAttachment(attachment=attachment, file_reference=reference),
+                context,
+            )
+            return attachment
 
     def _run_agent(self, turn: Turn[TContext]) -> AsyncIterator[_RunEvent]:
         return self._runtime.respond(self.store, turn)
@@ -387,6 +404,7 @@ class Server[TContext = Any]:
             checkpoint = await store.load_pending_checkpoint(
                 thread_id, approval_turn_id, context
             )
+        with _report_operation_errors("verify_checkpoint", turn_id=approval_turn_id):
             return await summarize_pending_reviews(
                 self._runtime.agent, checkpoint, summarize
             )
@@ -423,7 +441,8 @@ class Server[TContext = Any]:
         with _report_operation_errors("load_accepted_approval"):
             thread = await store.load_thread(thread_id, context)
             approval = await store.load_accepted_approval(thread_id, turn_id, context)
-        self._runtime.validate_delivery(approval.checkpoint.delivery)
+        with _report_operation_errors("validate_policy", turn_id=turn_id):
+            self._runtime.validate_delivery(approval.checkpoint.delivery)
         return self._respond_to_turn(Turn(thread, approval, context, turn_id))
 
     @scoped
@@ -702,14 +721,15 @@ class Server[TContext = Any]:
                     self._require_attachments()
                 # Resolve references once under the current caller, before any
                 # destructive write. Application code never holds the store lock.
-                try:
-                    prepared = await self._runtime.converter(context).convert(
-                        target.message.model_copy(deep=True)
-                    )
-                except NotImplementedError:
-                    raise UnsupportedOperationError(
-                        "The configured input converter cannot retry this message."
-                    ) from None
+                with failure_stage("convert_input"):
+                    try:
+                        prepared = await self._runtime.converter(context).convert(
+                            target.message.model_copy(deep=True)
+                        )
+                    except NotImplementedError:
+                        raise UnsupportedOperationError(
+                            "The configured input converter cannot retry this message."
+                        ) from None
                 await self.store.begin_retry(
                     thread_metadata.id, turn_id, context, target=target
                 )
@@ -939,19 +959,22 @@ class Server[TContext = Any]:
             created_at=datetime.now(UTC),
         )
         identity = (item.id, item.thread_id, item.created_at)
-        prepared = (
-            await self._prepare_user_message(
-                thread.model_copy(deep=True), item.model_copy(deep=True), context
+        with failure_stage("prepare_user_message"):
+            prepared = (
+                await self._prepare_user_message(
+                    thread.model_copy(deep=True), item.model_copy(deep=True), context
+                )
+                if self._prepare_user_message is not None
+                else item
             )
-            if self._prepare_user_message is not None
-            else item
-        )
-        if (prepared.id, prepared.thread_id, prepared.created_at) != identity:
-            raise ValueError("prepare_user_message must preserve message identity")
-        if [attachment.id for attachment in prepared.attachments] != input.attachments:
-            raise ValueError(
-                "prepare_user_message must preserve verified attachment IDs"
-            )
+            if (prepared.id, prepared.thread_id, prepared.created_at) != identity:
+                raise ValueError("prepare_user_message must preserve message identity")
+            if [
+                attachment.id for attachment in prepared.attachments
+            ] != input.attachments:
+                raise ValueError(
+                    "prepare_user_message must preserve verified attachment IDs"
+                )
         return prepared, tuple(verified)
 
     async def _load_thread_with_first_page(

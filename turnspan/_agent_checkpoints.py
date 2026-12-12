@@ -16,6 +16,7 @@ from agents import (
 from agents import __version__ as _AGENTS_SDK_VERSION
 from pydantic import BaseModel
 
+from ._request import failure_stage
 from .errors import ApprovalError, InvalidOperationError
 from .turns import ApprovalCheckpoint, ToolReview
 
@@ -104,27 +105,29 @@ async def summarize_pending_reviews[TContext](
     summarize: Callable[[ToolReview], str],
 ) -> dict[str, str]:
     # A read needs no live request context and never runs the agent.
-    _, approvals = await _restore_bound_approvals(agent, checkpoint)
+    with failure_stage("verify_checkpoint"):
+        _, approvals = await _restore_bound_approvals(agent, checkpoint)
     summaries: dict[str, str] = {}
-    for review_id, approval in approvals.items():
-        call = ToolReview(
-            agent_name=approval.agent.name,
-            tool_name=approval.name,
-            tool_namespace=approval.tool_namespace,
-            arguments=approval.arguments,
-        )
-        try:
-            summary = summarize(call)
-        except Exception:
-            # Formatter failures can contain unredacted arguments.
-            raise InvalidOperationError(
-                "Could not summarize a pending tool call."
-            ) from None
-        if type(summary) is not str or not summary.strip():
-            raise InvalidOperationError(
-                "Return nonempty text for each pending tool call."
+    with failure_stage("format_review"):
+        for review_id, approval in approvals.items():
+            call = ToolReview(
+                agent_name=approval.agent.name,
+                tool_name=approval.name,
+                tool_namespace=approval.tool_namespace,
+                arguments=approval.arguments,
             )
-        summaries[review_id] = summary
+            try:
+                summary = summarize(call)
+            except Exception:
+                # Formatter failures can contain unredacted arguments.
+                raise InvalidOperationError(
+                    "Could not summarize a pending tool call."
+                ) from None
+            if type(summary) is not str or not summary.strip():
+                raise InvalidOperationError(
+                    "Return nonempty text for each pending tool call."
+                )
+            summaries[review_id] = summary
     return summaries
 
 

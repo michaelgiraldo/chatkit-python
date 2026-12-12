@@ -1,15 +1,58 @@
-"""Diagnostics emitted by the Turnspan SDK."""
+"""Best-effort diagnostics. Reporting must never determine turn state."""
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING
+from contextvars import ContextVar
+from time import monotonic
 
+from ._recovery import recovery_for
 from ._request import current_request
-
-if TYPE_CHECKING:
-    from .turns import TurnState
+from .diagnostics import Diagnostic
+from .errors import FailureCode, TurnspanError
+from .turns import TurnState
 
 logger = logging.getLogger("turnspan")
+_reporting = ContextVar("turnspan_reporting", default=False)
+
+_CODES = {
+    "prepare_user_message": FailureCode.PREPARATION,
+    "convert_input": FailureCode.INPUT,
+    "load_model_history": FailureCode.HISTORY,
+    "run_agent": FailureCode.AGENT,
+    "agent_guardrail": FailureCode.GUARDRAIL,
+    "commit_model_reply": FailureCode.COMMIT,
+    "finish_turn": FailureCode.SETTLEMENT,
+    "verify_checkpoint": FailureCode.CHECKPOINT,
+    "format_review": FailureCode.REVIEW_FORMAT,
+    "validate_policy": FailureCode.CONFIGURATION,
+    "on_turn_finished": FailureCode.OBSERVER,
+    "verify_upload": FailureCode.UPLOAD,
+    "encode_sse": FailureCode.TRANSPORT,
+    "create_stream_response": FailureCode.TRANSPORT,
+    "chatkit-http-send": FailureCode.TRANSPORT,
+    "chatkit-http-disconnect": FailureCode.TRANSPORT,
+    "start_turn": FailureCode.STORAGE,
+    "reconcile_turn": FailureCode.STORAGE,
+    "check_turn_ownership": FailureCode.STORAGE,
+    "load_pending_checkpoint": FailureCode.STORAGE,
+    "pause_for_approval": FailureCode.STORAGE,
+    "claim_approval": FailureCode.STORAGE,
+    "load_accepted_approval": FailureCode.STORAGE,
+    "register_client_tool_call": FailureCode.STORAGE,
+    "cancel_client_tool_call": FailureCode.STORAGE,
+    "add_thread_item": FailureCode.STORAGE,
+    "save_item": FailureCode.STORAGE,
+    "stage_model_exchange": FailureCode.STORAGE,
+    "settle_cancelled_sqlite_work": FailureCode.STORAGE,
+}
+
+
+def _classify(operation: str, error: BaseException) -> FailureCode:
+    if operation in _CODES:
+        return _CODES[operation]
+    if operation.endswith(".encode"):
+        return FailureCode.TRANSPORT
+    return error.reason if isinstance(error, TurnspanError) else FailureCode.UNEXPECTED
 
 
 def log(
@@ -31,19 +74,42 @@ def log_failure(
     level: int = logging.ERROR,
     state: TurnState | None = None,
 ) -> None:
-    """Report an SDK operation and exception class without formatting private data."""
+    """Send the same safe fields to independent logging and application sinks."""
+    if _reporting.get():
+        return
     request = current_request()
-    error_type = type(error).__name__
-    log(
-        level,
-        "%s failed (%s)",
-        operation,
-        error_type,
-        extra={
-            "turnspan_operation": operation,
-            "turnspan_request_id": request.request_id if request else None,
-            "turnspan_error_type": error_type,
-            "turnspan_turn_id": turn_id,
-            "turnspan_state": state,
-        },
+    if request:
+        operation = request.stage_for(error) or operation
+    diagnostic = Diagnostic(
+        operation=operation,
+        code=_classify(operation, error),
+        request_id=request.request_id if request else None,
+        turn_id=turn_id,
+        exception_type=type(error).__name__,
+        recovery=recovery_for(operation, error, state),
+        state=state,
+        elapsed_ms=int((monotonic() - request.started_at) * 1000) if request else None,
     )
+    with _reporting.set(True):
+        log(
+            level,
+            "%s failed (%s)",
+            operation,
+            diagnostic.exception_type,
+            extra={
+                "turnspan_operation": operation,
+                "turnspan_request_id": diagnostic.request_id,
+                "turnspan_error_type": diagnostic.exception_type,
+                "turnspan_turn_id": turn_id,
+                "turnspan_state": state,
+                "turnspan_code": diagnostic.code,
+                "turnspan_recovery": diagnostic.recovery,
+                "turnspan_elapsed_ms": diagnostic.elapsed_ms,
+            },
+        )
+        if request and request.observer is not None:
+            try:
+                request.observer(diagnostic)
+            except Exception, asyncio.CancelledError:
+                # Avoid recursive reporting or leaking details of a failed sink.
+                log(logging.WARNING, "Turnspan diagnostic observer failed")

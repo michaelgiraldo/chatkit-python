@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
+from ._request import failure_stage
 from .errors import ConflictError, NotFoundError
 from .models import Attachment, AttachmentUploadDescriptor
 
@@ -126,7 +127,8 @@ class AttachmentService[TContext = Any]:
             return record
         if isinstance(record, DeletingAttachment):
             raise ConflictError("The attachment is being deleted.")
-        reference = await self.files.verify_upload(record.attachment, context)
+        with failure_stage("verify_upload"):
+            reference = await self.files.verify_upload(record.attachment, context)
         if not reference:
             raise ConflictError("The attachment upload is not complete.")
         return ReadyAttachment(attachment=record.attachment, file_reference=reference)

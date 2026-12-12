@@ -20,6 +20,18 @@ class RequestScope:
     request_id: str = field(default_factory=lambda: uuid4().hex, init=False)
     started_at: float = field(default_factory=monotonic, init=False)
 
+    # Shared by producer and consumer tasks only for this request. Do not
+    # retain exceptions, their tracebacks, or their private inputs.
+    _stages: dict[int, str] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+
+    def remember_stage(self, error: Exception, stage: str) -> None:
+        self._stages.setdefault(id(error), stage)
+
+    def stage_for(self, error: BaseException) -> str | None:
+        return self._stages.get(id(error))
+
     @contextmanager
     def activate(self) -> Iterator[None]:
         # Each read can run in a different task. Never hold a ContextVar token
@@ -59,3 +71,15 @@ def scoped[S: Server, R, **P](
             return await method(server, *args, **kwargs)
 
     return invoke
+
+
+@contextmanager
+def failure_stage(operation: str) -> Iterator[None]:
+    """Preserve the innermost stage across task boundaries without wrapping errors."""
+    try:
+        yield
+    except Exception as error:
+        request = current_request()
+        if request is not None:
+            request.remember_stage(error, operation)
+        raise
