@@ -131,7 +131,7 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
                         emitted_checkpoints.append(event.checkpoint)
                     yield event
 
-        server = RecordingServer(tmp_path, respond)
+        server = RecordingServer(tmp_path, respond, agent=agent)
         events = await server.consume(create_thread())
         ((turn, outcome, _),) = server.finished
         assert outcome is TurnOutcome.WAITING

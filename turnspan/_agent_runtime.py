@@ -28,7 +28,7 @@ from ._openai_continuation import (
     _apply_browser_output,
     prepare_client_tool_run,
 )
-from ._responses_policy import ResponsesPolicy
+from ._responses_policy import ResponsesPolicy, validate_reviewed_text
 from .agent_input import InputConverter
 from .agents import AgentContext, ResponseStreamConverter
 from .errors import InvalidOperationError
@@ -81,6 +81,7 @@ class _AgentRuntime[TContext]:
             raise ValueError("Unknown client tool continuation policy.")
         if self.memory == "responses" and self.max_exchanges is not None:
             raise ValueError("A local exchange limit requires local memory.")
+        self.validate_delivery(self.delivery)
         if self.memory == "responses" or self.client_tool_continuation == "responses":
             config = self.run_config or RunConfig()
             policy = ResponsesPolicy(config)
@@ -92,6 +93,19 @@ class _AgentRuntime[TContext]:
                 "run_config",
                 replace(config, model_settings=replace(settings, store=True)),
             )
+
+    def validate_delivery(
+        self, delivery: Literal["streaming", "reviewed_text"]
+    ) -> None:
+        if delivery == "reviewed_text":
+            if (
+                self.memory == "responses"
+                or self.client_tool_continuation == "responses"
+            ):
+                raise ValueError(
+                    "Reviewed text delivery requires local memory and local client tool continuation."
+                )
+            validate_reviewed_text(self.agent, self.run_config)
 
     async def _new_run_input(
         self, store: ThreadStore[TContext], turn: Turn[TContext]

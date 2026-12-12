@@ -1,4 +1,6 @@
-"""Validate provider-managed history before an agent sends a model request."""
+"""Check delivery and provider-managed history before an agent sends a model request."""
+
+from collections.abc import Iterator
 
 from agents import (
     Agent,
@@ -11,6 +13,38 @@ from agents import (
 
 from .errors import ErrorCode, StreamError
 from .logger import logger
+
+
+def _declared_agents(root: Agent) -> Iterator[Agent]:
+    """Walk static handoffs once, without running application callbacks."""
+    pending = [root]
+    seen: set[int] = set()
+    while pending:
+        agent = pending.pop()
+        if id(agent) in seen:
+            continue
+        seen.add(id(agent))
+        yield agent
+        pending.extend(target for target in agent.handoffs if isinstance(target, Agent))
+
+
+def validate_reviewed_text(root: Agent, config: RunConfig | None) -> None:
+    """Reject runs that cannot possibly review the final output."""
+    if config and config.output_guardrails:
+        return
+    for agent in _declared_agents(root):
+        if agent.output_guardrails:
+            return
+        # A handoff callback may choose a guarded target at run time.
+        # The SDK must still confirm a passed check on the actual final text.
+        if any(
+            not isinstance(target, Agent) and target.is_enabled is not False
+            for target in agent.handoffs
+        ):
+            return
+    raise ValueError(
+        "Reviewed text delivery requires an output guardrail on a final agent or in RunConfig."
+    )
 
 
 class ResponsesPolicy(RunHooks):
@@ -26,18 +60,9 @@ class ResponsesPolicy(RunHooks):
             and self.config.call_model_input_filter
         ):
             raise ValueError("Filtered handoff guardrails require local model history.")
-        pending = [root]
-        seen = set()
-        while pending:
-            agent = pending.pop()
-            if id(agent) in seen:
-                continue
-            seen.add(id(agent))
+        for agent in _declared_agents(root):
             if reason := self._incompatible_setting(agent):
                 raise ValueError(reason)
-            pending.extend(
-                target for target in agent.handoffs if isinstance(target, Agent)
-            )
 
     def _incompatible_setting(self, agent: Agent) -> str | None:
         if agent.output_guardrails or self.config.output_guardrails:

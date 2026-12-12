@@ -387,6 +387,7 @@ class Server[TContext = Any]:
         with _report_operation_errors("load_accepted_approval"):
             thread = await store.load_thread(thread_id, context)
             approval = await store.load_accepted_approval(thread_id, turn_id, context)
+        self._runtime.validate_delivery(approval.checkpoint.delivery)
         return self._respond_to_turn(Turn(thread, approval, context, turn_id))
 
     async def resume_approval(

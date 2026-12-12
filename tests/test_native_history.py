@@ -254,6 +254,22 @@ async def test_approved_native_exchange_on_next_turn_after_two_restarts(
     store = SQLiteThreadStore[RequestContext](tmp_path / "db")
     (review,) = await store.load_pending_approval(thread, pause.turn_id, OWNER)
     receipt = await resumed.approve(thread, pause.turn_id, {review: True}, OWNER)
+    if delivery == "reviewed_text":
+        # A streaming worker may be unable to honor the saved review policy.
+        for memory in ("local", "responses"):
+            worker = Server(
+                Agent(name="Approved", model=ScriptedModel([]), tools=[lookup]),
+                store=store,
+                memory=memory,
+                run_config=RunConfig(tracing_disabled=True),
+            )
+            with pytest.raises(ValueError, match="Reviewed text delivery"):
+                await worker.continue_approval(thread, receipt.turn_id, OWNER)
+            assert (
+                await store.load_turn_state(thread, receipt.turn_id, OWNER)
+                == TurnState.ACCEPTED
+            )
+            assert not calls
     events = await run(await resumed.continue_approval(thread, receipt.turn_id, OWNER))
     assert calls == [True] and "PRIVATE_APPROVED_RESULT" not in str(events)
     model = ScriptedModel([[assistant_message("Follow-up")]])

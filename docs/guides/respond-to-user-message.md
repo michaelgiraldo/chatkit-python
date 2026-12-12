@@ -215,12 +215,19 @@ and provider-managed response IDs.
 
 ### Deliver reviewed text
 
-Add an output guardrail to the agent and pass `delivery="reviewed_text"` to
-`Server`. Turnspan sends the agent’s final text to the browser after the
-guardrail approves that text. A failed check retains no candidate in
-completed model memory. Use streaming delivery for live
-citations, images, or tools that return a value from the browser. Human
-approval of a server tool works with both policies.
+Pass `delivery="reviewed_text"` to `Server` and keep both `memory` and
+`client_tool_continuation` set to `"local"`. Add an output guardrail to
+`RunConfig` or to each agent that can produce the final reply. The constructor
+rejects either Responses setting. It also rejects configurations where no
+agent can review the output. A handoff callback can choose the final agent at
+run time. Turnspan sends only final text that passed review for that agent.
+A failed check retains no candidate in completed model memory.
+When continuing a saved approval, the worker must support the original
+delivery policy. A configuration error leaves the accepted turn available
+for a correctly configured worker.
+
+Use streaming delivery for live citations, images, or tools that return a
+value from the browser. Human approval of a server tool works with both policies.
 
 A server tool can act before the agent writes its final reply. If a tool
 sends an email that requires approval, require approval on the tool before it
