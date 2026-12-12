@@ -42,6 +42,8 @@ before removing the corresponding migration guidance.
 
 | Upstream topic | When to revisit |
 | --- | --- |
+| [Nested agent approvals](https://github.com/openai/openai-agents-python/pull/6657) | Agents SDK 0.27.0 loses `agent_tool_invocation` when resuming a nested tool from JSON. When a release includes this fix, save and restore a real checkpoint and verify the tool name, call ID, and arguments in the output extractor. Keep the migration warning for affected versions. |
+| [Filtered handoffs](https://github.com/openai/openai-agents-python/issues/6408#issuecomment-7639318101) | The SDK intentionally rejects a checkpoint with a missing completed tool result. If retention is permitted, keep the call and result together in saved history and filter each model request with `call_model_input_filter`. Test the resumed run and the next turn. |
 | [Duplicated streamed assistant text](https://github.com/openai/chatkit-python/pull/141) | When upstream changes accumulation, test a retained content part through delivery, disconnect, and reload. Compare the result with Turnspan's stream lifecycle regression before removing its fix. |
 | [Inline PDF and provider storage](https://github.com/openai/chatkit-python/issues/109) | A mocked transport shows what leaves the server. To establish what the provider retains, use provider-side evidence and a synthetic document. |
 | [Source typing with mypy](https://github.com/openai/chatkit-python/pull/7) | Turnspan checks the source and installed wheel with Pyright. Revisit if a consuming app identifies a concrete problem with the published types. |
