@@ -598,7 +598,9 @@ def release_notes(
         else "Local verification of the source commit."
     )
     browser_note = (
-        "\nThe official ChatKit browser flow passed against the installed wheel.\n"
+        "\nChromium exercised the ChatKit web component against the installed "
+        "wheel, including widget actions, stopping a reply, reopening a thread "
+        "and sending a follow-up.\n"
         if browser
         else ""
     )
@@ -622,8 +624,8 @@ python -m pip install 'openai-chatkit[{extras}] @ {wheel_url}#sha256={digest}'
 - Verified wheel SHA-256 `{digest}`.
 - Locked versions in the SDK repository were OpenAI Python `{locked["openai"]}` and Agents SDK `{locked["openai-agents"]}`.
 
-Both Python consumer environments installed the same wheel and exercised FastAPI,
-attachments, mocked model HTTP, and saved tool approvals.
+Both Python environments installed the same wheel and tested FastAPI routes,
+attachments and saved tool approvals. The tests simulated model responses.
 {browser_note}
 {format_consumer_versions(consumers)}
 """

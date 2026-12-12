@@ -93,11 +93,17 @@ the lockfile, and verify it with a fresh `uv sync --locked`.
 
 ## Verify the installed build
 
-For a direct URL install, use the Python interpreter that runs your app.
+For a direct GitHub install, use the Python interpreter that runs your app.
 Replace `EXPECTED_VERSION` with the full version, including the fork suffix.
-Replace `EXPECTED_SOURCE_URL` with the pinned archive or wheel URL before
-its hash fragment. This checks installed metadata. Verify the wheel digest
-separately against `uv.lock` and the release manifest.
+Replace `EXPECTED_SOURCE_URL` with the pinned HTTPS archive or wheel URL
+before its hash fragment. Copy the URL exactly, including `%2B` in a release
+URL. This checks installed metadata. Verify the wheel digest separately
+against `uv.lock` and the release manifest.
+
+For a wheel installed from disk, verify the local file's SHA-256 against
+the manifest before installation. Its recorded `file:` URL can differ from
+the download URL, and installers can encode the same local path differently.
+For example, `uv` can record a literal `+` where `Path.as_uri()` writes `%2B`.
 
 ```sh
 python - <<'PY'
@@ -125,7 +131,7 @@ PY
 
 1. Follow the live route or alias to each serving revision. Record the
    resolved artifact, such as the image digest.
-2. For a direct URL install, run the verification snippet with the app's
+2. For a direct GitHub install, run the verification snippet with the app's
    Python interpreter inside that exact artifact. You can inspect a matching
    container image offline without starting the service. For an index or
    locally copied wheel, the metadata may omit the original URL. Verify
