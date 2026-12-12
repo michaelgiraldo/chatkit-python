@@ -1,22 +1,18 @@
 # Update the client during a response
 
-Keep your UI responsive while the server is working: stream progress text, trigger client-side effects, and run client tools mid-response without blocking everything else.
+These agent tool examples use `delivery="streaming"`. Choose the interaction
+based on whether the agent needs an answer from the browser.
 
-This guide covers three patterns:
-
-- Progress updates for lightweight status while tools run
-- Client effects for fire-and-forget UI behavior
-- Client tools for round-trips to the browser/app during inference
+| Goal | Tool API | What survives a reload |
+| --- | --- | --- |
+| [Show progress](#show-progress-while-tools-run) | `emit(ProgressUpdateEvent(...))` | No thread item |
+| [Trigger a UI effect](#trigger-client-side-effects-without-blocking) | `emit(ClientEffectEvent(...))` | No thread item |
+| [Ask the browser for data](#call-client-tools-mid-inference) | `request_client_tool(...)` | The saved call and its private continuation |
 
 ## Show progress while tools run
 
-Use `ProgressUpdateEvent` when you need lightweight, real-time status. These updates stream immediately to the client and disappear after the turn—they are not stored in the thread.
-
-### From tools
-
-Inside a tool, use `AgentContext.emit` to enqueue progress events. In streaming
-mode, the server forwards them alongside the reply. Progress stays
-out of the stored thread history.
+Inside a tool, use `AgentContext.emit` to enqueue a `ProgressUpdateEvent`.
+The server forwards these updates alongside the reply.
 
 ```python
 from agents import RunContextWrapper, function_tool
@@ -41,9 +37,8 @@ Use short, action-oriented messages. Publish updates when a user can observe a m
 
 ## Trigger client-side effects without blocking
 
-Send `ClientEffectEvent` to trigger fire-and-forget UI work (such as refreshing a view, opening a modal, or showing a toast) without creating thread items or pausing the model stream.
-
-Client effects are ephemeral: they stream immediately to ChatKit.js, trigger your registered effect handler, and are not persisted to the thread history. Use client tool calls instead when you need a round-trip response from the client.
+Use `ClientEffectEvent` to ask the frontend to refresh a view, open a dialog,
+or show a notification. The model keeps running without waiting for a result.
 
 ### Stream a client effect from your server
 
@@ -97,8 +92,6 @@ browser, and Turnspan continues the agent with the returned result.
 Use a `ClientToolThreadStore` to persist the callback and its invocation.
 [Store requirements](custom-store.md#implement-the-client-tool-lifecycle)
 
-Use client effects instead when you do not need to wait for the client callback response for the rest of your response.
-
 ### Define a client tool in your agent
 
 Annotate the tool with the Agents SDK's `ToolContext` and call
@@ -109,8 +102,9 @@ example uses your application's `my_project` helper to supply the project ID.
 tools from the same response, and Turnspan preserves their outputs for
 continuation. Turnspan accepts one browser tool invocation per run.
 
-By default, Turnspan retains the native input and tool results locally and uses them when the browser calls back. Set the server’s `client_tool_continuation` policy before running the agent. The browser handler name and parameters can differ from the
-model function name and arguments.
+Turnspan retains the native input and tool results locally by default. The
+browser handler name and parameters can differ from the model function name
+and arguments.
 [Agents SDK tool use](https://openai.github.io/openai-agents-python/agents/#tool-use-behavior)
 
 ```python
@@ -205,8 +199,9 @@ agent. Keep the provider call ID and native continuation in the authorized store
 | Turnspan `turn.id` | Identifies the server execution that owns writes for the thread. |
 | Provider `invocation.call_id` | Associates a function output with its model tool call. |
 
-The browser item carries its name, arguments, status, and output.
-Only include fields suitable for the browser in the tool arguments.
+The browser item carries its name, arguments, status, and output. Send only
+display-safe arguments. Treat callback output as untrusted input, including
+when it names a resource that another tool will access.
 
 ### Build the next model request
 
@@ -216,14 +211,19 @@ with the matching provider call ID. The visible thread supplies the UI
 history on reload.
 
 For eligible Responses agents that use provider storage, configure
-`client_tool_continuation="responses"` on the server. Turnspan enables response storage and sends the recorded response ID with the new tool output. This option controls browser callbacks. `memory="responses"` controls continuation for ordinary messages. Choose local history when using output guardrails. Reviewed text delivery cannot publish a browser tool request. [Model memory](../concepts/model-memory.md)
+`client_tool_continuation="responses"` on the server. Turnspan enables response
+storage and sends the recorded response ID with the new tool output. This
+setting controls callbacks. [`memory="responses"`](../concepts/model-memory.md)
+controls ordinary messages. Output guardrails require both settings to use
+local history. Reviewed text delivery cannot issue or resume browser tools.
 
 ### Know when a callback can complete
 
 Each thread can have one pending client tool call. A completed handoff leaves
 that exact call pending so a callback can arrive later, even after the server
-restarts with a durable store. New messages and retries cancel the pending
-call. Deleting the call cancels it, and deleting the thread invalidates every
+restarts with a durable store. An accepted new message, retry, or streaming
+widget action supersedes the current turn and cancels a pending call.
+Deleting the call cancels it, and deleting the thread invalidates every
 callback for that thread. Closing or failing a stream before it finishes the
 handoff cancels the exact call the stream opened if it is still pending.
 A result that already won the atomic claim stays completed.
@@ -238,8 +238,11 @@ Resend the same item ID and JSON output after a lost response. An authorized
 repeat returns the existing continuation. The public stream emits reply events
 only from the request that starts the turn. Reload the visible thread to see
 the saved reply after another request has finished. Read the private
-invocation's `continuation_turn_id` with `load_turn_state` to check its
-durable status. A structured form follows the same rules for its submitted answers.
+invocation's `continuation_turn_id`, then call
+`await store.load_turn_state(thread_id, continuation_turn_id, context)`.
+A structured form follows the same rules for its submitted answers. If the
+result is uncertain, [check the saved turn and external effects](troubleshoot.md)
+before repeating any action.
 
 | What happened | What persisted |
 | --- | --- |
@@ -258,11 +261,9 @@ durable status. A structured form follows the same rules for its submitted answe
 3. Resubmit an identical result and verify that the agent starts only once.
    Change the result and verify that it conflicts. Check that a callback
    cancelled by a newer message also conflicts.
-4. With the real ChatKit browser client, trigger the same tool twice in one
+4. With the ChatKit web component, trigger the same tool twice in one
    thread. Check that it receives two different item IDs, submits each
    corresponding callback, and displays the final reply. Inspect SSE and
    reloaded history JSON for the display arguments and output. Use a
    distinct synthetic value in private model input and confirm it is
    absent from both browser payloads.
-
-

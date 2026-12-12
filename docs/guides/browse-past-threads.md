@@ -1,10 +1,12 @@
 # Let users browse past threads
 
-Let users return to previous conversations, see readable titles in a history list, and decide which threads can be continued.
+Let users return to previous conversations, see readable titles in a history
+list, and decide which threads can be continued.
 
 ## Enable thread history in the client
 
-The ChatKit React hooks support a built-in history view that lists past threads. History is enabled by default, but you can configure it explicitly when you create your ChatKit controller:
+History is enabled by default. The React hook lets you choose whether to
+offer delete and rename controls.
 
 ```tsx
 const chatkit = useChatKit({
@@ -17,12 +19,8 @@ const chatkit = useChatKit({
 });
 ```
 
-With `history.enabled: true`, ChatKit.js will:
-
-- Fetch threads from your ChatKit server.
-- Show them in a history list using `thread.title` when available.
-- Let users click a past thread to load its items and continue the conversation.
-- Let users delete and rename threads when the corresponding controls are enabled.
+ChatKit fetches the caller's threads and displays `thread.title` when
+available. Selecting a thread loads its items.
 
 Set `history.enabled: false` to hide the history UI. Your store still persists
 the current conversation.
@@ -39,6 +37,9 @@ rest with `items.list`. In a custom client, while `has_more` is true, use the
 returned page’s `after` cursor and set `order` to `"asc"` on each request.
 Omitting `order` makes `items.list` read in descending order.
 
+This page size controls the browser display. The agent uses
+[model exchanges](../concepts/model-memory.md) for its conversation history.
+
 ## Show readable titles in history
 
 Threads start untitled. Give them short, descriptive titles so the history list is easy to scan.
@@ -51,20 +52,19 @@ browser in one step by yielding `await server.update_thread(turn, {"title": titl
 
 ## Decide which threads can be continued
 
-By default, users can continue any past thread: selecting it in the history view loads its items and reuses the same thread when they send a new message.
+When the user selects an active thread, ChatKit loads its items and reuses
+the thread ID for the next message. Change `thread.status` to pause or close
+the composer. The thread stays in history. [Enforce the write policy on the
+server](#block-server-side-work-when-locked-or-closed) as well.
 
-Use `thread.status` to mark conversations that should no longer accept new messages. Locked and closed threads still appear in history, but the composer UI changes.
-
-Use the locked state for a temporary pause and the closed state when the
-conversation is finished.
-
-| State   | When to use                                    | Input UI                                       | What the user sees |
-|---------|------------------------------------------------|------------------------------------------------|--------------------|
-| Locked  | Temporary pause for moderation or admin action | Composer stays on screen but is disabled; the placeholder shows the lock reason. | The reason for the lock in the disabled composer. |
-| Closed  | Final state when the conversation is done      | The input UI is replaced with an informational banner.                  | A static default message or a custom reason, if provided. |
+| State | When to use | What the user sees |
+| --- | --- | --- |
+| Locked | Temporary pause for review | Disabled composer showing the reason |
+| Closed | Conversation finished | Banner with a default message or your reason |
 
 ### Update thread status (lock, close, or re-open)
 
+Choose the transition that applies in your authorized endpoint.
 
 ```python
 from turnspan.models import ActiveStatus, ClosedStatus, LockedStatus
@@ -98,5 +98,6 @@ an enabled composer. [Upstream browser report](https://github.com/openai/chatkit
 Thread status controls how the client displays the composer. Enforce your
 write policy in the backend for locked or closed threads. Check it before
 dispatching a write operation, or enforce it in your store transaction when a
-thread could close concurrently. Use `prepare_user_message` for admission of new messages and authorize other operations in the endpoint.
-
+thread could close concurrently. `prepare_user_message` checks only new messages.
+Retries, widget actions, form submissions, and callbacks need their own
+authorization checks.

@@ -1,30 +1,22 @@
 # Entities
 
-Entities are structured pieces of information your system can recognize during a conversation, such as names, dates, IDs, or product-specific objects.
-
-They represent meaningful objects in your app’s domain. For example:
-
-- In a notes app, entities might be documents.
-- In a news site, they might be articles.
-- In an online store, they might be products.
-
-When referenced, entities can link messages to real data and power richer actions and previews.
+An entity is an object in your app, such as a document, article, or product.
+The same object can appear in a user's message and an assistant's citation.
+The direction determines which code you need.
 
 ## Entity sources for assistant messages
 
-Entities can be used as cited sources in assistant responses.
+Return an annotation with an
+[`EntitySource`](../api/turnspan/models.md#entities) from a response converter.
+Set `interactive=True` to let the frontend handle clicks and preview requests.
+The browser receives the entity's `data` field. Include only information the
+viewer can read. See [Annotating with custom entities](../guides/add-annotations.md#annotating-with-custom-entities).
 
-**References:**
+## Entity tags in user messages
 
-- The [EntitySource](../api/turnspan/models.md#entities) Pydantic model definition
-- [Add annotations in assistant messages](../guides/add-annotations.md#annotating-with-custom-entities).
-
-## Entity tags as @-mentions in user messages
-
-Users can tag your entities in the composer using @-mentions.
-
-**References**:
-
-- The [Entity](https://openai.github.io/chatkit-js/api/openai/chatkit-react/type-aliases/entity/) TypeScript type definition
-- The [UserMessageTagContent](../api/turnspan/models.md#messages) Pydantic model definition
-- [Accept rich user input](../guides/accept-rich-user-input.md#-mentions-tag-entities-in-user-messages).
+The composer sends a selected [entity](https://openai.github.io/chatkit-js/api/openai/chatkit-react/type-aliases/entity/)
+as [`UserMessageTagContent`](../api/turnspan/models.md#entities). Implement
+`InputConverter.tag_to_message_content` to resolve the ID under the current
+caller's permissions. Turnspan preserves each mention in the text and resolves
+each distinct ID once per message conversion.
+See [Accept rich user input](../guides/accept-rich-user-input.md#-mentions-tag-entities-in-user-messages).
