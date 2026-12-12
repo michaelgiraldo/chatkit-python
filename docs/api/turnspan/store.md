@@ -16,7 +16,9 @@ continuation on a retry of the same result.
 ## Approval storage
 
 `ApprovalThreadStore` saves the private agent checkpoint and its pending
-review IDs. When the app accepts a decision, the store records a successor
+review IDs. Implement `load_pending_checkpoint` for authorized server reads.
+Use [`Server.pending_reviews`](server.md#approvals) to prepare display text.
+When the app accepts a decision, the store records a successor
 turn that can reopen the approved run.
 
 ::: turnspan.store

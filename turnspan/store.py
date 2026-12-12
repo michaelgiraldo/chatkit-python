@@ -621,15 +621,22 @@ class ApprovalThreadStore[TContext = Any](ThreadStore[TContext]):
         pass
 
     @abstractmethod
-    async def load_pending_approval(
+    async def load_pending_checkpoint(
         self, thread_id: str, turn_id: str, context: TContext
-    ) -> tuple[str, ...]:
-        """Read the pending review IDs of the current waiting turn in scope.
+    ) -> ApprovalCheckpoint:
+        """Read the private checkpoint of the current waiting turn in scope.
 
         Raise `NotFoundError` for an unavailable thread and `ConflictError` if
         the expected approval is unavailable. Keep the SDK payload private.
         """
         pass
+
+    async def load_pending_approval(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> tuple[str, ...]:
+        """Read just the review IDs of the current waiting turn in scope."""
+        checkpoint = await self.load_pending_checkpoint(thread_id, turn_id, context)
+        return checkpoint.pending_review_ids
 
     @abstractmethod
     async def claim_approval(

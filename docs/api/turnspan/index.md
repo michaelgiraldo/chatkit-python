@@ -34,8 +34,9 @@ See [custom HTTP delivery](../../guides/prepare-your-app-for-production.md#own-c
   adds browser tool callbacks. [Store checks](store_checks.md) exercise each
   supported contract against your implementation.
 - For tool approvals, [`ApprovalThreadStore`](store.md#approval-storage)
-  saves the checkpoint and review IDs. After authorizing the reviewer, pass
-  decisions keyed by those IDs to [`Server.resume_approval`](server.md#approvals)
+  saves the checkpoint and review IDs. After authorizing the reviewer, use
+  [`Server.pending_reviews`](server.md#approvals) to describe each call. Pass
+  decisions keyed by review ID to [`Server.resume_approval`](server.md#approvals)
   when your endpoint records the decision and opens the stream together.
   If your app records the decision separately, use
   [`Server.approve`](server.md#approvals) and then

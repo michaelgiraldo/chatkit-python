@@ -740,6 +740,17 @@ async def check_approval_store[TContext](
         )
         await store.pause_for_approval(thread.id, parent, checkpoint, owner)
         _require(
+            await peer.load_pending_checkpoint(thread.id, parent, new_context())
+            == checkpoint,
+            "The pending checkpoint must survive a read on another connection",
+        )
+        try:
+            await peer.load_pending_checkpoint(thread.id, parent, fresh(other_context))
+        except NotFoundError:
+            pass
+        else:
+            raise AssertionError("Another owner can read the pending checkpoint")
+        _require(
             await peer.load_pending_approval(thread.id, parent, new_context())
             == (review_id,),
             "The pending review must be available on an independent connection",
@@ -781,6 +792,12 @@ async def check_approval_store[TContext](
             and first.state is TurnState.ACCEPTED,
             "Concurrent identical approvals must share a single accepted successor",
         )
+        try:
+            await peer.load_pending_checkpoint(thread.id, parent, new_context())
+        except ConflictError:
+            pass
+        else:
+            raise AssertionError("A claimed approval is still available for review")
         try:
             await claim(peer, False)
         except ConflictError:

@@ -151,6 +151,20 @@ Test concurrent claims and verify that cancellation and completion remain
 effective after reopening durable storage. Treat the returned tool output
 as client input before using it in any application decision.
 
+## Store pending tool approvals
+
+Implement `ApprovalThreadStore.load_pending_checkpoint(thread_id, turn_id, context)`
+to return the exact private `ApprovalCheckpoint` saved by `pause_for_approval`.
+Check the owner, thread, current turn and waiting state in the same read.
+Raise `NotFoundError` for an inaccessible thread and `ConflictError` when the
+approval is no longer pending. The inherited `load_pending_approval` returns
+just the review IDs.
+
+Keep checkpoint payloads in trusted server storage. Use
+[`Server.pending_reviews`](respond-to-user-message.md#pause-for-tool-approval)
+to format calls for an authorized reviewer. Recheck ownership and the
+pending state inside `claim_approval` before accepting a new decision.
+
 ## Use one ordering for history and retries
 
 Assign each item a stable position when the store first accepts it. Record

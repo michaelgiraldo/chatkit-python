@@ -860,15 +860,14 @@ class SQLiteThreadStore[TContext: UserContext](
         return ApprovalCheckpoint.model_validate_json(row[0])
 
     @_on_worker
-    def load_pending_approval(
+    def load_pending_checkpoint(
         self, thread_id: str, turn_id: str, context: TContext
-    ) -> tuple[str, ...]:
+    ) -> ApprovalCheckpoint:
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN")
-            checkpoint = self._require_pending_approval(
+            return self._require_pending_approval(
                 conn, thread_id, context.user_id, turn_id
             )
-            return checkpoint.pending_review_ids
 
     async def claim_approval(
         self,

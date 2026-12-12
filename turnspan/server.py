@@ -24,6 +24,7 @@ from turnspan.errors import (
 )
 
 from . import operations
+from ._agent_checkpoints import summarize_pending_reviews
 from ._agent_runtime import _AgentRuntime
 from ._browser_output import (
     browser_thread,
@@ -92,6 +93,7 @@ from .turns import (
     RetryTurn,
     RunAgent,
     StructuredInputTurn,
+    ToolReview,
     Turn,
     TurnOutcome,
     TurnState,
@@ -356,6 +358,29 @@ class Server[TContext = Any]:
         for changed in self._local_responses.get(thread_id, ()):
             changed.set()
 
+    async def pending_reviews(
+        self,
+        thread_id: str,
+        approval_turn_id: str,
+        context: TContext,
+        *,
+        summarize: Callable[[ToolReview], str],
+    ) -> dict[str, str]:
+        """Return application summaries keyed by pending Turnspan review ID.
+
+        Authorize the reviewer before calling this server-only method. The
+        synchronous formatter receives private call details and must return
+        nonempty text safe for that reviewer. Reading never claims the turn.
+        """
+        store = _require_approval_store(self.store)
+        with _report_operation_errors("load_pending_checkpoint"):
+            checkpoint = await store.load_pending_checkpoint(
+                thread_id, approval_turn_id, context
+            )
+            return await summarize_pending_reviews(
+                self._runtime.agent, checkpoint, summarize
+            )
+
     async def approve(
         self,
         thread_id: str,
@@ -367,8 +392,7 @@ class Server[TContext = Any]:
 
         Call this from an application endpoint after authenticating and
         authorizing the reviewer. Key the decisions by the IDs returned by
-        the store's `load_pending_approval`. Retrying the same decisions
-        returns the same successor.
+        `pending_reviews`. Retrying the same decisions returns the same successor.
         """
         store = _require_approval_store(self.store)
         review = MappingProxyType(dict(decisions))

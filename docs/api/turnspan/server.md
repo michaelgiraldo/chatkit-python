@@ -14,7 +14,10 @@ Use `Server.execute` with a typed operation when calling from Python.
 
 ## Approvals
 
-Authorize the reviewer in your application. Call `Server.resume_approval`
+Authorize the reviewer in your application. Call `Server.pending_reviews`
+with a [formatter](../../guides/respond-to-user-message.md#pause-for-tool-approval)
+that converts each private `ToolReview` to safe display text. The result maps
+review IDs to summaries. Use those keys with `Server.resume_approval`
 to record their decisions and open the continuation stream. If your app records
 the decision and opens the stream separately, call `Server.approve` first and
 pass the accepted turn ID to `Server.continue_approval`.

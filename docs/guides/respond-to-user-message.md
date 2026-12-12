@@ -123,12 +123,52 @@ the original turn `WAITING` in one store transaction. The store scopes both
 by the authenticated owner, thread, and turn. A failed save produces a
 generic stream error and a `FAILED` turn.
 
-Authenticate and authorize the reviewer in your application endpoint. Use
-`store.load_pending_approval(thread_id, turn_id, context)` to read the
-pending Turnspan review IDs for that checkpoint. Keep the checkpoint payload
-and native provider state in private storage. Send exactly one boolean
-decision per review ID. The IDs let Turnspan distinguish separate approvals
-that reuse a provider call ID. Use
+Authenticate and authorize the reviewer in your application before showing
+the pending calls and again before accepting decisions. Pass the waiting
+thread and turn IDs to `server.pending_reviews`. This Python method checks
+the store scope and verifies each review ID against the saved tool call.
+It works after a restart and leaves the turn waiting.
+
+Supply a synchronous formatter that describes the action in plain text.
+For example, two calls to the same tool might apply different labels. This
+formatter selects a display name from an allowlist and omits any other
+arguments.
+
+```python
+import json
+
+from turnspan.turns import ToolReview
+
+
+def describe_label(call: ToolReview) -> str:
+    if (
+        call.agent_name != "Assistant"
+        or call.tool_name != "label"
+        or call.tool_namespace is not None
+        or not call.arguments
+    ):
+        raise ValueError("Unknown action")
+    value = json.loads(call.arguments)["value"]
+    return {"alpha": "Apply label A", "beta": "Apply label B"}[value]
+
+
+async def list_reviews(
+    thread_id: str, approval_turn_id: str, context: RequestContext
+) -> dict[str, str]:
+    return await server.pending_reviews(
+        thread_id, approval_turn_id, context, summarize=describe_label
+    )
+```
+
+The result maps each Turnspan review ID to the text your formatter returned.
+Show those summaries in your authorized review UI. Keep the private
+`ToolReview` and SDK checkpoint out of responses and logs. Treat arguments
+as untrusted input. A formatter that raises or returns anything other than
+nonempty text causes `InvalidOperationError`, leaving the review pending.
+
+Collect one boolean per review ID. Keep each decision with its ID even if
+your UI reorders the rows. Separate calls can share a tool name or provider
+call ID. Use
 `server.approve(thread_id, turn_id, decisions, context)` to save the decision
 and receive an `ApprovalReceipt` with the successor ID and its recorded state.
 Open a stream while the successor is `ACCEPTED`. An identical submission
