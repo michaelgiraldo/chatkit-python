@@ -32,7 +32,7 @@ from ._responses_policy import ResponsesPolicy
 from .agent_input import InputConverter
 from .agents import AgentContext, ResponseStreamConverter
 from .errors import InvalidOperationError
-from .events import ThreadItemDoneEvent
+from .events import ThreadItemAddedEvent, ThreadItemDoneEvent
 from .memory import HistoryBoundary, ModelHistory
 from .models import AssistantMessageItem
 from .store import ThreadStore
@@ -226,14 +226,20 @@ class _AgentRuntime[TContext]:
             )
         ) as events:
             async for event in events:
-                if pending_reply is not None:
+                # Queued tool events can trail the final answer. Release an
+                # intermediate reply before the next assistant message or pause.
+                if pending_reply is not None and (
+                    isinstance(event, (ApprovalRequired, ClientToolRequest))
+                    or (
+                        isinstance(event, (ThreadItemAddedEvent, ThreadItemDoneEvent))
+                        and isinstance(event.item, AssistantMessageItem)
+                    )
+                ):
                     yield ThreadItemDoneEvent(item=pending_reply)
                     pending_reply = None
                 if isinstance(event, ThreadItemDoneEvent) and isinstance(
                     event.item, AssistantMessageItem
                 ):
-                    # Deltas have already streamed. Hold only the item's done
-                    # until we know whether another event or the SDK's end follows.
                     pending_reply = event.item
                     continue
                 if isinstance(event, ApprovalRequired):

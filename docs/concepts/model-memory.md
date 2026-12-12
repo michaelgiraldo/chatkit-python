@@ -68,9 +68,10 @@ sibling tool results and the originating exchange when the callback resumes.
 A turn can publish private history only while it owns the thread. Rejected
 candidate output and unfinished runs stay outside subsequent model inputs.
 Before publishing the final assistant item from a completed SDK run, Turnspan
-saves the item and its native exchange together. A disconnect at that event
-leaves the reply available to the next model turn after a restart. Streaming
-text deltas still reach the browser as they arrive. The browser may retain
+saves the item and its native exchange together. Queued progress updates and
+client effects can still arrive before the final `thread.item.done`. A disconnect
+at that event leaves the reply available to the next model turn after a restart.
+Streaming text deltas still reach the browser as they arrive. The browser may retain
 partial streamed text from a cancelled turn. On the next request, the agent
 continues from the last committed exchange. Cancellation adds no model
 instruction.
