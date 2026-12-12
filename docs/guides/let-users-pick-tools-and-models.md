@@ -39,8 +39,10 @@ Its `onSearch` and `onSelect` callbacks run in the frontend.
 ## Configure the model picker in the composer
 
 Choose the model IDs your app supports and mark one as the default. This
-example offers GPT-6 Luna and GPT-6.2 Sol.
-[OpenAI model selection](https://developers.openai.com/api/docs/guides/model-selection)
+example offers GPT-6 Luna for focused tasks, GPT-6.2 Sol for everyday work
+and GPT-6.3 Astra for complex reasoning. Use the
+[model selection guide](https://developers.openai.com/api/docs/guides/model-selection)
+to choose options for your workload.
 
 ```ts
 const chatkit = useChatKit({
@@ -55,6 +57,10 @@ const chatkit = useChatKit({
       {
         id: "gpt-6.2-sol",
         label: "GPT-6.2 Sol",
+      },
+      {
+        id: "gpt-6.3-astra",
+        label: "GPT-6.3 Astra",
       },
     ],
   },

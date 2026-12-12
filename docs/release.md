@@ -17,6 +17,8 @@ investigate failures. The ChatKit web component needs no changes.
 **Opening an existing SQLite database upgrades it to schema 3.** Rehearse
 on a copy before stopping old workers and upgrading the live database.
 Custom stores that support retries or approvals need new methods.
+Upgrade OpenAI Python to `3.67.0` or later in the 3.x series for the new
+Responses input types.
 See [Migrate from Turnspan 15 to 16](migrations/15-to-16.md)
 for the cutover steps, moved exception imports and Python API changes.
 
@@ -29,6 +31,15 @@ for the cutover steps, moved exception imports and Python API changes.
 - Convert a retry's input before removing later messages. Reject a stale
   retry if the selected message, attachment binding or current turn changes
   during conversion.
+
+### Model input
+
+- Return `ResponseUserInputContentParam` from attachment and tag converters.
+  This accepts [native audio inputs](guides/upload-files.md#send-a-recording-to-the-model)
+  alongside text, images and files. ChatKit dictation still returns editable text.
+- Set `TURNSPAN_DEMO_MODEL=gpt-6.3-astra` to try GPT-6.3 Astra in the
+  [model demo](quickstart.md#generate-model-responses). GPT-6.2 Sol remains
+  the default.
 
 ### Error handling and diagnostics
 
@@ -67,8 +78,8 @@ for the cutover steps, moved exception imports and Python API changes.
   installed wheel on Python 3.14 and 3.15. Check in Chromium that the
   visible failure reference matches the HTTP header and application report.
 - Update the repository lockfile to OpenAI Python `3.68.0`, FastAPI
-  `0.168.0`, idna `3.22` and sse-starlette `3.7.2`. The supported SDK ranges
-  are unchanged.
+  `0.168.0`, idna `3.22` and sse-starlette `3.7.2`. The Agents SDK stays
+  at `0.27.0`.
 - Run browser checks with Playwright `1.66.0` and Chromium `160.0.8195.19`.
   Run `make browser-install` to refresh the local browser.
 - Update Ruff to `0.17.7` and pin uv `0.13.15` in CI and release workflows.

@@ -3,7 +3,7 @@ from datetime import datetime
 
 import pytest
 from openai.types.responses import (
-    ResponseInputTextParam,
+    ResponseInputTextContentParam,
 )
 from pydantic import JsonValue
 
@@ -54,7 +54,7 @@ async def test_converter_passes_quoted_text_with_the_current_message():
 async def test_input_item_converter_user_input_with_tags():
     class MyInputConverter(InputConverter):
         async def tag_to_message_content(self, tag):
-            return ResponseInputTextParam(
+            return ResponseInputTextContentParam(
                 type="input_text", text=tag.text + " " + tag.data["key"]
             )
 
@@ -108,7 +108,7 @@ async def test_mentions_with_the_same_label_resolve_their_own_ids():
     class Entities(InputConverter):
         async def tag_to_message_content(self, tag):
             looked_up.append(tag.id)
-            return ResponseInputTextParam(type="input_text", text=tag.id)
+            return ResponseInputTextContentParam(type="input_text", text=tag.id)
 
     message = UserMessageItem(
         id="message",

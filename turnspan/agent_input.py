@@ -1,15 +1,15 @@
 """Convert newly admitted user messages and forms into native model input."""
 
+from collections.abc import Sequence
 from inspect import cleandoc
 from typing import assert_never
 
 from openai.types.responses import (
-    ResponseInputContentParam,
     ResponseInputItemParam,
-    ResponseInputMessageContentListParam,
-    ResponseInputTextParam,
+    ResponseInputTextContentParam,
+    ResponseMediaUserMessageParam,
+    ResponseUserInputContentParam,
 )
-from openai.types.responses.response_input_item_param import Message
 
 from .models import (
     Attachment,
@@ -20,11 +20,13 @@ from .models import (
 )
 
 
-def _text_message(text: str) -> Message:
-    return Message(
+def _user_message(
+    text: str, parts: Sequence[ResponseUserInputContentParam] = ()
+) -> ResponseMediaUserMessageParam:
+    return ResponseMediaUserMessageParam(
         type="message",
         role="user",
-        content=[ResponseInputTextParam(type="input_text", text=text)],
+        content=[ResponseInputTextContentParam(type="input_text", text=text), *parts],
     )
 
 
@@ -44,7 +46,7 @@ class InputConverter:
 
     async def attachment_to_message_content(
         self, attachment: Attachment
-    ) -> ResponseInputContentParam:
+    ) -> ResponseUserInputContentParam:
         """
         Convert an attachment in a user message into a message content part to send to the model.
         Required when attachments are enabled.
@@ -55,7 +57,7 @@ class InputConverter:
 
     async def tag_to_message_content(
         self, tag: UserMessageTagContent
-    ) -> ResponseInputContentParam:
+    ) -> ResponseUserInputContentParam:
         """
         Convert a tag in a user message into a message content part to send to the model as context.
         Required when tags are used.
@@ -86,7 +88,7 @@ class InputConverter:
             + "\n".join(lines)
             + "\n</StructuredInput>"
         )
-        return _text_message(text)
+        return _user_message(text)
 
     async def user_message_to_input(
         self, item: UserMessageItem
@@ -105,48 +107,32 @@ class InputConverter:
             else:
                 assert_never(part)
 
-        user_text_item = Message(
-            role="user",
-            type="message",
-            content=[
-                ResponseInputTextParam(
-                    type="input_text", text="".join(message_text_parts)
-                ),
-                *[
-                    await self.attachment_to_message_content(a)
-                    for a in item.attachments
-                ],
-            ],
-        )
-
-        context_items: list[ResponseInputItemParam] = []
+        attachments = [
+            await self.attachment_to_message_content(a) for a in item.attachments
+        ]
+        items: list[ResponseInputItemParam] = [
+            _user_message("".join(message_text_parts), attachments)
+        ]
         if item.quoted_text:
-            context_items.append(
-                _text_message(
+            items.append(
+                _user_message(
                     f"The user is referring to this in particular: \n{item.quoted_text}"
                 )
             )
 
         if tags:
-            tag_content: ResponseInputMessageContentListParam = [
+            tag_content = [
                 await self.tag_to_message_content(tag) for tag in tags.values()
             ]
-            context_items.append(
-                Message(
-                    role="user",
-                    type="message",
-                    content=[
-                        ResponseInputTextParam(
-                            type="input_text",
-                            text=cleandoc("""
-                                # User-provided context for @-mentions
-                                - When referencing resolved entities, use their canonical names **without** '@'.
-                                - The '@' form appears only in user text and should not be echoed.
-                            """).strip(),
-                        ),
-                        *tag_content,
-                    ],
+            items.append(
+                _user_message(
+                    cleandoc("""
+                        # User-provided context for @-mentions
+                        - When referencing resolved entities, use their canonical names **without** '@'.
+                        - The '@' form appears only in user text and should not be echoed.
+                    """),
+                    tag_content,
                 )
             )
 
-        return [user_text_item, *context_items]
+        return items

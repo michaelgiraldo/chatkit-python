@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 
 CORE_IMPORTS = """\
 from agents import Agent
+from openai.types.responses import ResponseInputAudioFileParam
 from turnspan import Server
 from turnspan.agents import AgentContext, ResponseStreamConverter
 from turnspan.agent_input import InputConverter
@@ -20,7 +21,7 @@ from turnspan.errors import (
     ApprovalError, ConfigurationError, ConflictError, NotFoundError, TurnSupersededError,
 )
 from turnspan.events import ThreadItemUpdatedEvent, ThreadStreamEvent
-from turnspan.models import ThreadMetadata
+from turnspan.models import Attachment, ThreadMetadata
 from turnspan.operations import CreateThread, Operation
 from turnspan.protocol import BrowserReply, encode_message, encode_sse, parse_request, to_operation
 from turnspan.requests import ChatKitReq
@@ -32,6 +33,13 @@ from turnspan.store_checks import check_client_tool_store, check_thread_store
 from turnspan.turns import ActionResult, ShowForm, RunAgent, ToolReview, Turn, TurnOutcome, WidgetActionTurn
 from turnspan.widget_models import WidgetComponent, WidgetRoot
 from turnspan.widget_stream import stream_widget
+
+
+class AudioConverter(InputConverter):
+    async def attachment_to_message_content(
+        self, attachment: Attachment
+    ) -> ResponseInputAudioFileParam:
+        return {"type": "input_audio", "file_id": "file-synthetic"}
 """
 
 

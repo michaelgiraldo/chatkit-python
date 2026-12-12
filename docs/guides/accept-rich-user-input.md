@@ -214,7 +214,7 @@ Treat the tag and its data as client input. Have `fetch_article_summary`
 check access to the article on each lookup, including retries.
 
 ```python
-from openai.types.responses import ResponseInputTextParam
+from openai.types.responses import ResponseInputTextContentParam
 
 from turnspan.agent_input import InputConverter
 from turnspan.models import UserMessageTagContent
@@ -226,14 +226,14 @@ class ArticleInputConverter(InputConverter):
 
     async def tag_to_message_content(
         self, tag: UserMessageTagContent
-    ) -> ResponseInputTextParam:
+    ) -> ResponseInputTextContentParam:
         if tag.data.get("type") != "article":
-            return ResponseInputTextParam(
+            return ResponseInputTextContentParam(
                 type="input_text", text=f"Tagged reference: {tag.text}"
             )
 
         article = await fetch_article_summary(tag.id, self.context)
-        return ResponseInputTextParam(
+        return ResponseInputTextContentParam(
             type="input_text",
             text=(
                 "<ARTICLE_TAG>\n"

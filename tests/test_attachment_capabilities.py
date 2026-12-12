@@ -6,7 +6,7 @@ from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from openai.types.responses import ResponseInputContentParam
+from openai.types.responses import ResponseUserInputContentParam
 from pydantic import AnyUrl
 
 from tests._types import RequestContext
@@ -532,7 +532,7 @@ async def test_prepare_user_message_persists_resolved_changes(
     class Converter(InputConverter):
         async def attachment_to_message_content(
             self, attachment: Attachment
-        ) -> ResponseInputContentParam:
+        ) -> ResponseUserInputContentParam:
             assert attachment.metadata == {"verified": True}
             return {"type": "input_text", "text": "verified file"}
 

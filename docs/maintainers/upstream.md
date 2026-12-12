@@ -40,8 +40,8 @@ and merged pull requests alongside open issues and pull requests. Update the
 reviewed commit above after checking the range. Record each behavior change
 and its regression in the corresponding commit or PR.
 
-Check the published ChatKit JS types alongside the Python SDK. For Turnspan 15
-the reference was [ChatKit JS 1.9.0](https://github.com/openai/chatkit-js/releases/tag/%40openai%2Fchatkit%401.9.0)
+Check the published ChatKit JS types alongside the Python SDK. For Turnspan 16
+the references are [ChatKit JS 1.9.0](https://github.com/openai/chatkit-js/releases/tag/%40openai%2Fchatkit%401.9.0)
 and [the React wrapper 1.6.1](https://github.com/openai/chatkit-js/releases/tag/%40openai%2Fchatkit-react%401.6.1).
 The demo loads the web component from OpenAI's CDN. Run the installed-wheel
 browser checks using `make browser-install` and `make browser-check` to

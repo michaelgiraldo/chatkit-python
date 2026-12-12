@@ -4,12 +4,14 @@ import asyncio
 import json
 from pathlib import Path
 
+import httpx2
 import pytest
-from agents import Agent, RunConfig
+from agents import Agent, OpenAIResponsesModel, RunConfig
 from agents.testing import ScriptedModel, assistant_message
-from openai.types.responses import ResponseInputContentParam
+from openai.types.responses import ResponseUserInputContentParam
 
 from tests._types import RequestContext
+from tests.helpers.provider import mock_client, responses_stream
 from tests.test_native_history import OWNER, message, run
 from turnspan.agent_input import InputConverter
 from turnspan.attachments import AttachmentFileStore, AttachmentService
@@ -26,6 +28,7 @@ from turnspan.operations import (
     DeleteAttachment,
     RetryResponse,
 )
+from turnspan.protocol import encode_message
 from turnspan.server import Server, StreamingResult
 from turnspan.sqlite import SQLiteThreadStore
 from turnspan.turns import TurnState
@@ -42,11 +45,11 @@ class Files(AttachmentFileStore[RequestContext]):
 class Convert(InputConverter):
     async def attachment_to_message_content(
         self, attachment: Attachment
-    ) -> ResponseInputContentParam:
+    ) -> ResponseUserInputContentParam:
         return {"type": "input_text", "text": "original content"}
 
 
-def reopen(path, model, converter=Convert, *, uploads=True):
+def reopen(path, model, converter: type[InputConverter] = Convert, *, uploads=True):
     return Server(
         Agent(name="retry", model=model),
         store=SQLiteThreadStore[RequestContext](path),
@@ -54,6 +57,76 @@ def reopen(path, model, converter=Convert, *, uploads=True):
         input_converter=lambda context: converter(),
         run_config=RunConfig(tracing_disabled=True),
     )
+
+
+@pytest.mark.parametrize("source", ["file_id", "audio_url"])
+async def test_astra_audio_replay_and_retry(tmp_path: Path, source: str):
+    path = tmp_path / "audio.db"
+    requests: list[dict] = []
+    lookups: list[str] = []
+
+    class AudioConverter(InputConverter):
+        async def attachment_to_message_content(
+            self, attachment: Attachment
+        ) -> ResponseUserInputContentParam:
+            lookups.append(attachment.id)
+            if source == "file_id":
+                return {
+                    "type": "input_audio",
+                    "file_id": f"file-private-{len(lookups)}",
+                }
+            return {"type": "input_audio", "audio_url": "data:audio/mpeg;base64,SUQz"}
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.path == "/v1/responses"
+        requests.append(json.loads(request.content))
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            text=responses_stream(
+                len(requests), model="gpt-6.3-astra", phase="final_answer"
+            ),
+        )
+
+    async with mock_client(respond) as provider:
+        model = OpenAIResponsesModel("gpt-6.3-astra", provider)
+        app = reopen(path, model, AudioConverter)
+        await app.register_uploaded_attachment(
+            FileAttachment(id="clip", name="clip.mp3", mime_type="audio/mpeg"), OWNER
+        )
+        prompt = message("Describe the sound.")
+        prompt.attachments.append("clip")
+        first = await app.execute(CreateThread(input=prompt), OWNER)
+        assert isinstance(first, StreamingResult) and first.thread_id
+        events = await run(first)
+        selected = next(
+            e.item
+            for e in events
+            if e.type == "thread.item.done" and isinstance(e.item, UserMessageItem)
+        )
+        for operation in (
+            AddUserMessage(thread_id=first.thread_id, input=message("Follow up")),
+            RetryResponse(thread_id=first.thread_id, item_id=selected.id),
+        ):
+            stream = await reopen(path, model, AudioConverter).execute(operation, OWNER)
+            assert isinstance(stream, StreamingResult)
+            events.extend(await run(stream))
+
+    browser = b"".join(encode_message(e) for e in events)
+    assert b"file-private-" not in browser and b"data:audio" not in browser
+    assert lookups == ["clip", "clip"]
+    assert all(r["model"] == "gpt-6.3-astra" for r in requests)
+    original, followup, retry = [r["input"] for r in requests]
+    assert followup[0] == original[0]
+    assert followup[1]["phase"] == "final_answer"
+    assert len(retry) == len(original) == 1
+    for index, turn in enumerate((original, retry), 1):
+        assert turn[0]["content"][1] == {
+            "type": "input_audio",
+            source: f"file-private-{index}"
+            if source == "file_id"
+            else "data:audio/mpeg;base64,SUQz",
+        }
 
 
 async def seed(path: Path) -> RetryResponse:
@@ -94,7 +167,7 @@ async def test_retry_rejection_preserves_history_and_owner(tmp_path: Path, reaso
     class Denied(Convert):
         async def attachment_to_message_content(
             self, attachment: Attachment
-        ) -> ResponseInputContentParam:
+        ) -> ResponseUserInputContentParam:
             raise InvalidOperationError("Access revoked.")
 
     model = ScriptedModel([[assistant_message("still here")]])
@@ -138,7 +211,7 @@ async def test_retry_converts_once_and_rechecks_before_writing(
     class Delayed(Convert):
         async def attachment_to_message_content(
             self, attachment: Attachment
-        ) -> ResponseInputContentParam:
+        ) -> ResponseUserInputContentParam:
             calls.append(attachment.id)
             entered.set()
             await release.wait()

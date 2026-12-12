@@ -1,6 +1,7 @@
 import json
 
 import httpx2
+import pytest
 from fastapi.testclient import TestClient
 
 from docs.examples import model_quickstart, quickstart
@@ -182,7 +183,21 @@ def test_quickstart_slow_reply_streams_text_before_finishing(monkeypatch, tmp_pa
     assert reply.item.content[0].text == "".join(chunks)
 
 
-async def test_model_quickstart_streams_and_reuses_saved_history(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("setting", "override", "expected"),
+    [
+        (None, None, "gpt-6.2-sol"),
+        ("gpt-6.3-astra", None, "gpt-6.3-astra"),
+        ("gpt-6.3-astra", "gpt-6-luna", "gpt-6-luna"),
+    ],
+)
+async def test_model_quickstart_streams_and_reuses_saved_history(
+    monkeypatch, tmp_path, setting, override, expected
+):
+    if setting is None:
+        monkeypatch.delenv("TURNSPAN_DEMO_MODEL", raising=False)
+    else:
+        monkeypatch.setenv("TURNSPAN_DEMO_MODEL", setting)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     database = tmp_path / "model.db"
     model_requests = []
@@ -193,11 +208,13 @@ async def test_model_quickstart_streams_and_reuses_saved_history(monkeypatch, tm
         return httpx2.Response(
             200,
             headers={"content-type": "text/event-stream"},
-            text=responses_stream(len(model_requests)),
+            text=responses_stream(len(model_requests), model=expected),
         )
 
     async with mock_client(respond) as provider:
-        model_app = model_quickstart.create_app(client=provider, database=database)
+        model_app = model_quickstart.create_app(
+            client=provider, database=database, model=override
+        )
         async with (
             model_app.router.lifespan_context(model_app),
             httpx2.AsyncClient(
@@ -234,7 +251,9 @@ async def test_model_quickstart_streams_and_reuses_saved_history(monkeypatch, tm
                 and event.update.delta == "Example reply"
                 for event in first_events
             )
-        restarted_app = model_quickstart.create_app(client=provider, database=database)
+        restarted_app = model_quickstart.create_app(
+            client=provider, database=database, model=override
+        )
         async with (
             restarted_app.router.lifespan_context(restarted_app),
             httpx2.AsyncClient(
@@ -256,7 +275,7 @@ async def test_model_quickstart_streams_and_reuses_saved_history(monkeypatch, tm
             assert reply.item.content[0].text == "Example reply"
 
     assert len(model_requests) == 2
-    assert model_requests[0]["model"] == "gpt-6.2-sol"
+    assert all(request["model"] == expected for request in model_requests)
     assert model_requests[0]["stream"] is True
     history = model_requests[1]["input"]
     assert [item["role"] for item in history] == ["user", "assistant", "user"]

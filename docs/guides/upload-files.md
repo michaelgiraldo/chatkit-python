@@ -236,7 +236,11 @@ the file.
 ```python
 import base64
 
-from openai.types.responses import ResponseInputFileParam, ResponseInputImageParam
+from openai.types.responses import (
+    ResponseInputFileContentParam,
+    ResponseInputImageContentParam,
+    ResponseUserInputContentParam,
+)
 
 from turnspan.agent_input import InputConverter
 from turnspan.attachments import AttachmentRecordStore, ReadyAttachment
@@ -255,19 +259,21 @@ class MyConverter(InputConverter):
         self.records = records
         self.context = context
 
-    async def attachment_to_message_content(self, attachment: Attachment):
+    async def attachment_to_message_content(
+        self, attachment: Attachment
+    ) -> ResponseUserInputContentParam:
         record = await self.records.load_attachment_record(attachment.id, self.context)
         if not isinstance(record, ReadyAttachment) or record.attachment != attachment:
             raise NotFoundError("Attachment unavailable.")
         content = await read_verified_bytes(record.file_reference, self.context)
         if isinstance(attachment, ImageAttachment):
-            return ResponseInputImageParam(
+            return ResponseInputImageContentParam(
                 type="input_image",
                 detail="auto",
                 image_url=as_data_url(attachment.mime_type, content),
             )
         if attachment.mime_type == "application/pdf":
-            return ResponseInputFileParam(
+            return ResponseInputFileContentParam(
                 type="input_file",
                 file_data=as_data_url(attachment.mime_type, content),
                 filename=attachment.name or "unknown",
@@ -293,6 +299,34 @@ server = Server(
     input_converter=lambda context: MyConverter(conversation_store, context),
 )
 ```
+
+### Send a recording to the model
+
+Use [ChatKit dictation](accept-rich-user-input.md#dictation-speech-to-text-input)
+when the visitor wants to edit a transcript. Use an attachment and
+[Responses audio input](https://developers.openai.com/api/docs/guides/audio-understanding)
+when the model needs to hear the recording itself.
+
+For GPT-6.3 Astra, return an audio part from `attachment_to_message_content`.
+After checking the caller's access, resolve the verified file to its OpenAI
+Files API ID. The ChatKit attachment ID identifies a different record.
+
+```python
+from openai.types.responses import ResponseInputAudioFileParam
+
+
+def audio_part(verified_file_id: str) -> ResponseInputAudioFileParam:
+    return {"type": "input_audio", "file_id": verified_file_id}
+```
+
+For inline audio, supply `audio_url` with a supported base64 data URL
+instead of `file_id`. [Saved model history](../concepts/model-memory.md)
+includes that URL and its audio bytes. A follow-up reuses saved input.
+Retrying the original message runs the converter again.
+
+A [video reference](https://developers.openai.com/api/docs/guides/tools-video-understanding)
+also requires a matching `video_read` tool. Turnspan does not configure
+tools or upload media on your behalf.
 
 ## Show image attachment previews in thread
 
