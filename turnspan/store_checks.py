@@ -451,8 +451,8 @@ async def check_thread_store[TContext](
         await store.add_thread_item(thread.id, last_message, message_context)
         stored_ids = [
             *ascending_ids,
-            app_note.id,
             *form_ids,
+            app_note.id,
             sdk_note.id,
             last_message.id,
         ]

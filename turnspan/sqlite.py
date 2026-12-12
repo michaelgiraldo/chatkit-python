@@ -141,7 +141,7 @@ def _on_worker[TStore: SQLiteThreadStore[Any], **P, T](
 _ATTACHMENT_RECORD = TypeAdapter[AttachmentRecord](AttachmentRecord)
 _APPROVAL_DECISIONS = TypeAdapter(dict[str, bool])
 _MODEL_ITEMS = TypeAdapter(list[dict[str, JsonValue]])
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 # Bound the extra pagination lookahead row to a SQLite signed integer.
 _SQLITE_MAX_INTEGER = 2**63 - 1
 
@@ -173,16 +173,19 @@ class SQLiteThreadStore[TContext: UserContext](
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version == _SCHEMA_VERSION:
+                return
+            if version not in (0, 1, 2):
+                raise ValueError(
+                    f"Unsupported Turnspan SQLite schema version {version}."
+                )
             if version == 0:
                 # Version zero includes empty files and the pre-package example schema.
                 self._create_schema(conn)
             if version in (0, 1):
                 self._create_memory_schema(conn)
-                conn.execute("PRAGMA user_version = 2")
-            elif version != _SCHEMA_VERSION:
-                raise ValueError(
-                    f"Unsupported Turnspan SQLite schema version {version}."
-                )
+            self._migrate_transcript(conn)
+            conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
 
     @staticmethod
     def _create_schema(conn: sqlite3.Connection) -> None:
@@ -200,17 +203,6 @@ class SQLiteThreadStore[TContext: UserContext](
             created_at TEXT NOT NULL,
             data TEXT NOT NULL,
             UNIQUE (id, user_id)
-            )"""
-        )
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS items (
-            id TEXT PRIMARY KEY,
-            thread_id TEXT NOT NULL,
-            user_id TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            data TEXT NOT NULL,
-            FOREIGN KEY (thread_id, user_id) REFERENCES threads (id, user_id)
-                ON DELETE CASCADE
             )"""
         )
         conn.execute(
@@ -263,9 +255,6 @@ class SQLiteThreadStore[TContext: UserContext](
             "CREATE INDEX IF NOT EXISTS threads_by_user ON threads (user_id, created_at, id)"
         )
         conn.execute(
-            "CREATE INDEX IF NOT EXISTS items_by_thread ON items (thread_id, user_id, created_at, id)"
-        )
-        conn.execute(
             """CREATE TABLE IF NOT EXISTS approval_receipts (
             thread_id TEXT NOT NULL,
             user_id TEXT NOT NULL,
@@ -299,11 +288,53 @@ class SQLiteThreadStore[TContext: UserContext](
             """CREATE INDEX IF NOT EXISTS exchanges_by_thread ON model_exchanges
                 (thread_id, user_id, committed, sequence)"""
         )
+
+    @staticmethod
+    def _migrate_transcript(conn: sqlite3.Connection) -> None:
+        # The previous items table was append-only apart from in-place edits
+        # and deletions. Its rowid captures admission order even when message
+        # preparation finished out of order. Make this position durable.
+        has_items = conn.execute("PRAGMA table_info(items)").fetchone() is not None
+        has_parents = (
+            conn.execute("PRAGMA table_info(model_message_parents)").fetchone()
+            is not None
+        )
+        if has_parents:
+            conn.execute("ALTER TABLE model_message_parents RENAME TO old_parents")
+        if has_items:
+            conn.execute("ALTER TABLE items RENAME TO old_items")
         conn.execute(
-            """CREATE TABLE IF NOT EXISTS model_message_parents (
+            """CREATE TABLE items (
+                position INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT NOT NULL UNIQUE,
+                thread_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                data TEXT NOT NULL,
+                FOREIGN KEY (thread_id, user_id) REFERENCES threads (id, user_id)
+                    ON DELETE CASCADE
+            )"""
+        )
+        conn.execute(
+            """CREATE TABLE model_message_parents (
                 message_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
                 parent_sequence INTEGER NOT NULL
             )"""
+        )
+        if has_items:
+            conn.execute(
+                """INSERT INTO items (position, id, thread_id, user_id, data)
+                   SELECT rowid, id, thread_id, user_id, data FROM old_items"""
+            )
+        if has_parents:
+            conn.execute(
+                """INSERT INTO model_message_parents (message_id, parent_sequence)
+                   SELECT message_id, parent_sequence FROM old_parents"""
+            )
+            conn.execute("DROP TABLE old_parents")
+        if has_items:
+            conn.execute("DROP TABLE old_items")
+        conn.execute(
+            "CREATE INDEX items_by_thread ON items (thread_id, user_id, position)"
         )
 
     @staticmethod
@@ -991,24 +1022,20 @@ class SQLiteThreadStore[TContext: UserContext](
                     )
                 """
                 params.extend(HIDDEN_ITEM_TYPES)
-            created_after: str | None = None
+            query = f"SELECT data FROM items WHERE {condition}"
             if after is not None:
                 conn.execute("BEGIN")
                 cursor_row = conn.execute(
-                    f"SELECT created_at FROM items WHERE {condition} AND id = ?",
+                    f"SELECT position FROM items WHERE {condition} AND id = ?",
                     (*params, after),
                 ).fetchone()
                 if cursor_row is None:
                     raise NotFoundError(f"Item {after} not found")
-                created_after = cursor_row[0]
-
-            query = f"SELECT data FROM items WHERE {condition}"
-            if created_after is not None:
                 comparison = ">" if order == "asc" else "<"
-                query += f" AND (created_at, id) {comparison} (?, ?)"
-                params.extend((created_after, after))
+                query += f" AND position {comparison} ?"
+                params.append(cursor_row[0])
 
-            query += f" ORDER BY created_at {order}, id {order} LIMIT ?"
+            query += f" ORDER BY position {order} LIMIT ?"
             params.append(min(limit + 1, _SQLITE_MAX_INTEGER))
 
             items_cursor = conn.execute(query, params)
@@ -1105,11 +1132,10 @@ class SQLiteThreadStore[TContext: UserContext](
         if self._callback_status(conn, *scope, item.id) is not None:
             raise ConflictError("The client tool callback ID is already reserved")
         conn.execute(
-            "INSERT INTO items (id, thread_id, user_id, created_at, data) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO items (id, thread_id, user_id, data) VALUES (?, ?, ?, ?)",
             (
                 item.id,
                 *scope,
-                _sort_timestamp(item.created_at),
                 _ItemData(
                     item=item,
                     widget_revision=uuid4().hex
@@ -1212,11 +1238,9 @@ class SQLiteThreadStore[TContext: UserContext](
                     form_turn_id = current[1]
             saved = conn.execute(
                 """
-                INSERT INTO items (id, thread_id, user_id, created_at, data)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    created_at = excluded.created_at,
-                    data = excluded.data
+                INSERT INTO items (id, thread_id, user_id, data)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET data = excluded.data
                 WHERE items.thread_id = excluded.thread_id
                     AND items.user_id = excluded.user_id
                 """,
@@ -1224,7 +1248,6 @@ class SQLiteThreadStore[TContext: UserContext](
                     item.id,
                     thread_id,
                     context.user_id,
-                    _sort_timestamp(item.created_at),
                     _ItemData(
                         item=item,
                         form_turn_id=form_turn_id,
@@ -1498,7 +1521,7 @@ class SQLiteThreadStore[TContext: UserContext](
             scope = (thread_id, context.user_id)
             self._require_thread(conn, *scope)
             row = conn.execute(
-                """SELECT data, created_at FROM items
+                """SELECT data, position FROM items
                 WHERE id = ? AND thread_id = ? AND user_id = ?""",
                 (item_id, *scope),
             ).fetchone()
@@ -1528,8 +1551,8 @@ class SQLiteThreadStore[TContext: UserContext](
             )
             conn.execute(
                 """DELETE FROM items
-                WHERE thread_id = ? AND user_id = ? AND (created_at, id) > (?, ?)""",
-                (*scope, row[1], item_id),
+                WHERE thread_id = ? AND user_id = ? AND position > ?""",
+                (*scope, row[1]),
             )
         return item
 

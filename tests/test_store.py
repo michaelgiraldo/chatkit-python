@@ -639,7 +639,7 @@ async def test_reopening_an_answered_form_requires_an_explicit_owner(form_store)
 
 
 @pytest.mark.asyncio
-async def test_file_backed_example_reopens_with_stable_timestamp_order(tmp_path: Path):
+async def test_reopen_pages_tied_timestamps_by_admission_order(tmp_path: Path):
     path = tmp_path / "turns.sqlite3"
     thread = make_thread()
     store = SQLiteThreadStore[RequestContext](path)
@@ -660,11 +660,11 @@ async def test_file_backed_example_reopens_with_stable_timestamp_order(tmp_path:
     reopened = SQLiteThreadStore[RequestContext](path)
     assert await reopened.load_thread(thread.id, DEFAULT_CONTEXT) == thread
     page = await reopened.load_thread_items(thread.id, None, 1, "asc", DEFAULT_CONTEXT)
-    assert [item.id for item in page.data] == ["a"]
+    assert [item.id for item in page.data] == ["b"]
     second_page = await reopened.load_thread_items(
         thread.id, page.after, 1, "asc", DEFAULT_CONTEXT
     )
-    assert [item.id for item in second_page.data] == ["b"]
+    assert [item.id for item in second_page.data] == ["a"]
 
 
 @pytest.mark.asyncio

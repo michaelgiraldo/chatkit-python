@@ -139,9 +139,13 @@ as client input before using it in any application decision.
 
 ## Use one ordering for history and retries
 
-Normalize `created_at` to UTC and order by `(created_at, id)`. Use the
-same order for history pages, cursor lookups, and retry truncation. Test
-with two items that share a timestamp and with a retry at a page boundary.
+Assign each item a stable position when the store first accepts it. Record
+the model predecessor for a user message in the same transaction. Use that
+position for history pages, cursor lookups and retry truncation. Edits keep
+their position. Keep `created_at` for display.
+
+A slow input check can let a later message finish first. Test that ordering
+and a retry at a page boundary, including messages with identical timestamps.
 
 ## Check your app's store
 

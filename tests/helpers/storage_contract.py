@@ -449,7 +449,10 @@ class ThreadStoreContract(ABC):
             content=[],
             inference_options=InferenceOptions(),
         )
-        for item_id in ("d", "a", "c"):
+        for item_id in ("d", "b", "a", "c"):
+            if item_id == target.id:
+                await self.store.add_thread_item(thread.id, target, DEFAULT_CONTEXT)
+                continue
             await self.store.add_thread_item(
                 thread.id,
                 AssistantMessageItem(
@@ -460,7 +463,6 @@ class ThreadStoreContract(ABC):
                 ),
                 DEFAULT_CONTEXT,
             )
-        await self.store.add_thread_item(thread.id, target, DEFAULT_CONTEXT)
 
         with pytest.raises(ConflictError):
             await self.store.truncate_after(thread.id, "a", DEFAULT_CONTEXT)
@@ -477,7 +479,7 @@ class ThreadStoreContract(ABC):
             "asc",
             DEFAULT_CONTEXT,
         )
-        assert [item.id for item in surviving_items.data] == ["a", "b"]
+        assert [item.id for item in surviving_items.data] == ["d", "b"]
 
     @pytest.mark.asyncio
     async def test_save_and_load_thread_metadata(self):

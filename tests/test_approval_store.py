@@ -198,7 +198,7 @@ async def test_migrating_pre_package_store_preserves_a_pending_review(tmp_path: 
     ).checkpoint == CHECKPOINT
 
     with closing(sqlite3.connect(path)) as conn, conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (2,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (3,)
         conn.execute("PRAGMA user_version = 99")
     with pytest.raises(
         ValueError, match="Unsupported Turnspan SQLite schema version 99"

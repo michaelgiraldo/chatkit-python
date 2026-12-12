@@ -313,9 +313,11 @@ class ThreadStore[TContext = Any](ABC):
         *,
         include_hidden: bool = True,
     ) -> Page[ThreadItem]:
-        """Load up to `limit` items in creation order, starting after `after`.
+        """Load up to `limit` items in admission order, starting after `after`.
 
-        Use a stable order for items with the same timestamp. Accept `"asc"`
+        Assign an immutable position when the item is first inserted. Record
+        the model predecessor in that same transaction for user messages.
+        Use this order for retries too. Accept `"asc"`
         for oldest first and `"desc"` for newest first. If more items exist,
         set `has_more=True` and return a cursor in `Page.after` for the next page.
         When `include_hidden=False`, exclude `HIDDEN_ITEM_TYPES` and pending
