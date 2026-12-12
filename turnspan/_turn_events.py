@@ -7,10 +7,10 @@ from typing import TYPE_CHECKING
 from ._browser_output import browser_event
 from ._client_tools import _ClientToolHandoffs
 from ._pending_items import track_pending_item
+from ._recovery import recovery_event, recovery_for
 from ._stream import _closing_stream
 from .errors import (
     CustomStreamError,
-    ErrorCode,
     NotFoundError,
     StreamError,
     TurnSupersededError,
@@ -195,6 +195,7 @@ async def deliver_turn_events[TContext](
         # Close the event producer before committing WAITING, so no producer work
         # from this turn remains after a reviewer can claim its checkpoint.
         if approval is not None:
+            operation = "pause_for_approval"
             try:
                 store = _require_approval_store(server.store)
                 await store.pause_for_approval(
@@ -204,10 +205,6 @@ async def deliver_turn_events[TContext](
                 raise
             except NotFoundError:
                 raise TurnSupersededError("The approval turn is unavailable") from None
-            except Exception as exc:
-                # Storage errors may contain private run state.
-                log_failure("pause_for_approval", exc, turn_id=turn_id)
-                raise StreamError(ErrorCode.STREAM_ERROR) from None
 
     except asyncio.CancelledError, GeneratorExit:
         try:
@@ -231,16 +228,25 @@ async def deliver_turn_events[TContext](
         raise
     except TurnSupersededError:
         raise
-    except (CustomStreamError, StreamError) as error:
-        await handoffs.cancel()
-        await server.store.require_current_turn(thread.id, turn_id, context)
-        yield stream_error_event(error)
     except Exception as error:
-        # Provider and store exceptions can include private model input or output.
-        log_failure(operation, error, turn_id=turn_id)
+        # Only the application event producer may opt into custom browser
+        # text or retry. Store exceptions can contain private model state.
+        if operation == "read_turn_event" and isinstance(
+            error, (CustomStreamError, StreamError)
+        ):
+            failure = stream_error_event(error)
+        else:
+            state = None
+            if operation in ("commit_model_reply", "pause_for_approval"):
+                # A writer may have committed before losing its acknowledgement.
+                try:
+                    state = await server.store.load_turn_state(
+                        thread.id, turn_id, context
+                    )
+                except Exception as read_error:
+                    log_failure("reconcile_turn", read_error, turn_id=turn_id)
+            log_failure(operation, error, turn_id=turn_id, state=state)
+            failure = recovery_event(recovery_for(operation, error, state))
         await handoffs.cancel()
         await server.store.require_current_turn(thread.id, turn_id, context)
-        yield ErrorEvent(
-            code=ErrorCode.STREAM_ERROR,
-            allow_retry=True,
-        )
+        yield failure

@@ -4,9 +4,10 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import TYPE_CHECKING
 
+from ._recovery import recovery_event
 from ._stream import _closing_stream
 from ._turn_events import deliver_turn_events
-from .errors import ConflictError, ErrorCode, NotFoundError, TurnSupersededError
+from .errors import ConflictError, NotFoundError, Recovery, TurnSupersededError
 from .events import (
     ErrorEvent,
     ThreadItemRemovedEvent,
@@ -113,7 +114,7 @@ async def run_turn[TContext](
                             )
                             yield ThreadItemRemovedEvent(item_id=item_id)
                 await server.store.require_current_turn(thread.id, turn_id, context)
-                yield ErrorEvent(code=ErrorCode.STREAM_ERROR, allow_retry=True)
+                yield recovery_event(Recovery.REVIEW)
     except TurnSupersededError, NotFoundError:
         outcome = TurnOutcome.SUPERSEDED
     except asyncio.CancelledError, GeneratorExit:

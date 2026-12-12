@@ -896,7 +896,8 @@ async def test_callback_cleanup_failure_preserves_original_disposition(
             message="Public operation failed", allow_retry=False
         )
     if fault == "raised":
-        assert isinstance(events[-1], ErrorEvent) and events[-1].message is None
+        assert isinstance(events[-1], ErrorEvent) and not events[-1].allow_retry
+        assert events[-1].message and "private" not in events[-1].message
     (failure,) = [
         record
         for record in caplog.records

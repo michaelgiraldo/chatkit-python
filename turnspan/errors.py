@@ -117,9 +117,13 @@ class ErrorCode(StrEnum):
     STREAM_ERROR = "stream.error"
 
 
-DEFAULT_ALLOW_RETRY: dict[ErrorCode, bool] = {
-    ErrorCode.STREAM_ERROR: True,
-}
+class Recovery(StrEnum):
+    """Safe next step for an operator or visitor after an unexpected failure."""
+
+    RELOAD = "reload"
+    VERIFY = "verify"
+    REVIEW = "review"
+    CONTACT_SUPPORT = "contact_support"
 
 
 class BaseStreamError(ABC, TurnspanError):
@@ -139,13 +143,10 @@ class StreamError(BaseStreamError):
         self,
         code: ErrorCode,
         *,
-        allow_retry: bool | None = None,
+        allow_retry: bool = False,
     ):
         self.code = code
-        if allow_retry is None:
-            self.allow_retry = DEFAULT_ALLOW_RETRY.get(code, False)
-        else:
-            self.allow_retry = allow_retry
+        self.allow_retry = allow_retry
 
 
 class CustomStreamError(BaseStreamError):

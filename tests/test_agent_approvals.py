@@ -33,7 +33,6 @@ from turnspan.agents import AgentContext
 from turnspan.errors import (
     ConflictError,
     CustomStreamError,
-    ErrorCode,
     InvalidOperationError,
 )
 from turnspan.events import (
@@ -319,7 +318,8 @@ async def test_turn_fails_when_approval_checkpoint_cannot_be_saved(
     else:
         monkeypatch.setattr(server.store, "pause_for_approval", fail_pause)
     events = await server.consume(create_thread())
-    assert events[-1] == ErrorEvent(code=ErrorCode.STREAM_ERROR, allow_retry=True)
+    assert isinstance(events[-1], ErrorEvent) and not events[-1].allow_retry
+    assert events[-1].message and "Check" in events[-1].message
     ((_, outcome, _),) = server.finished
     assert outcome is TurnOutcome.FAILED
     assert all(b"private-checkpoint" not in encode_message(event) for event in events)

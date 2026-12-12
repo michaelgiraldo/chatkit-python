@@ -7,7 +7,6 @@ import pytest
 
 from tests._types import RequestContext
 from tests.helpers.server import DEFAULT_CONTEXT, make_server
-from turnspan.errors import ErrorCode
 from turnspan.events import (
     AssistantMessageContentPartAdded,
     AssistantMessageContentPartAnnotationAdded,
@@ -283,9 +282,8 @@ async def test_stream_can_be_read_across_tasks(responder_fails):
             assert first == ProgressUpdateEvent(text="First")
             second = await asyncio.create_task(anext(stream))
             if responder_fails:
-                assert second == ErrorEvent(
-                    code=ErrorCode.STREAM_ERROR, allow_retry=True
-                )
+                assert isinstance(second, ErrorEvent) and not second.allow_retry
+                assert second.message and "Check" in second.message
             else:
                 assert second == ProgressUpdateEvent(text="Second")
 
