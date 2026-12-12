@@ -371,7 +371,7 @@ async def transcribe(
         "audio/ogg": "ogg",
     }.get(audio_input.media_type)
     if not ext:
-        raise InvalidOperationError("Unsupported audio format.")
+        raise InvalidOperationError.public("Unsupported audio format.")
 
     transcription = await client.audio.transcriptions.create(
         model="gpt-transcribe",

@@ -60,6 +60,8 @@ async def chatkit_endpoint(
 The adapter serves JSON or an SSE stream. It returns HTTP 400 for malformed
 JSON, HTTP 422 for an invalid or unsupported operation, HTTP 404 for a
 missing resource, and HTTP 409 for a conflict with the current thread state.
+Unexpected operation failures before streaming return a generic HTTP 500.
+Use the `X-Request-ID` header to find [related diagnostics](troubleshoot.md).
 Once streaming begins, execution failures can reach the client as SSE error events.
 [FastAPI adapter reference](../api/turnspan/fastapi.md)
 
@@ -88,6 +90,8 @@ Pass an async `prepare_user_message(thread, proposed_message, context)` callback
 to enrich or reject incoming messages. Return a message with its original
 identity, timestamp and verified attachment IDs. Raise `InvalidOperationError`
 to reject it before persistence, attachment binding, supersession or inference.
+Use `InvalidOperationError.public("Choose a different file.")` to supply
+a safe HTTP 422 message. Other exception text stays private in the adapter.
 Retries and continuations use the stored input.
 
 Agents SDK input guardrails execute inside the run, after Turnspan accepts the
@@ -120,8 +124,9 @@ The [SQLite store](../api/turnspan/sqlite.md) implements this
 capability across database connections. When the SDK interrupts for approval,
 Turnspan captures the paused run, saves its private checkpoint and marks
 the original turn `WAITING` in one store transaction. The store scopes both
-by the authenticated owner, thread, and turn. A failed save produces a
-generic stream error and a `FAILED` turn.
+by the authenticated owner, thread, and turn. If saving fails, Turnspan checks the durable turn state. A confirmed
+`WAITING` turn can resume even if the acknowledgment was lost. When there
+is no saved checkpoint, verify the state before repeating any action.
 
 Authenticate and authorize the reviewer in your application before showing
 the pending calls and again before accepting decisions. Pass the waiting

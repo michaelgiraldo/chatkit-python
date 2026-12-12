@@ -29,6 +29,18 @@ for the cutover steps and Python API changes.
   retry if the selected message, attachment binding or current turn changes
   during conversion.
 
+### Error handling and diagnostics
+
+- Import storage exceptions from `turnspan.errors`. Catch `TurnspanError`
+  for domain failures. Use `.public()` for explicit HTTP 422 messages.
+- Unexpected failures before streaming return a redacted HTTP 500 in FastAPI.
+  Each response carries `X-Request-ID`. Use `Server(on_diagnostic=...)`
+  or the structured log fields to [investigate a failed turn](guides/troubleshoot.md).
+- A failed logger or observer cannot turn a model timeout into a successful
+  turn. When an acknowledgment is lost, Turnspan checks the stored state of
+  a reply or paused approval. Built-in messages no longer invite blind retries.
+  Explicitly enable retries only when repeating the operation is safe.
+
 ### Reviews and custom stores
 
 - Reject incompatible reviewed-text settings before running tools. Check
@@ -42,7 +54,8 @@ for the cutover steps and Python API changes.
 ### Dependencies and release checks
 
 - Exercise overlapping turns, retry races and store contracts against the
-  installed wheel on Python 3.14 and 3.15.
+  installed wheel on Python 3.14 and 3.15. Check in Chromium that the
+  visible failure reference matches the HTTP header and application report.
 
 - Update the repository lockfile to OpenAI Python `3.67.0`, FastAPI
   `0.168.0`, and idna `3.22`. The supported SDK ranges are unchanged.

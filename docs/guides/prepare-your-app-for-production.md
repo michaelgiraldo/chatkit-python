@@ -86,123 +86,44 @@ When you call the model (for example via the OpenAI Responses API), include the 
 
 ## Monitor logs and errors
 
-You should be able to answer questions like “what went wrong for this user at this time?” and “are ChatKit requests healthy right now?” before you roll out broadly.
+Track HTTP responses, stream errors and durable outcomes separately.
+An HTTP 200 response can contain a failed stream. A timeout can follow a
+successful write. Use the [troubleshooting guide](troubleshoot.md) to
+decide what can safely be repeated.
 
 ### Capture client logs
 
-On the **client side**, subscribe to ChatKit’s log and error events and forward them into your own telemetry system, tagged with:
+Use the [ChatKit.js events](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/chatkitevents/)
+or the React `onError` and `onLog` callbacks to count failures. Keep an
+allowlist of the fields your app needs. Client events may contain message
+contents, error text and tool arguments. This example records only the event
+category.
 
-- User identifier (or stable anonymous id).
-- Session or request id.
-- The current thread id.
-
-In React, use the `onLog` and `onError` callbacks for
-[ChatKit.js events](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/chatkitevents/).
-
-```tsx
-import { ChatKit, useChatKit } from "@openai/chatkit-react";
-
-export function SupportChat({
-  backendUrl,
-  domainKey,
-  userId,
-}: {
-  backendUrl: string;
-  domainKey: string;
-  userId: string;
-}) {
-  const { control } = useChatKit({
-    api: { url: backendUrl, domainKey },
-    onLog: ({ name, data }) =>
-      sendToTelemetry({
-        name,
-        // Avoid forwarding raw message text or tool arguments directly.
-        data: scrubSensitiveFields(data),
-        userId,
-      }),
-    onError: ({ error }) =>
-      sendToTelemetry({
-        name: "chatkit.error",
-        error: scrubSensitiveFields(error),
-        userId,
-      }),
-  });
-
-  return <ChatKit control={control} className="h-[600px]" />;
-}
-```
-
-With the web component, listen for `chatkit.log` and `chatkit.error` events:
-
-```ts
-import type { OpenAIChatKit } from "@openai/chatkit";
-
-const chatkit = document.getElementById("my-chat") as OpenAIChatKit;
-
-chatkit.addEventListener("chatkit.log", ({ detail }) => {
-  sendToTelemetry({
-    name: detail.name,
-    data: scrubSensitiveFields(detail.data),
-    userId,
-  });
-});
-
-chatkit.addEventListener("chatkit.error", (event) => {
-  sendToTelemetry({
-    name: "chatkit.error",
-    error: scrubSensitiveFields(event.detail.error),
-    userId,
-  });
+```js
+chatkit.addEventListener("chatkit.error", () => {
+  sendToTelemetry({ name: "chatkit.error" });
 });
 ```
-
-These events can include **PII and message contents**, so avoid blanket-forwarding entire payloads; instead, extract and forward only the fields you need (for example, error codes, item ids, thread ids, and high‑level event names) and/or scrub sensitive fields before sending them to your logging provider.
 
 ### Monitor your ChatKit endpoint
 
-Turnspan writes failure diagnostics to Python’s `turnspan` logger. The
-message names the failed operation and exception class. A structured log
-handler can also read these fields from the `LogRecord`.
+Preserve the server-generated `X-Request-ID` header and the structured
+[diagnostic fields](../api/turnspan/diagnostics.md) from the `turnspan`
+logger. Match the header to `turnspan_request_id`. Configure a synchronous
+[application observer](troubleshoot.md#connect-an-application-observer)
+to send the same metadata to a queue. Keep exceptions, tracebacks and raw
+requests out of telemetry. Audit the app server and provider tracing
+separately.
 
-| Field | What it tells you |
-| --- | --- |
-| `turnspan_operation` | Where to investigate, for example `claim_approval`, `commit_model_reply`, `encode_sse` or `finish_turn`. |
-| `turnspan_error_type` | The exception class, such as `OperationalError`. |
-| `turnspan_turn_id` | The affected turn when available. Failures during request admission can precede creation of a turn. |
+Count expected HTTP rejections with endpoint metrics. A visitor pressing Stop
+or starting a newer turn can cancel or supersede work. Track these outcomes
+separately from failures. An error in the `on_turn_finished` callback leaves
+the previously saved outcome in place.
 
-Include your app’s request ID in endpoint telemetry so you can correlate a
-failure that has no turn ID. Preserve these fields in your logging formatter.
-Turnspan’s failure records omit exception messages and tracebacks because a
-provider or store may include conversation contents in either. Configure your
-application server, SDK tracing and custom handlers separately.
-
-Use the reported operation to decide what to do next.
-
-- **`commit_model_reply`** means the store could not confirm the final
-  reply and model exchange. Check the stored turn and its last committed
-  exchange before retrying.
-- **`finish_turn`** means the final state could not be confirmed. After
-  restoring store access, reload the turn and check any external tool’s
-  receipt before deciding whether to run it again.
-- **`on_turn_finished`** means an application observer failed after the
-  store settled the turn. Recover the observer’s work using the saved outcome.
-- **`settle_cancelled_sqlite_work`** means a SQLite operation encountered a
-  problem while its caller was cancelling. Read the persisted state before
-  repeating the request.
-- **`encode_sse`** identifies a failure while framing an event for the
-  browser. Look at the event producer and reload the thread to see which
-  operations committed before delivery failed.
-
-The FastAPI adapter sends the message from `InvalidOperationError` or
-`UnsupportedOperationError` to the caller in HTTP 422 responses.
-`CustomStreamError` also carries a browser-facing message in streaming
-delivery. Put only user-facing text in those exceptions. Once an SSE response
-has started, an encoder or connection failure can end it before an error
-frame reaches the browser.
-
-Expected missing resources and conflicts have HTTP status codes for endpoint
-metrics. A visitor pressing Stop is an ordinary cancellation. Use the durable
-turn outcome to distinguish a cancellation from a model or store failure.
+For HTTP 422 and streaming messages, use the [public error
+contract](../api/turnspan/errors.md#choose-what-visitors-can-see). An encoder
+or connection failure can end the response before the browser receives an
+error event.
 
 ## Security and authentication
 
@@ -326,7 +247,7 @@ class ObservedResponse(ChatKitStreamingResponse):
     async def stream_events(
         self, result: StreamingResult
     ) -> AsyncIterator[ThreadStreamEvent]:
-        async for event in result:
+        async for event in super().stream_events(result):
             observe_event(event)
             yield event
 

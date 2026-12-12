@@ -32,6 +32,7 @@ nav = [
     { "Keep your app in sync with ChatKit" = "guides/keep-your-app-in-sync-with-chatkit.md" },
     { "Let your app draft and send messages" = "guides/let-your-app-draft-and-send-messages.md" },
     { "Handle feedback" = "guides/handle-feedback.md" },
+    { "Troubleshoot a failed turn" = "guides/troubleshoot.md" },
     { "Prepare your app for production" = "guides/prepare-your-app-for-production.md" },
   ] },
   { "API Reference" = [
@@ -41,6 +42,7 @@ nav = [
       { "agent input" = "api/turnspan/agent_input.md" },
       { "agents" = "api/turnspan/agents.md" },
       { "attachments" = "api/turnspan/attachments.md" },
+      { "diagnostics" = "api/turnspan/diagnostics.md" },
       { "errors" = "api/turnspan/errors.md" },
       { "events" = "api/turnspan/events.md" },
       { "fastapi" = "api/turnspan/fastapi.md" },

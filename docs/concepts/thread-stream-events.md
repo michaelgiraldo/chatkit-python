@@ -31,9 +31,14 @@ For a failure during a turn, Turnspan can send an [`ErrorEvent`](../api/turnspan
 while the connection is writable. A disconnect or encoding failure can end
 the response before the browser receives an error. Use the turn ID and the
 [`turnspan` log](../guides/prepare-your-app-for-production.md#monitor-your-chatkit-endpoint)
-to investigate. For a custom Python transport, keep handling exceptions from
-the iterator. An unexpected failure can send an error event and then raise as
-you continue reading.
+to investigate. A request reference can identify a failure even before a turn exists.
+[Check the stored outcome](../guides/troubleshoot.md) before repeating an
+action. Built-in recovery messages disable retry. A saved reply can still
+exist after an error event.
+
+A custom Python transport should keep handling exceptions from the iterator.
+A failure while settling a turn can raise after an error event. The FastAPI
+adapter avoids sending a second error for that failure.
 
 In a streaming widget action, raise [`CustomStreamError`](../api/turnspan/errors.md)
 with a message suitable for the visitor. Set `allow_retry=True` when repeating

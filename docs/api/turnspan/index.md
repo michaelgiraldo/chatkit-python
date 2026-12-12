@@ -20,7 +20,8 @@ A custom transport that receives a [`StreamingResult`](server.md#streaming-resul
 owns the iterator. Use it as an async context manager so early exits close
 the stream. Its `final_state` reports the persisted outcome when available.
 See [custom HTTP delivery](../../guides/prepare-your-app-for-production.md#own-custom-http-delivery),
-[stream events](events.md), and [SDK errors](errors.md).
+[stream events](events.md), [SDK errors](errors.md), and
+[structured diagnostics](diagnostics.md).
 
 ## Storage and models
 
