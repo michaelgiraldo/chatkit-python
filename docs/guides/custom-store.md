@@ -43,6 +43,12 @@ network calls outside the transaction. Pass `turn.id` to app-managed store
 writes that belong to the response. A transient event already in flight can
 still reach the browser while a newer turn takes ownership.
 
+Raise `turnspan.store.TurnSupersededError` when `start_turn`,
+`require_current_turn`, or a turn-scoped write finds that another turn
+owns the thread. This tells an open stream to stop. Use its base class
+`ConflictError` for other conflicts, such as a second attempt to start
+the current turn. A late `finish_turn` returns the saved disposition.
+
 Implement `commit_model_reply` as one write transaction. Check the running
 owner, insert the final assistant item, and commit the native model exchange.
 With `finish_turn=True`, settle the turn in that same transaction. A widget
@@ -70,9 +76,17 @@ continues and the form stays pending. To implement this behavior, save the
 issuing turn ID with the form. Compare it with the active turn inside the
 transaction that claims the form. A form issued by the active turn can be
 answered immediately. Once the newer reply finishes, an older pending form
-can be submitted again. Save the original submission and successor ID in the
-same transaction. An identical submission returns the same successor. A
-different submission for that form raises a conflict.
+can be submitted again.
+
+`claim_pending_item` receives keyword arguments `submission` and
+`next_turn_id`. Store the original `StructuredInputSubmission`, the
+answered or skipped item, and the accepted successor together. Return
+the successor ID. On replay, the server may already have read the
+answered item. Check for an existing receipt before requiring pending
+status. An identical submission returns the original ID, even after the
+successor finishes. Raise `ConflictError` for a different submission.
+Compare the full input because two submissions can produce the same
+displayed answer to a single-choice question.
 
 For a retry, `truncate_after` returns the retained `UserMessageItem`.
 Restore the model predecessor recorded at admission. Before returning, atomically make later items disappear from pagination and direct
@@ -151,7 +165,9 @@ and a retry at a page boundary, including messages with identical timestamps.
 
 Run `check_thread_store` for every thread store, including text-only apps. It
 checks user isolation, turn ownership, native model history, and concurrent
-patches. It follows history cursors in both directions through interleaved
+patches. It reloads a message accepted by `begin_turn` and the completed
+reply. For forms, it checks competing answers, successor IDs, replay,
+and changed submissions. It follows history cursors in both directions through interleaved
 visible items and app and SDK context notes. Each visible item
 must appear exactly once, and a browser cursor must never expose a private
 item ID. Set `check_structured_input=False`, `check_retry=False`, or
@@ -173,10 +189,10 @@ connections. Substitute your own adapter to check its implementation. Each
 check creates a synthetic thread.
 When `check_thread_deletion=False`, dispose of the database to remove it.
 
-If your request context holds mutable state, pass a `context_factory` to the
-thread, browser tool, and approval checks. It receives the visitor's template
-and returns a new context with the same user and tenant identity. Two submissions from one visitor then have
-separate request state. Operations within a single simulated turn share their
+If your request context holds mutable state, pass a `context_factory` to
+each check. It receives the visitor's template and returns a new context
+with the same user and tenant identity. Two submissions from one visitor
+then have separate request state. Operations within a single simulated turn share their
 context. Omitting the factory reuses the supplied contexts.
 
 ```python
@@ -216,7 +232,9 @@ async def test_app_store(tmp_path):
         store, user, other_context=other, peer=peer, context_factory=new_request
     )
     # Include these checks for stores that support widget edits or browser tools.
-    await check_widget_store(store, user, other_context=other, peer=peer)
+    await check_widget_store(
+        store, user, other_context=other, peer=peer, context_factory=new_request
+    )
     await check_client_tool_store(
         store, user, other_context=other, peer=peer, context_factory=new_request
     )

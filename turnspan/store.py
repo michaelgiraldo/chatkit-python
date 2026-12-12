@@ -150,7 +150,13 @@ def validate_client_tool_registration(
 
 
 class ThreadStore[TContext = Any](ABC):
-    """Persist threads and their items, with access scoped by the request context."""
+    """Persist threads and their items, with access scoped by the request context.
+
+    When a turn loses ownership, raise `TurnSupersededError` from ownership
+    checks and turn-scoped writes. This lets an in-flight stream stop cleanly.
+    Use `ConflictError` for other conflicts such as a duplicate start.
+    `finish_turn` returns the recorded disposition even after supersession.
+    """
 
     def generate_thread_id(self, context: TContext) -> str:
         """Return a new identifier for a thread. Override this method to customize thread ID generation."""
@@ -255,14 +261,18 @@ class ThreadStore[TContext = Any](ABC):
 
     @abstractmethod
     async def start_turn(self, thread_id: str, turn_id: str, context: TContext) -> None:
-        """Atomically move the current accepted turn to running, once."""
+        """Atomically move the current accepted turn to running, once.
+
+        Raise `TurnSupersededError` for a stale owner and `ConflictError`
+        for a current turn that has already started.
+        """
         pass
 
     @abstractmethod
     async def require_current_turn(
         self, thread_id: str, turn_id: str, context: TContext
     ) -> None:
-        """Raise `ConflictError` when this turn no longer owns the thread."""
+        """Raise `TurnSupersededError` when this turn no longer owns the thread."""
         pass
 
     @abstractmethod
@@ -395,7 +405,13 @@ class ThreadStore[TContext = Any](ABC):
         Record which turn issued a form. If a different turn is ACCEPTED or
         RUNNING, reject the claim in the same transaction and leave the form
         pending. A form with no recorded owner can be claimed when the thread
-        is idle. Accept a supplied successor turn in the same transaction.
+        is idle. Save the original `submission` and accept the supplied
+        `next_turn_id` in the same transaction. Return that ID on success.
+
+        An identical replay returns the saved successor, even if `expected`
+        is already answered or skipped. Raise `ConflictError` on a different
+        submission, including changes that yield the same displayed answer.
+        Return `None` only for a claim without a successor.
         """
         raise UnsupportedOperationError("Pending input is unavailable.")
 

@@ -12,7 +12,7 @@ from turnspan.models import ThreadMetadata, WidgetItem
 from turnspan.operations import RunWidgetAction
 from turnspan.server import Server
 from turnspan.sqlite import SQLiteThreadStore
-from turnspan.store import ConflictError, NotFoundError
+from turnspan.store import ConflictError, NotFoundError, ThreadStore
 from turnspan.store_checks import check_widget_store
 from turnspan.turns import PreviewWidget, ReplaceWidget
 from turnspan.widgets import Card, Text
@@ -138,3 +138,29 @@ async def test_packaged_widget_store_contract(tmp_path):
         other_context=RequestContext(user_id="other"),
         peer=SQLiteThreadStore(path),
     )
+
+
+async def test_widget_store_check_supports_request_contexts_without_deletion(tmp_path):
+    class WidgetStore(SQLiteThreadStore[RequestContext]):
+        delete_thread = ThreadStore.delete_thread
+
+        async def replace_widget_if_current(
+            self, thread_id, item_id, widget, context, **kwargs
+        ):
+            requests.append(context)
+            return await super().replace_widget_if_current(
+                thread_id, item_id, widget, context, **kwargs
+            )
+
+    requests: list[RequestContext] = []
+    owner = RequestContext(user_id="owner")
+    await check_widget_store(
+        WidgetStore(tmp_path / "widgets.db"),
+        owner,
+        other_context=RequestContext(user_id="other"),
+        context_factory=lambda template: RequestContext(user_id=template.user_id),
+        check_thread_deletion=False,
+    )
+    first, second = requests
+    assert first is not second and first is not owner and second is not owner
+    assert first.user_id == second.user_id == owner.user_id

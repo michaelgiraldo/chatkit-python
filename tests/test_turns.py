@@ -193,6 +193,29 @@ async def test_client_tool_routes_only_the_exact_active_item(tmp_path: Path):
     assert resumed.tool_call.output == "current"
 
 
+async def test_external_supersession_ends_the_open_stream_before_inference(
+    tmp_path: Path,
+):
+    async def respond(turn: Turn[RequestContext]) -> AsyncIterator[_RunEvent]:
+        yield TextReply("Stale output")
+
+    server = RecordingServer(tmp_path, respond)
+    stream = await server.open_stream(create_thread())
+    assert stream.thread_id is not None
+    peer = SQLiteStore(tmp_path / "turns.sqlite")
+    async with stream:
+        events = aiter(stream)
+        await anext(events)
+        await peer.begin_turn(stream.thread_id, "replacement", DEFAULT_CONTEXT)
+        assert [event async for event in events] == []
+    assert stream.final_state is TurnState.SUPERSEDED
+    assert not server.received
+    assert (
+        await peer.load_turn_state(stream.thread_id, "replacement", DEFAULT_CONTEXT)
+        is TurnState.ACCEPTED
+    )
+
+
 async def test_accepting_a_turn_fences_the_older_responder_before_the_new_stream_starts(
     tmp_path: Path,
 ):

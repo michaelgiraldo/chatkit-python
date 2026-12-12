@@ -154,6 +154,11 @@ class SQLiteThreadStore[TContext: UserContext](
     """A durable local store with a database transaction per write."""
 
     def __init__(self, db_path: str | Path):
+        if str(db_path) in ("", ":memory:"):
+            raise ValueError(
+                "SQLiteThreadStore requires a database file. An empty path or "
+                "':memory:' creates a separate database for each connection."
+            )
         self.db_path = db_path
         # Shared-cache connections can raise SQLITE_LOCKED instead of waiting.
         self._operations = Lock()

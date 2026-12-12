@@ -30,7 +30,12 @@ from turnspan.models import (
     UserMessageItem,
 )
 from turnspan.sqlite import SQLiteThreadStore
-from turnspan.store import ConflictError, NotFoundError, ThreadStore
+from turnspan.store import (
+    ConflictError,
+    NotFoundError,
+    ThreadStore,
+    TurnSupersededError,
+)
 from turnspan.store_checks import check_client_tool_store, check_thread_store
 from turnspan.turns import ClientToolContinuation, TurnOutcome, TurnState
 
@@ -309,6 +314,103 @@ async def test_callback_replay_compares_scoped_json_results(tmp_path: Path):
         await submit({"x": [False, 0], "y": "a"})
     with pytest.raises(NotFoundError):
         await submit({"x": [0, False], "y": "a"}, ALTERNATIVE_CONTEXT)
+
+
+@pytest.mark.parametrize("path", [":memory:", Path(":memory:"), ""])
+def test_sqlite_rejects_per_connection_databases(path: str | Path):
+    with pytest.raises(ValueError, match="database file"):
+        SQLiteThreadStore[RequestContext](path)
+
+
+async def test_core_store_check_requires_admitted_messages(tmp_path: Path):
+    class MissingMessageStore(SQLiteThreadStore[RequestContext]):
+        async def begin_turn(self, *args, **kwargs):
+            kwargs.pop("message", None)
+            await super().begin_turn(*args, **kwargs)
+
+    with pytest.raises(AssertionError, match="begin_turn"):
+        await check_thread_store(
+            MissingMessageStore(tmp_path / "messages.db"),
+            DEFAULT_CONTEXT,
+            other_context=ALTERNATIVE_CONTEXT,
+            check_structured_input=False,
+            check_retry=False,
+        )
+
+
+@pytest.mark.parametrize(
+    "operation", ["require_current_turn", "patch_thread", "start_turn"]
+)
+async def test_core_store_check_requires_precise_ownership_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+):
+    store = SQLiteThreadStore[RequestContext](tmp_path / "ownership.db")
+    original = getattr(store, operation)
+
+    async def general_conflict(*args, **kwargs):
+        try:
+            return await original(*args, **kwargs)
+        except TurnSupersededError as exc:
+            raise ConflictError("No longer current") from exc
+
+    monkeypatch.setattr(store, operation, general_conflict)
+    with pytest.raises(AssertionError, match="TurnSupersededError"):
+        await check_thread_store(
+            store, DEFAULT_CONTEXT, other_context=ALTERNATIVE_CONTEXT
+        )
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        ("missing_id", "successor"),
+        ("new_id_on_replay", "replay"),
+        ("changed_answer", "different answer"),
+        ("ignored_submission", "different submission"),
+    ],
+)
+async def test_core_store_check_requires_replayable_form_claims(
+    tmp_path: Path, fault: str, reason: str
+):
+    class BrokenFormStore(SQLiteThreadStore[RequestContext]):
+        async def claim_pending_item(
+            self,
+            thread_id,
+            expected,
+            replacement,
+            context,
+            *,
+            next_turn_id=None,
+            submission=None,
+        ):
+            if (
+                fault == "changed_answer"
+                and expected.status == "answered"
+                and expected != replacement
+            ):
+                return next_turn_id
+            successor = await super().claim_pending_item(
+                thread_id,
+                expected,
+                replacement,
+                context,
+                next_turn_id=next_turn_id,
+                submission=None if fault == "ignored_submission" else submission,
+            )
+            if fault == "missing_id":
+                return None
+            if fault == "new_id_on_replay":
+                return next_turn_id
+            return successor
+
+    path = tmp_path / "forms.db"
+    with pytest.raises(AssertionError, match=reason):
+        await check_thread_store(
+            BrokenFormStore(path),
+            DEFAULT_CONTEXT,
+            other_context=ALTERNATIVE_CONTEXT,
+            peer=BrokenFormStore(path),
+        )
 
 
 @pytest.mark.asyncio
