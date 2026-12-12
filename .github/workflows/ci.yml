@@ -32,7 +32,9 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.14"
+          python-version: |
+            3.15
+            3.14
           check-latest: true
 
       - name: Setup uv
@@ -65,8 +67,8 @@ jobs:
       - name: Build and check the stable manual
         run: make stable-docs
 
-      - name: Build and verify installed distributions
-        run: make wheel-check
+      - name: Verify installed distributions and upgrade Turnspan 15 databases
+        run: make candidate-check
 
       - name: Upload verified stable manual
         if: >-

@@ -22,7 +22,7 @@ links to the verified commit.
 1. Run `make check` for formatting, lint, type checks, tests and docs.
    Run `make stable-docs` separately to check the existing public manual.
 2. Run `make candidate-check` to exercise a wheel built from the working
-   tree on Python 3.14 and 3.15.
+   tree on Python 3.14 and 3.15. PR and main CI run the same check.
 3. Install Chromium with `make browser-install` and commit the candidate.
    Run `make release-check` to build from that commit and exercise the ChatKit
    web component in Chromium. Set `RELEASE_OUTPUT_DIR` to a new directory to
@@ -40,6 +40,20 @@ When changing the Agents SDK range, test the supported minimum and the newest
 supported release. CI exercises the lockfile and the declared SDK minimums.
 Use `make sdk-check AGENTS_VERSION=VERSION` for the integration tests or add
 `FULL=1` for the complete suite.
+
+### Verify SQLite upgrades
+
+Candidate and release checks download the published Turnspan 15 wheel and
+verify its SHA-256 before installation. On each Python version, a separate
+process uses that wheel to create a disposable schema 2 database. The
+candidate opens it and checks schema 3, database integrity and user
+isolation. It retries an earlier message with private tool history and
+resumes pending and accepted approvals in both delivery modes.
+
+Keep the schema 2 writer and digest pinned in `scripts/check-release.py`
+when updating `stable-release.toml`. A future schema change needs a new
+upgrade case. Rehearse each app's [database upgrade](../migrations/15-to-16.md#upgrade-a-sqlite-database)
+on a backup before deploying.
 
 ## Verify the merged commit
 

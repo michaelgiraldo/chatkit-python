@@ -1,0 +1,247 @@
+"""Write with the published Turnspan 15 wheel and reopen with the candidate wheel."""
+
+import argparse
+import asyncio
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from typing import Literal
+
+from agents import (
+    Agent,
+    GuardrailFunctionOutput,
+    RunConfig,
+    function_tool,
+    output_guardrail,
+)
+from agents.testing import ScriptedModel, assistant_message, function_call
+from pydantic import BaseModel, TypeAdapter
+
+from tests._types import RequestContext
+from turnspan.events import ErrorEvent, ThreadItemUpdatedEvent
+from turnspan.models import (
+    InferenceOptions,
+    Thread,
+    UserMessageInput,
+    UserMessageItem,
+    UserMessageTextContent,
+)
+from turnspan.operations import AddUserMessage, CreateThread, ReadThread, RetryResponse
+from turnspan.protocol import encode_message
+from turnspan.server import Server, StreamingResult
+from turnspan.sqlite import SQLiteThreadStore
+from turnspan.turns import TurnState
+
+OWNER = RequestContext(user_id="owner")
+REVIEWER = RequestContext(user_id="reviewer")
+PRIVATE = "synthetic-tool-result"
+
+
+class Approval(BaseModel):
+    """Keep the IDs seen by the app, independent of the store's representation."""
+
+    thread: str
+    turn: str
+    review: str
+    successor: str | None
+    delivery: Literal["streaming", "reviewed_text"]
+
+
+def message(text: str) -> UserMessageInput:
+    return UserMessageInput(
+        content=[UserMessageTextContent(text=text)],
+        attachments=[],
+        inference_options=InferenceOptions(),
+    )
+
+
+@function_tool
+async def lookup() -> str:
+    return PRIVATE
+
+
+@output_guardrail
+async def allow(_context, _agent, _output: str) -> GuardrailFunctionOutput:
+    return GuardrailFunctionOutput(output_info=None, tripwire_triggered=False)
+
+
+def server(
+    store: SQLiteThreadStore[RequestContext],
+    model: ScriptedModel,
+    executions: list[str],
+    delivery: Literal["streaming", "reviewed_text"] = "streaming",
+) -> Server[RequestContext]:
+    @function_tool(needs_approval=True)
+    async def publish() -> str:
+        executions.append("published")
+        return "ok"
+
+    return Server(
+        Agent(
+            name="Upgrade",
+            model=model,
+            tools=[lookup, publish],
+            output_guardrails=[allow],
+        ),
+        store=store,
+        delivery=delivery,
+        run_config=RunConfig(tracing_disabled=True),
+    )
+
+
+async def consume(stream: StreamingResult, expected: TurnState = TurnState.COMPLETED):
+    async with stream:
+        events = [event async for event in stream]
+    assert not any(isinstance(event, ErrorEvent) for event in events)
+    assert stream.final_state is expected
+    assert all(PRIVATE.encode() not in encode_message(event) for event in events)
+    return events
+
+
+async def write(store: SQLiteThreadStore[RequestContext]) -> list[Approval]:
+    executions: list[str] = []
+    model = ScriptedModel([
+        [function_call("lookup", {}, call_id="lookup")],
+        [assistant_message("Saved")],
+        [assistant_message("Original reply")],
+        [assistant_message("Later reply")],
+    ])
+    app = server(store, model, executions)
+    start = await app.execute(CreateThread(input=message("Remember")), OWNER)
+    assert isinstance(start, StreamingResult) and start.thread_id
+    await consume(start)
+    for text in ("Recall", "Later question"):
+        stream = await app.execute(
+            AddUserMessage(thread_id=start.thread_id, input=message(text)), OWNER
+        )
+        assert isinstance(stream, StreamingResult)
+        await consume(stream)
+    model.assert_complete()
+
+    approvals = []
+    for delivery in ("streaming", "reviewed_text"):
+        for approved in (False, True):
+            model = ScriptedModel([[function_call("publish", {}, call_id="publish")]])
+            app = server(store, model, executions, delivery)
+            paused = await app.execute(CreateThread(input=message("Publish")), REVIEWER)
+            assert (
+                isinstance(paused, StreamingResult)
+                and paused.thread_id
+                and paused.turn_id
+            )
+            await consume(paused, TurnState.WAITING)
+            thread, turn = paused.thread_id, paused.turn_id
+            (review,) = await store.load_pending_approval(thread, turn, REVIEWER)
+            successor = None
+            if approved:
+                receipt = await app.approve(thread, turn, {review: True}, REVIEWER)
+                assert receipt.state is TurnState.ACCEPTED
+                successor = receipt.turn_id
+            approvals.append(
+                Approval(
+                    thread=thread,
+                    turn=turn,
+                    review=review,
+                    successor=successor,
+                    delivery=delivery,
+                )
+            )
+    assert executions == []
+    return approvals
+
+
+async def retry(path: Path) -> None:
+    store = SQLiteThreadStore[RequestContext](path)
+    # This owner must see exactly one thread, even with four other approvals.
+    (thread,) = (await store.load_threads(10, None, "asc", OWNER)).data
+    items = await store.load_thread_items(thread.id, None, 10, "asc", OWNER)
+    _, target, _ = [item for item in items.data if isinstance(item, UserMessageItem)]
+    model = ScriptedModel([[assistant_message("Replacement")]])
+    app = server(store, model, [])
+    stream = await app.execute(
+        RetryResponse(thread_id=thread.id, item_id=target.id), OWNER
+    )
+    assert isinstance(stream, StreamingResult)
+    await consume(stream)
+    history = json.dumps(model.calls[0].input)
+    assert PRIVATE in history and "Recall" in history
+    assert "Original reply" not in history and "Later" not in history
+
+    reopened = server(SQLiteThreadStore[RequestContext](path), ScriptedModel([]), [])
+    reply = await reopened.execute(ReadThread(thread_id=thread.id), OWNER)
+    assert isinstance(reply, Thread)
+    transcript = encode_message(reply).decode()
+    assert "Replacement" in transcript and "Saved" in transcript
+    assert all(text not in transcript for text in (PRIVATE, "Original reply", "Later"))
+
+
+async def resume(store: SQLiteThreadStore[RequestContext], pending: Approval) -> None:
+    executions: list[str] = []
+    model = ScriptedModel([[assistant_message("Done")]])
+    # Exercise the original checkpoint policy even if the worker default changed.
+    app = server(
+        store,
+        model,
+        executions,
+        "reviewed_text" if pending.delivery == "streaming" else "streaming",
+    )
+    thread, turn = pending.thread, pending.turn
+    if pending.successor is None:
+        reviews = await app.pending_reviews(
+            thread, turn, REVIEWER, summarize=lambda call: call.tool_name or "unknown"
+        )
+        assert reviews == {pending.review: "publish"}
+    decisions = {pending.review: True}
+    receipt = await app.approve(thread, turn, decisions, REVIEWER)
+    assert pending.successor is None or receipt.turn_id == pending.successor
+    stream = await app.continue_approval(thread, receipt.turn_id, REVIEWER)
+    events = await consume(stream)
+    assert any(isinstance(e, ThreadItemUpdatedEvent) for e in events) == (
+        pending.delivery == "streaming"
+    )
+    replay = await app.approve(thread, turn, decisions, REVIEWER)
+    assert replay.turn_id == receipt.turn_id and replay.state is TurnState.COMPLETED
+    assert executions == ["published"]
+
+
+async def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("phase", choices=["write", "read"])
+    parser.add_argument("database", type=Path)
+    args = parser.parse_args()
+    path: Path = args.database
+    ids = path.with_name(path.name + ".json")
+    adapter = TypeAdapter(list[Approval])
+    if args.phase == "write":
+        if path.exists() or ids.exists():
+            parser.error("Use a new disposable database path.")
+        approvals = await write(SQLiteThreadStore[RequestContext](path))
+        ids.write_bytes(adapter.dump_json(approvals))
+    else:
+        if not path.is_file() or not ids.is_file():
+            parser.error("Run the write phase first.")
+        approvals = adapter.validate_json(ids.read_bytes())
+        assert len(approvals) == 4
+        assert {(item.delivery, item.successor is not None) for item in approvals} == {
+            (delivery, accepted)
+            for delivery in ("streaming", "reviewed_text")
+            for accepted in (False, True)
+        }
+        await retry(path)
+        store = SQLiteThreadStore[RequestContext](path)
+        page = await store.load_threads(10, None, "asc", REVIEWER)
+        assert {item.id for item in page.data} == {item.thread for item in approvals}
+        for pending in approvals:
+            await resume(store, pending)
+
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (
+            2 if args.phase == "write" else 3,
+        )
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -21,6 +21,9 @@ GITHUB_REPO = "https://github.com/michaelgiraldo/chatkit-python"
 CI_RUN_PATTERN = rf"{re.escape(GITHUB_REPO)}/actions/runs/[0-9]+"
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE_PYTHONS = ("3.14", "3.15")
+# Pin the last schema-2 writer independently of the moving stable install link.
+SQLITE_V2_VERSION = "1.6.6+turnspan.15"
+SQLITE_V2_SHA256 = "c4741853012ba5a231b785cd84004300b5ed3eab26d0bc7354660eb6cff340e5"
 RELEASE_VERSION = r"[0-9]+\.[0-9]+\.[0-9]+\+turnspan\.[1-9][0-9]*"
 COMMIT_PATTERN = r"[0-9a-f]{40}"
 SHA256_PATTERN = r"[0-9a-f]{64}"
@@ -48,7 +51,7 @@ from urllib.parse import unquote
 
 import pytest
 
-expected_python, expected_version, expected_url, smoke_modules, *tests = sys.argv[1:]
+expected_python, expected_version, expected_url, migration_db, smoke_modules, *tests = sys.argv[1:]
 python = platform.python_version()
 if not python.startswith(f"{expected_python}."):
     raise SystemExit(f"Expected Python {expected_python}, found {python}")
@@ -62,6 +65,9 @@ if package.version != expected_version or not same_source:
     raise SystemExit(
         f"Unexpected Turnspan install: {package.version} from {direct_url.get('url')}"
     )
+if migration_db:
+    subprocess.run([sys.executable, "-m", "tests.migrate_sqlite", "read", migration_db], check=True)
+    print(f"Turnspan 15 SQLite migration passed on Python {python}", flush=True)
 for module in filter(None, smoke_modules.split(",")):
     subprocess.run([sys.executable, "-m", module], check=True)
 Path("consumer-versions.json").write_text(json.dumps({
@@ -109,6 +115,7 @@ def check_consumer(
     *,
     python: str,
     browser: bool,
+    previous_wheel: Path | None,
 ) -> dict[str, str]:
     url = wheel.as_uri()
     consumer = scratch / f"consumer-{python}"
@@ -141,7 +148,7 @@ def check_consumer(
             "tests/test_widget_revisions.py",
             "tests/test_server_actions.py",
         )
-        if int(version.rsplit(".", 1)[1]) >= 16:
+        if previous_wheel is not None:
             tests = (
                 *tests,
                 "tests/test_turn_order.py",
@@ -182,17 +189,39 @@ def check_consumer(
         if browsers_path := os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
             env["PLAYWRIGHT_BROWSERS_PATH"] = browsers_path
     print(f"Checking consumer install on Python {python}", file=sys.stderr, flush=True)
+    run_uv = [
+        "uv",
+        "--no-config",
+        "run",
+        "--no-project",
+        "--isolated",
+        "--python",
+        python,
+        "--default-index",
+        "https://pypi.org/simple",
+    ]
+    migration_db = ""
+    if previous_wheel is not None:
+        migration_db = str(consumer / "upgrade.db")
+        subprocess.run(
+            [
+                *run_uv,
+                "--with",
+                f"openai-chatkit[sqlite] @ {previous_wheel.as_uri()}",
+                "python",
+                "-m",
+                "tests.migrate_sqlite",
+                "write",
+                migration_db,
+            ],
+            check=True,
+            cwd=consumer,
+            env=env,
+            stdout=sys.stderr,
+        )
     result = subprocess.run(
         [
-            "uv",
-            "--no-config",
-            "run",
-            "--no-project",
-            "--isolated",
-            "--python",
-            python,
-            "--default-index",
-            "https://pypi.org/simple",
+            *run_uv,
             *[option for package in dependencies for option in ("--with", package)],
             "python",
             "-c",
@@ -200,6 +229,7 @@ def check_consumer(
             python,
             version,
             url,
+            migration_db,
             ",".join(smoke_modules),
             *tests,
         ],
@@ -451,6 +481,17 @@ def package_versions(source: Path) -> tuple[str, dict[str, str]]:
     return version, locked
 
 
+def sqlite_v2_wheel(scratch: Path) -> Path:
+    """Verify the published writer before installing it in either environment."""
+    wheel = scratch / wheel_name(SQLITE_V2_VERSION)
+    url = release_asset(SQLITE_V2_VERSION, wheel.name)
+    with urlopen(url, timeout=30) as response, wheel.open("xb") as output:
+        shutil.copyfileobj(response, output)
+    if sha256(wheel) != SQLITE_V2_SHA256:
+        raise ValueError("Turnspan 15 migration wheel failed SHA-256 verification.")
+    return wheel
+
+
 def check_supported_installs(
     source: Path,
     scratch: Path,
@@ -460,9 +501,19 @@ def check_supported_installs(
     *,
     browser: bool,
 ) -> list[dict[str, str]]:
+    previous = (
+        sqlite_v2_wheel(scratch) if int(version.rsplit(".", 1)[1]) >= 16 else None
+    )
     return [
         check_consumer(
-            source, scratch, wheel, version, locked, python=python, browser=browser
+            source,
+            scratch,
+            wheel,
+            version,
+            locked,
+            python=python,
+            browser=browser,
+            previous_wheel=previous,
         )
         for python in RELEASE_PYTHONS
     ]
@@ -482,8 +533,8 @@ def check_working_tree(*, browser: bool, imports_only: bool) -> None:
     with tempfile.TemporaryDirectory(prefix="turnspan-candidate-") as directory:
         scratch = Path(directory)
         wheel = build_wheel(ROOT, scratch, version)
+        check_wheel_imports(ROOT, wheel)
         if imports_only:
-            check_wheel_imports(ROOT, wheel)
             print(f"Working tree wheel passed import checks for `{wheel.name}`.")
             return
         consumer_versions = check_supported_installs(

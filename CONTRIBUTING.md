@@ -53,7 +53,7 @@ lint, types, tests, the strict manual build and local links.
 | Minimum supported SDK versions | `make sdk-min-check` |
 | A specific SDK pair | `make sdk-check OPENAI_VERSION=3.57.0 AGENTS_VERSION=0.27.0` |
 | Imports, types and extras in a working-tree wheel | `make wheel-check` |
-| Installed app on Python 3.14 and 3.15 | `make candidate-check` |
+| Wheel checks, installed app and [Turnspan 15 database upgrade](tests/migrate_sqlite.py) on Python 3.14 and 3.15 | `make candidate-check` |
 | Installed app plus Chromium against the working tree | `make browser-install` once, then `make browser-check` |
 | Wheel built from committed `HEAD`, including Chromium | `make browser-install` once, then `make release-check` |
 | Published manual and install link | `make stable-docs` |

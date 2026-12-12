@@ -60,6 +60,9 @@ for the cutover steps, moved exception imports and Python API changes.
 
 ### Dependencies and release checks
 
+- Test SQLite upgrades from the published Turnspan 15 wheel in CI and
+  release verification. Retry a message with private tool history and
+  resume pending and accepted approvals after a restart.
 - Exercise overlapping turns, retry races and store contracts against the
   installed wheel on Python 3.14 and 3.15. Check in Chromium that the
   visible failure reference matches the HTTP header and application report.
