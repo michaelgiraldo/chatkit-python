@@ -59,7 +59,8 @@ lint, types, tests, the strict manual build and local links.
 | Published manual and install link | `make stable-docs` |
 
 For `sdk-check`, omit one SDK to use its locked version. Add `FULL=1` to
-run the full suite for that pair. For CPython 3.14t, select `run_canary` in the
+run the full suite for that pair. To test CPython 3.14t and 3.15t, select
+`run_canary` in the
 [free-threaded workflow](.github/workflows/free-threaded.yml).
 
 ## Update the manual

@@ -67,10 +67,12 @@ for the cutover steps, moved exception imports and Python API changes.
   installed wheel on Python 3.14 and 3.15. Check in Chromium that the
   visible failure reference matches the HTTP header and application report.
 - Update the repository lockfile to OpenAI Python `3.68.0`, FastAPI
-  `0.168.0`, and idna `3.22`. The supported SDK ranges are unchanged.
+  `0.168.0`, idna `3.22` and sse-starlette `3.7.2`. The supported SDK ranges
+  are unchanged.
 - Run browser checks with Playwright `1.66.0` and Chromium `160.0.8195.19`.
   Run `make browser-install` to refresh the local browser.
-- Update Ruff to `0.17.7` and pin uv `0.13.14` in CI and release workflows.
+- Update Ruff to `0.17.7` and pin uv `0.13.15` in CI and release workflows.
+  Run the optional free-threaded tests on both Python 3.14 and 3.15.
 
 ## Turnspan 15 (`1.6.6+turnspan.15`)
 
