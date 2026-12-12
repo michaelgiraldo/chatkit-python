@@ -33,6 +33,7 @@ from ._browser_output import (
 )
 from ._client_tools import require_client_tool_store
 from ._reply_events import reply_events, widget_root
+from ._request import RequestScope, current_request, scoped
 from ._stream import _close_after_error, _close_stream, _closing_stream
 from ._turn_events import stream_error_event
 from ._turn_execution import finish_turn, run_turn
@@ -47,6 +48,7 @@ from .attachments import (
     ReadyAttachment,
     UploadRequest,
 )
+from .diagnostics import DiagnosticHandler
 from .errors import ConflictError, NotFoundError
 from .events import (
     SyncCustomActionResponse,
@@ -141,6 +143,7 @@ class StreamingResult(AsyncIterator[ThreadStreamEvent]):
         turn_id: str | None = None,
         on_close_before_start: Callable[[], Awaitable[object]] | None = None,
     ):
+        self._request = current_request() or RequestScope()
         self.thread_id = thread_id
         self.turn_id = turn_id
         self._stream = stream
@@ -149,6 +152,11 @@ class StreamingResult(AsyncIterator[ThreadStreamEvent]):
         self._reading = False
         self._closed = False
         self._close_lock = asyncio.Lock()
+
+    @property
+    def request_id(self) -> str:
+        """Opaque diagnostic reference, including when no turn was admitted."""
+        return self._request.request_id
 
     @property
     def final_state(self) -> TurnState | None:
@@ -171,7 +179,8 @@ class StreamingResult(AsyncIterator[ThreadStreamEvent]):
         if exc is None:
             await self.aclose()
         else:
-            await _close_after_error(self, turn_id=self.turn_id)
+            with self._request.activate():
+                await _close_after_error(self, turn_id=self.turn_id)
 
     async def __anext__(self) -> ThreadStreamEvent:
         if self._closed:
@@ -181,25 +190,27 @@ class StreamingResult(AsyncIterator[ThreadStreamEvent]):
         self._reading = True
         self._on_close_before_start = None
         try:
-            return await anext(self._stream)
+            with self._request.activate():
+                return await anext(self._stream)
         finally:
             self._reading = False
 
     async def aclose(self) -> None:
         """Close the stream after any active read has exited."""
-        async with self._close_lock:
-            if self._reading:
-                raise RuntimeError(
-                    "Stop the active ChatKit stream read before closing."
-                )
-            try:
-                if not self._closed:
-                    self._closed = True
-                    await _close_stream(self._stream)
-            finally:
-                if self._on_close_before_start is not None:
-                    await self._on_close_before_start()
-                    self._on_close_before_start = None
+        with self._request.activate():
+            async with self._close_lock:
+                if self._reading:
+                    raise RuntimeError(
+                        "Stop the active ChatKit stream read before closing."
+                    )
+                try:
+                    if not self._closed:
+                        self._closed = True
+                        await _close_stream(self._stream)
+                finally:
+                    if self._on_close_before_start is not None:
+                        await self._on_close_before_start()
+                        self._on_close_before_start = None
 
 
 class Server[TContext = Any]:
@@ -218,6 +229,7 @@ class Server[TContext = Any]:
         stream_converter: ResponseStreamConverter | None = None,
         client_tool_continuation: Literal["local", "responses"] = "local",
         allow_cancel: bool = True,
+        on_diagnostic: DiagnosticHandler | None = None,
         on_turn_finished: Callable[[Turn[TContext], TurnOutcome], Awaitable[None]]
         | None = None,
         prepare_user_message: UserMessagePreparer[TContext] | None = None,
@@ -248,6 +260,7 @@ class Server[TContext = Any]:
             client_tool_continuation=client_tool_continuation,
         )
         self._allow_cancel = allow_cancel
+        self._on_diagnostic = on_diagnostic
         self._on_turn_finished = on_turn_finished
         self._prepare_user_message = prepare_user_message
         self._stream_actions = dict(stream_actions or {})
@@ -271,6 +284,7 @@ class Server[TContext = Any]:
             raise UnsupportedOperationError("Attachments are unavailable.")
         return self._attachments, self.store
 
+    @scoped
     async def register_uploaded_attachment(
         self, attachment: Attachment, context: TContext
     ) -> Attachment:
@@ -353,6 +367,7 @@ class Server[TContext = Any]:
         for changed in self._local_responses.get(thread_id, ()):
             changed.set()
 
+    @scoped
     async def pending_reviews(
         self,
         thread_id: str,
@@ -376,6 +391,7 @@ class Server[TContext = Any]:
                 self._runtime.agent, checkpoint, summarize
             )
 
+    @scoped
     async def approve(
         self,
         thread_id: str,
@@ -398,6 +414,7 @@ class Server[TContext = Any]:
         self._notify_local_responses(thread_id)
         return receipt
 
+    @scoped
     async def continue_approval(
         self, thread_id: str, turn_id: str, context: TContext
     ) -> StreamingResult:
@@ -409,6 +426,7 @@ class Server[TContext = Any]:
         self._runtime.validate_delivery(approval.checkpoint.delivery)
         return self._respond_to_turn(Turn(thread, approval, context, turn_id))
 
+    @scoped
     async def resume_approval(
         self,
         thread_id: str,
@@ -420,6 +438,7 @@ class Server[TContext = Any]:
         receipt = await self.approve(thread_id, approval_turn_id, decisions, context)
         return await self.continue_approval(thread_id, receipt.turn_id, context)
 
+    @scoped
     async def update_thread(
         self, turn: Turn[TContext], patch: ThreadPatch
     ) -> ThreadUpdatedEvent:
@@ -461,6 +480,7 @@ class Server[TContext = Any]:
                     thread.id, item, context=context, turn_id=turn_id
                 )
 
+    @scoped
     async def process(
         self, request: ChatKitReq, context: TContext
     ) -> StreamingResult | BrowserReply:
@@ -468,6 +488,7 @@ class Server[TContext = Any]:
         log(logging.INFO, "Received request op: %s", request.type)
         return await self.execute(to_operation(request), context)
 
+    @scoped
     async def execute(
         self, operation: operations.Operation, context: TContext
     ) -> StreamingResult | BrowserReply:

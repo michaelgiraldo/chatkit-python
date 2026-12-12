@@ -10,6 +10,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
 
+from ._request import request_scope
 from ._stream import _close_after_error, _close_stream, _closing_stream
 from ._tasks import settle_task, wait_for_task
 from .errors import (
@@ -64,7 +65,11 @@ class ChatKitStreamingResponse(StreamingResponse):
     def __init__(self, result: StreamingResult) -> None:
         self._result = result
         self._frames = _encode_sse_frames(self, result)
-        super().__init__(self._frames, media_type="text/event-stream")
+        super().__init__(
+            self._frames,
+            media_type="text/event-stream",
+            headers={"X-Request-ID": result.request_id},
+        )
 
     async def stream_events(
         self, result: StreamingResult
@@ -82,6 +87,10 @@ class ChatKitStreamingResponse(StreamingResponse):
             await wait_for_task(stream)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        with self._result._request.activate():
+            await self._send_response(scope, receive, send)
+
+    async def _send_response(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
             await self._serve_http(scope, receive, send)
         except BaseException:
@@ -144,11 +153,15 @@ async def _encode_sse_frames(
 
 def invalid_request_response(error: InvalidRequestError) -> JSONResponse:
     """Render parse errors without disclosing submitted values."""
+    with request_scope() as scope:
+        headers = {"X-Request-ID": scope.request_id}
     errors = error.validation_error.errors(
         include_input=False, include_context=False, include_url=False
     )
     if any(issue["type"] == "json_invalid" for issue in errors):
-        return JSONResponse({"detail": "Malformed JSON request body."}, status_code=400)
+        return JSONResponse(
+            {"detail": "Malformed JSON request body."}, status_code=400, headers=headers
+        )
     detail = []
     for issue in errors:
         location = list(issue["loc"])
@@ -178,7 +191,7 @@ def invalid_request_response(error: InvalidRequestError) -> JSONResponse:
             "message": message,
             "type": issue_type,
         })
-    return JSONResponse({"detail": detail}, status_code=422)
+    return JSONResponse({"detail": detail}, status_code=422, headers=headers)
 
 
 async def process_request[TContext](
@@ -192,11 +205,12 @@ async def process_request[TContext](
     thread-state conflict, and 422 for an invalid or unsupported request.
     Close the event stream on disconnect.
     """
-    try:
-        operation = parse_request(await request.body())
-    except InvalidRequestError as error:
-        return invalid_request_response(error)
-    return await process_operation(server, operation, context)
+    with request_scope(observer=server._on_diagnostic, fresh=True):
+        try:
+            operation = parse_request(await request.body())
+        except InvalidRequestError as error:
+            return invalid_request_response(error)
+        return await process_operation(server, operation, context)
 
 
 async def process_operation[TContext](
@@ -208,6 +222,17 @@ async def process_operation[TContext](
 
     Return the same JSON or streaming HTTP response as `process_request`.
     """
+    with request_scope(observer=server._on_diagnostic) as scope:
+        response = await _process_operation(server, operation, context)
+        response.headers["X-Request-ID"] = scope.request_id
+        return response
+
+
+async def _process_operation[TContext](
+    server: Server[TContext],
+    operation: ChatKitReq,
+    context: TContext,
+) -> Response:
     try:
         result = await server.process(operation, context)
     except InvalidRequestError as error:

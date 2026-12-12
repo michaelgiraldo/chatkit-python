@@ -4,6 +4,8 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING
 
+from ._request import current_request
+
 if TYPE_CHECKING:
     from .turns import TurnState
 
@@ -30,6 +32,7 @@ def log_failure(
     state: TurnState | None = None,
 ) -> None:
     """Report an SDK operation and exception class without formatting private data."""
+    request = current_request()
     error_type = type(error).__name__
     log(
         level,
@@ -38,6 +41,7 @@ def log_failure(
         error_type,
         extra={
             "turnspan_operation": operation,
+            "turnspan_request_id": request.request_id if request else None,
             "turnspan_error_type": error_type,
             "turnspan_turn_id": turn_id,
             "turnspan_state": state,
