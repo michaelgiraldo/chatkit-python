@@ -10,6 +10,9 @@ publishes to PyPI.
 
 - Update the repository lockfile to OpenAI Python `3.67.0`, FastAPI
   `0.168.0`, and idna `3.22`. The supported SDK ranges are unchanged.
+- Run browser checks with Playwright `1.66.0` and Chromium `160.0.8195.19`.
+  Run `make browser-install` to refresh the local browser.
+- Update Ruff to `0.17.7` and pin uv `0.13.14` in CI and release workflows.
 
 ## Turnspan 15 (`1.6.6+turnspan.15`)
 
