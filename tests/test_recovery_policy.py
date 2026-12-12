@@ -9,11 +9,12 @@ from agents import (
     GuardrailFunctionOutput,
     RunConfig,
     function_tool,
+    input_guardrail,
     output_guardrail,
 )
 from agents.testing import ScriptedModel, assistant_message, function_call
 
-from tests.test_native_history import OWNER, message
+from tests.test_native_history import OWNER, allow_text, message, run
 from turnspan import Server
 from turnspan.diagnostics import Diagnostic
 from turnspan.errors import (
@@ -119,6 +120,53 @@ async def test_recovery_uses_persisted_outcome_not_exception(tmp_path, fault):
         assert db.execute(
             "SELECT count(*) FROM model_exchanges WHERE committed=1"
         ).fetchone()[0] == int(persisted)
+
+
+@pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
+@pytest.mark.parametrize(
+    ("failure", "operation", "code", "recovery"),
+    [
+        ("timeout", "run_agent", FailureCode.AGENT, Recovery.VERIFY),
+        ("tripwire", "agent_guardrail", FailureCode.GUARDRAIL, Recovery.REVIEW),
+    ],
+)
+async def test_input_guardrail_error_differs_from_rejection(
+    tmp_path, caplog, delivery, failure, operation, code, recovery
+):
+    @input_guardrail(run_in_parallel=True)
+    async def check_input(ctx, agent, data):
+        if failure == "timeout":
+            raise TimeoutError("private guardrail detail")
+        return GuardrailFunctionOutput(
+            output_info="private guardrail detail", tripwire_triggered=True
+        )
+
+    path = tmp_path / "guardrail.db"
+    reports: list[Diagnostic] = []
+    server = Server(
+        Agent(
+            name="test",
+            model=ScriptedModel([[assistant_message("Answer")]]),
+            input_guardrails=[check_input],
+            output_guardrails=[allow_text],
+        ),
+        store=SQLiteThreadStore(path),
+        delivery=delivery,
+        on_diagnostic=reports.append,
+        run_config=RunConfig(tracing_disabled=True),
+    )
+    stream = await server.execute(CreateThread(input=message("Hello")), OWNER)
+    assert isinstance(stream, StreamingResult)
+    events = await run(stream, TurnState.FAILED)
+    (error,) = [event for event in events if isinstance(event, ErrorEvent)]
+    (report,) = reports
+    assert report.operation == operation and report.code is code
+    assert report.recovery is recovery and report.request_id == stream.request_id
+    assert not error.allow_retry
+    assert error.message and stream.request_id in error.message
+    assert "private guardrail detail" not in repr(events) + repr(report) + caplog.text
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT count(*) FROM model_exchanges").fetchone() == (0,)
 
 
 def test_retry_requires_explicit_authorization():

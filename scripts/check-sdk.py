@@ -16,6 +16,7 @@ SDK_TESTS = [
     "tests/test_openai_sdk_stream.py",
     "tests/test_quickstart.py",
     "tests/test_reviewed_delivery.py",
+    "tests/test_recovery_policy.py",
 ]
 
 

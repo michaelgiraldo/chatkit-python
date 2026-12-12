@@ -34,6 +34,11 @@ The same `TimeoutError` permits several outcomes.
 | A write cannot be confirmed | Check the database and the external system before sending another request. |
 | Your app proves the action is safe to repeat | Offer a retry through your application. |
 
+`allow_retry=False` tells ChatKit to disable visitor retries for that error. It does not set the
+OpenAI client's HTTP retry limit (`max_retries`) or the Agents SDK's
+model retry policy (`ModelSettings.retry`). Check both when one turn
+produces several provider requests.
+
 Turnspan does not replay tools automatically. A transaction can undo local
 writes only. Use an idempotency key or durable receipt for each external
 action. A key lets the receiving service recognize a repeated operation.
@@ -49,7 +54,7 @@ action. A key lets the receiving service recognize a repeated operation.
 | `patch_thread`, `replace_widget_if_current` | Reload the thread or widget and compare its state with the requested change. |
 | `convert_input` | Check the caller's current access to files and entities. A failed conversion leaves a retry's original answer intact. A new message may already be saved. |
 | `load_model_history` | Check the conversation store and the scoped history query. |
-| `run_agent` | Inspect the agent execution, tools and provider status. This stage alone cannot tell which external action succeeded. |
+| `run_agent` | Check the model, tools and guardrail services. A guardrail timeout can interrupt a stream here. Verify any external actions before retrying. |
 | `validate_policy`, `agent_guardrail` | Check delivery settings and the final agent's guardrails. A policy rejection can follow tool execution. |
 | `start_turn`, `finish_turn` | Read the turn and verify the current owner. A start or finish failure can leave an accepted or running turn. |
 | `commit_model_reply`, `pause_for_approval` | Check the confirmed state and reload the saved reply or pending review when available. If `reconcile_turn` also failed, restore store access and repeat the read. |

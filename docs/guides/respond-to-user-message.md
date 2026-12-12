@@ -106,9 +106,15 @@ permissions **before** replacing the old answer. For a new message, [input
 conversion](../api/turnspan/agent_input.md) runs **after** acceptance.
 
 Agents SDK input guardrails execute inside the run, after Turnspan accepts the
-user's message. A parallel guardrail can overlap model execution. A blocking
-guardrail can prevent the first model call, but the submitted message is already
-in the browser thread. A failed run does not advance completed model history.
+user's message. A parallel check can fail after the visitor sees streamed
+text. Set `@input_guardrail(run_in_parallel=False)` to wait for the check
+before the first model call. The submitted message is already in the thread.
+A failed run does not advance completed model history.
+
+A guardrail can reject input or fail to complete. For example, a timeout
+in the checking service calls for [verifying the outcome](troubleshoot.md#investigate-by-operation)
+before repeating the request. It tells you nothing about whether the input
+passed the check.
 
 Use `prepare_user_message` when a check must prevent storage. For example,
 call your app's PII detector there if the original message must remain
