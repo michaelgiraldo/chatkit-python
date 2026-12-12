@@ -20,7 +20,12 @@ from tests.helpers.storage_contract import (
     make_thread,
     tool_invocation,
 )
-from turnspan.errors import UnsupportedOperationError
+from turnspan.errors import (
+    ConflictError,
+    NotFoundError,
+    TurnSupersededError,
+    UnsupportedOperationError,
+)
 from turnspan.models import (
     AssistantMessageItem,
     ClientToolCallItem,
@@ -30,12 +35,7 @@ from turnspan.models import (
     UserMessageItem,
 )
 from turnspan.sqlite import SQLiteThreadStore
-from turnspan.store import (
-    ConflictError,
-    NotFoundError,
-    ThreadStore,
-    TurnSupersededError,
-)
+from turnspan.store import ThreadStore
 from turnspan.store_checks import check_client_tool_store, check_thread_store
 from turnspan.turns import ClientToolContinuation, TurnOutcome, TurnState
 

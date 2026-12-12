@@ -23,8 +23,10 @@ from turnspan.attachments import (
     UploadRequest,
 )
 from turnspan.errors import (
+    ConflictError,
     CustomStreamError,
     InvalidOperationError,
+    NotFoundError,
     UnsupportedOperationError,
 )
 from turnspan.events import (
@@ -59,10 +61,6 @@ from turnspan.requests import (
     ThreadsRetryAfterItemReq,
 )
 from turnspan.server import StreamingResult
-from turnspan.store import (
-    ConflictError,
-    NotFoundError,
-)
 from turnspan.turns import Turn, TurnState
 
 

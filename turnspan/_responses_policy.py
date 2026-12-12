@@ -12,7 +12,7 @@ from agents import (
     TResponseInputItem,
 )
 
-from .errors import ErrorCode, StreamError
+from .errors import ConfigurationError, ErrorCode, StreamError
 from .logger import log
 
 
@@ -43,7 +43,7 @@ def validate_reviewed_text(root: Agent, config: RunConfig | None) -> None:
             for target in agent.handoffs
         ):
             return
-    raise ValueError(
+    raise ConfigurationError(
         "Reviewed text delivery requires an output guardrail on a final agent or in RunConfig."
     )
 
@@ -55,15 +55,19 @@ class ResponsesPolicy(RunHooks):
     def validate(self, root: Agent) -> None:
         """Inspect declared agents without invoking dynamic handoff callbacks."""
         if self.config.handoff_input_filter or self.config.nest_handoff_history:
-            raise ValueError("Filtered or nested handoffs require local model history.")
+            raise ConfigurationError(
+                "Filtered or nested handoffs require local model history."
+            )
         if (
             self.config.run_handoff_input_guardrails
             and self.config.call_model_input_filter
         ):
-            raise ValueError("Filtered handoff guardrails require local model history.")
+            raise ConfigurationError(
+                "Filtered handoff guardrails require local model history."
+            )
         for agent in _declared_agents(root):
             if reason := self._incompatible_setting(agent):
-                raise ValueError(reason)
+                raise ConfigurationError(reason)
 
     def _incompatible_setting(self, agent: Agent) -> str | None:
         if agent.output_guardrails or self.config.output_guardrails:

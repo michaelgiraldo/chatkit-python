@@ -7,8 +7,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
+from .errors import ConflictError, NotFoundError
 from .models import Attachment, AttachmentUploadDescriptor
-from .store import ConflictError, NotFoundError
 
 
 @dataclass(frozen=True, slots=True)

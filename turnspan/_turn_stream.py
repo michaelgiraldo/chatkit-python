@@ -6,8 +6,8 @@ from contextlib import suppress
 from logging import WARNING
 
 from ._stream import _closing_stream
+from .errors import NotFoundError, TurnSupersededError
 from .logger import log_failure
-from .store import NotFoundError, TurnSupersededError
 
 
 async def pull_turn_events[T](

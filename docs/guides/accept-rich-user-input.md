@@ -120,7 +120,7 @@ from fastapi import HTTPException, Request, Response
 from starlette.datastructures import UploadFile
 
 from turnspan.protocol import encode_message
-from turnspan.store import ConflictError
+from turnspan.errors import ConflictError
 
 
 @app.post("/files")
@@ -248,7 +248,7 @@ from openai.types.responses import (
 from turnspan.agent_input import InputConverter
 from turnspan.attachments import AttachmentRecordStore, ReadyAttachment
 from turnspan.models import Attachment, ImageAttachment
-from turnspan.store import NotFoundError
+from turnspan.errors import NotFoundError
 
 
 def as_data_url(mime: str, content: bytes) -> str:

@@ -44,7 +44,7 @@ network calls outside the transaction. Pass `turn.id` to app-managed store
 writes that belong to the response. A transient event already in flight can
 still reach the browser while a newer turn takes ownership.
 
-Raise `turnspan.store.TurnSupersededError` when `start_turn`,
+Raise `turnspan.errors.TurnSupersededError` when `start_turn`,
 `require_current_turn`, or a turn-scoped write finds that another turn
 owns the thread. This tells an open stream to stop. Use its base class
 `ConflictError` for other conflicts, such as a second attempt to start

@@ -181,7 +181,7 @@ from fastapi import Response
 from fastapi.responses import JSONResponse
 
 from turnspan.fastapi import ChatKitStreamingResponse
-from turnspan.store import ConflictError
+from turnspan.errors import ConflictError
 from turnspan.turns import TurnState
 
 

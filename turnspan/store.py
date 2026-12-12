@@ -4,7 +4,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
-from .errors import InvalidOperationError, UnsupportedOperationError
+from .errors import (
+    ConflictError,
+    InvalidOperationError,
+    NotFoundError,
+    UnsupportedOperationError,
+)
 from .memory import ModelHistory
 from .models import (
     AssistantMessageItem,
@@ -66,18 +71,6 @@ class RetryTarget:
 
     message: UserMessageItem
     revision: str
-
-
-class NotFoundError(Exception):
-    pass
-
-
-class ConflictError(Exception):
-    """The stored state no longer permits the requested operation."""
-
-
-class TurnSupersededError(ConflictError):
-    """Another turn owns the thread, or the thread no longer exists."""
 
 
 type PendingTurnItem = ClientToolCallItem | StructuredInputItem

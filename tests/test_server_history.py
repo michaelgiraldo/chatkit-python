@@ -13,6 +13,7 @@ from tests.helpers.server import (
     DEFAULT_CONTEXT,
     make_server,
 )
+from turnspan.errors import ConflictError, NotFoundError
 from turnspan.events import (
     ProgressUpdateEvent,
     ThreadCreatedEvent,
@@ -56,10 +57,6 @@ from turnspan.requests import (
     ThreadUpdateParams,
 )
 from turnspan.server import StreamingResult
-from turnspan.store import (
-    ConflictError,
-    NotFoundError,
-)
 from turnspan.turns import (
     RetryTurn,
     Turn,

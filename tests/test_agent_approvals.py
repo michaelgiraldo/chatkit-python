@@ -30,7 +30,12 @@ from tests.helpers.server import DEFAULT_CONTEXT
 from tests.helpers.turn_server import RecordingServer, create_thread
 from turnspan._agent_stream import stream_agent_response
 from turnspan.agents import AgentContext
-from turnspan.errors import CustomStreamError, ErrorCode, InvalidOperationError
+from turnspan.errors import (
+    ConflictError,
+    CustomStreamError,
+    ErrorCode,
+    InvalidOperationError,
+)
 from turnspan.events import (
     ErrorEvent,
     StreamOptionsEvent,
@@ -41,7 +46,7 @@ from turnspan.models import AssistantMessageItem, ThreadMetadata
 from turnspan.protocol import encode_message
 from turnspan.requests import ThreadGetByIdParams, ThreadsGetByIdReq
 from turnspan.server import Server
-from turnspan.store import ApprovalThreadStore, ConflictError, ThreadStore
+from turnspan.store import ApprovalThreadStore, ThreadStore
 from turnspan.turns import (
     ApprovalCheckpoint,
     ApprovalRequired,

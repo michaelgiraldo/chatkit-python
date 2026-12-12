@@ -1,23 +1,115 @@
 from abc import ABC
 from enum import StrEnum
+from typing import ClassVar, Self
 
 from pydantic import ValidationError
 
 
-class InvalidRequestError(ValueError):
+class FailureCode(StrEnum):
+    """Stable Python and diagnostic reasons. These do not extend the ChatKit protocol."""
+
+    UNEXPECTED = "internal.unexpected"
+    CONFIGURATION = "config.invalid"
+    INVALID_REQUEST = "request.invalid"
+    INVALID_OPERATION = "request.invalid_operation"
+    UNSUPPORTED = "request.unsupported"
+    STORAGE = "storage.failed"
+    NOT_FOUND = "storage.not_found"
+    CONFLICT = "storage.conflict"
+    SUPERSEDED = "turn.superseded"
+    APPROVAL = "approval.invalid"
+    STREAM = "stream.failed"
+    INPUT = "input.conversion_failed"
+    PREPARATION = "input.preparation_failed"
+    HISTORY = "storage.history_load_failed"
+    AGENT = "agent.execution_failed"
+    GUARDRAIL = "agent.guardrail_rejected"
+    COMMIT = "storage.reply_commit_unconfirmed"
+    SETTLEMENT = "storage.settlement_failed"
+    CHECKPOINT = "approval.checkpoint_invalid"
+    REVIEW_FORMAT = "approval.format_failed"
+    OBSERVER = "observer.failed"
+    TRANSPORT = "transport.failed"
+    UPLOAD = "attachment.verification_failed"
+
+
+class TurnspanError(Exception):
+    """Base for Turnspan domain failures. Exception text is private by default."""
+
+    reason: ClassVar[FailureCode] = FailureCode.UNEXPECTED
+
+
+class ConfigurationError(TurnspanError, ValueError):
+    """An incompatible server, store or agent configuration."""
+
+    reason = FailureCode.CONFIGURATION
+
+
+class ApprovalError(TurnspanError, ValueError):
+    """An invalid tool checkpoint, binding or decision."""
+
+    reason = FailureCode.APPROVAL
+
+
+class StorageError(TurnspanError):
+    """A failure of the conversation store contract."""
+
+    reason = FailureCode.STORAGE
+
+
+class NotFoundError(StorageError):
+    """The caller cannot access the requested resource."""
+
+    reason = FailureCode.NOT_FOUND
+
+
+class ConflictError(StorageError):
+    """The stored state no longer permits the requested operation."""
+
+    reason = FailureCode.CONFLICT
+
+
+class TurnSupersededError(ConflictError):
+    """Another turn owns the thread, or the thread no longer exists."""
+
+    reason = FailureCode.SUPERSEDED
+
+
+class RequestError(TurnspanError):
+    """A rejected request. Only explicitly public messages can reach HTTP clients."""
+
+    public_message: str | None = None
+
+
+class InvalidRequestError(RequestError, ValueError):
     """The request body could not be parsed as a ChatKit operation."""
+
+    reason = FailureCode.INVALID_REQUEST
 
     def __init__(self, validation_error: ValidationError):
         super().__init__("Invalid ChatKit request body")
         self.validation_error = validation_error
 
 
-class InvalidOperationError(ValueError):
+class _OperationError(RequestError):
+    @classmethod
+    def public(cls, message: str) -> Self:
+        """Opt in to a visitor-facing message with no exception or input details."""
+        error = cls(message)
+        error.public_message = message
+        return error
+
+
+class InvalidOperationError(_OperationError, ValueError):
     """The validated request cannot be applied to the target resource."""
 
+    reason = FailureCode.INVALID_OPERATION
 
-class UnsupportedOperationError(RuntimeError):
+
+class UnsupportedOperationError(_OperationError, RuntimeError):
     """The requested capability has not been configured on the server."""
+
+    reason = FailureCode.UNSUPPORTED
 
 
 # Not a closed enum, new error codes can and will be added as needed
@@ -30,7 +122,8 @@ DEFAULT_ALLOW_RETRY: dict[ErrorCode, bool] = {
 }
 
 
-class BaseStreamError(ABC, Exception):
+class BaseStreamError(ABC, TurnspanError):
+    reason = FailureCode.STREAM
     allow_retry: bool
 
 

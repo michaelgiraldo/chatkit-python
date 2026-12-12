@@ -27,7 +27,13 @@ from turnspan.attachments import (
     ReadyAttachment,
     bind_attachment,
 )
-from turnspan.errors import InvalidOperationError
+from turnspan.errors import (
+    ConfigurationError,
+    ConflictError,
+    InvalidOperationError,
+    NotFoundError,
+    TurnSupersededError,
+)
 from turnspan.logger import log_failure
 from turnspan.memory import ModelHistory
 from turnspan.models import (
@@ -47,12 +53,9 @@ from turnspan.store import (
     ApprovalThreadStore,
     ClientToolCallbackStatus,
     ClientToolThreadStore,
-    ConflictError,
-    NotFoundError,
     PendingTurnItem,
     RetryTarget,
     ThreadPatch,
-    TurnSupersededError,
     apply_thread_patch,
     validate_approval_decisions,
     validate_client_tool_registration,
@@ -157,7 +160,7 @@ class SQLiteThreadStore[TContext: UserContext](
 
     def __init__(self, db_path: str | Path):
         if str(db_path) in ("", ":memory:"):
-            raise ValueError(
+            raise ConfigurationError(
                 "SQLiteThreadStore requires a database file. An empty path or "
                 "':memory:' creates a separate database for each connection."
             )
@@ -183,7 +186,7 @@ class SQLiteThreadStore[TContext: UserContext](
             if version == _SCHEMA_VERSION:
                 return
             if version not in (0, 1, 2):
-                raise ValueError(
+                raise ConfigurationError(
                     f"Unsupported Turnspan SQLite schema version {version}."
                 )
             if version == 0:

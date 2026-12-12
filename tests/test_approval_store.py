@@ -8,15 +8,15 @@ from threading import Event
 import pytest
 
 from tests._types import RequestContext
-from turnspan.errors import InvalidOperationError
-from turnspan.models import StructuredInputItem, ThreadMetadata
-from turnspan.sqlite import SQLiteThreadStore
-from turnspan.store import (
-    ApprovalThreadStore,
+from turnspan.errors import (
     ConflictError,
+    InvalidOperationError,
     NotFoundError,
     TurnSupersededError,
 )
+from turnspan.models import StructuredInputItem, ThreadMetadata
+from turnspan.sqlite import SQLiteThreadStore
+from turnspan.store import ApprovalThreadStore
 from turnspan.store_checks import check_approval_store
 from turnspan.turns import ApprovalCheckpoint, TurnState
 

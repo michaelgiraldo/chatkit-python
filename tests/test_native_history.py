@@ -25,6 +25,7 @@ from tests._types import RequestContext
 from tests.helpers.provider import client_tool_stream, mock_client, responses_stream
 from turnspan.agent_input import InputConverter
 from turnspan.agents import AgentContext
+from turnspan.errors import ConflictError
 from turnspan.events import ErrorEvent
 from turnspan.memory import ModelHistory
 from turnspan.models import (
@@ -45,7 +46,6 @@ from turnspan.operations import (
 )
 from turnspan.server import Server, StreamingResult
 from turnspan.sqlite import SQLiteThreadStore
-from turnspan.store import ConflictError
 from turnspan.turns import TurnOutcome, TurnState
 
 OWNER = RequestContext(user_id="owner")

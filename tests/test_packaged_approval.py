@@ -21,7 +21,7 @@ from agents.testing import ScriptedModel, assistant_message, function_call
 from tests._types import RequestContext
 from tests.helpers.provider import client_tool_stream, mock_client, responses_stream
 from turnspan.agents import AgentContext
-from turnspan.errors import InvalidOperationError
+from turnspan.errors import ConflictError, InvalidOperationError, NotFoundError
 from turnspan.events import ThreadItemDoneEvent, ThreadItemUpdatedEvent
 from turnspan.models import (
     AssistantMessageItem,
@@ -34,7 +34,7 @@ from turnspan.operations import CreateThread, ReadThread
 from turnspan.protocol import encode_message
 from turnspan.server import Server, StreamingResult
 from turnspan.sqlite import SQLiteThreadStore
-from turnspan.store import ApprovalThreadStore, ConflictError, NotFoundError
+from turnspan.store import ApprovalThreadStore
 from turnspan.turns import ToolReview, TurnState
 
 

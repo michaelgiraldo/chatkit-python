@@ -31,7 +31,7 @@ from ._openai_continuation import (
 from ._responses_policy import ResponsesPolicy, validate_reviewed_text
 from .agent_input import InputConverter
 from .agents import AgentContext, ResponseStreamConverter
-from .errors import InvalidOperationError
+from .errors import ConfigurationError, InvalidOperationError
 from .events import ThreadItemAddedEvent, ThreadItemDoneEvent
 from .memory import HistoryBoundary, ModelHistory
 from .models import AssistantMessageItem
@@ -72,15 +72,15 @@ class _AgentRuntime[TContext]:
 
     def __post_init__(self) -> None:
         if self.delivery not in ("streaming", "reviewed_text"):
-            raise ValueError("Unknown delivery policy.")
+            raise ConfigurationError("Unknown delivery policy.")
         if self.memory not in ("local", "responses"):
-            raise ValueError("Unknown model memory policy.")
+            raise ConfigurationError("Unknown model memory policy.")
         if self.max_exchanges is not None and self.max_exchanges < 1:
-            raise ValueError("max_exchanges must be positive.")
+            raise ConfigurationError("max_exchanges must be positive.")
         if self.client_tool_continuation not in ("local", "responses"):
-            raise ValueError("Unknown client tool continuation policy.")
+            raise ConfigurationError("Unknown client tool continuation policy.")
         if self.memory == "responses" and self.max_exchanges is not None:
-            raise ValueError("A local exchange limit requires local memory.")
+            raise ConfigurationError("A local exchange limit requires local memory.")
         self.validate_delivery(self.delivery)
         if self.memory == "responses" or self.client_tool_continuation == "responses":
             config = self.run_config or RunConfig()
@@ -102,7 +102,7 @@ class _AgentRuntime[TContext]:
                 self.memory == "responses"
                 or self.client_tool_continuation == "responses"
             ):
-                raise ValueError(
+                raise ConfigurationError(
                     "Reviewed text delivery requires local memory and local client tool continuation."
                 )
             validate_reviewed_text(self.agent, self.run_config)

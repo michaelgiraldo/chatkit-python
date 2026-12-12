@@ -7,12 +7,13 @@ from agents import Agent
 from tests._types import RequestContext
 from tests.helpers.mock_store import seed_thread
 from turnspan.actions import IncomingAction
+from turnspan.errors import ConflictError, NotFoundError
 from turnspan.events import SyncCustomActionResponse
 from turnspan.models import ThreadMetadata, WidgetItem
 from turnspan.operations import RunWidgetAction
 from turnspan.server import Server
 from turnspan.sqlite import SQLiteThreadStore
-from turnspan.store import ConflictError, NotFoundError, ThreadStore
+from turnspan.store import ThreadStore
 from turnspan.store_checks import check_widget_store
 from turnspan.turns import PreviewWidget, ReplaceWidget
 from turnspan.widgets import Card, Text

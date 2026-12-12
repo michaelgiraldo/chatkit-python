@@ -8,7 +8,13 @@ from ._browser_output import browser_event
 from ._client_tools import _ClientToolHandoffs
 from ._pending_items import track_pending_item
 from ._stream import _closing_stream
-from .errors import CustomStreamError, ErrorCode, StreamError
+from .errors import (
+    CustomStreamError,
+    ErrorCode,
+    NotFoundError,
+    StreamError,
+    TurnSupersededError,
+)
 from .events import (
     ErrorEvent,
     StreamOptions,
@@ -24,7 +30,7 @@ from .events import (
 )
 from .logger import log_failure
 from .models import ClientToolCallItem, ThreadItem, ThreadMetadata
-from .store import NotFoundError, TurnSupersededError, _require_approval_store
+from .store import _require_approval_store
 from .turns import (
     ApprovalRequired,
     ClientToolRequest,

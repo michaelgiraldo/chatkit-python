@@ -13,7 +13,12 @@ from tests._types import RequestContext
 from tests.test_native_history import OWNER, message, run
 from turnspan.agent_input import InputConverter
 from turnspan.attachments import AttachmentFileStore, AttachmentService
-from turnspan.errors import InvalidOperationError, UnsupportedOperationError
+from turnspan.errors import (
+    ConflictError,
+    InvalidOperationError,
+    NotFoundError,
+    UnsupportedOperationError,
+)
 from turnspan.models import Attachment, FileAttachment, UserMessageItem
 from turnspan.operations import (
     AddUserMessage,
@@ -23,7 +28,6 @@ from turnspan.operations import (
 )
 from turnspan.server import Server, StreamingResult
 from turnspan.sqlite import SQLiteThreadStore
-from turnspan.store import ConflictError, NotFoundError
 from turnspan.turns import TurnState
 
 

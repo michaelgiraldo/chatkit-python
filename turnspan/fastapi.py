@@ -13,8 +13,10 @@ from starlette.types import Message, Receive, Scope, Send
 from ._stream import _close_after_error, _close_stream, _closing_stream
 from ._tasks import settle_task, wait_for_task
 from .errors import (
+    ConflictError,
     InvalidOperationError,
     InvalidRequestError,
+    NotFoundError,
     UnsupportedOperationError,
 )
 from .events import ThreadStreamEvent
@@ -22,7 +24,6 @@ from .logger import log_failure
 from .protocol import encode_message, encode_sse, parse_request
 from .requests import ChatKitReq
 from .server import Server, StreamingResult
-from .store import ConflictError, NotFoundError
 
 
 @asynccontextmanager

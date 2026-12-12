@@ -16,7 +16,7 @@ from agents import (
 from agents import __version__ as _AGENTS_SDK_VERSION
 from pydantic import BaseModel
 
-from .errors import InvalidOperationError
+from .errors import ApprovalError, InvalidOperationError
 from .turns import ApprovalCheckpoint, ToolReview
 
 
@@ -28,7 +28,7 @@ def _bind_review_ids(
         or len(approvals) != len(review_ids)
         or len(set(review_ids)) != len(review_ids)
     ):
-        raise ValueError("The checkpoint does not match its pending reviews.")
+        raise ApprovalError("The checkpoint does not match its pending reviews.")
 
     identities: list[str] = []
     try:
@@ -52,10 +52,12 @@ def _bind_review_ids(
                 )
             )
     except TypeError, ValueError:
-        raise ValueError("Cannot bind a pending tool approval safely.") from None
+        raise ApprovalError("Cannot bind a pending tool approval safely.") from None
 
     if len(set(identities)) != len(identities):
-        raise ValueError("The SDK returned indistinguishable pending tool approvals.")
+        raise ApprovalError(
+            "The SDK returned indistinguishable pending tool approvals."
+        )
 
     # Bind the public IDs to the ordered SDK entries without exposing tool data.
     entries = list(zip(review_ids, identities, strict=True))
@@ -92,7 +94,7 @@ async def _restore_bound_approvals[TContext](
     )
     approvals = state.get_interruptions()
     if _bind_review_ids(approvals, review_ids) != checkpoint.review_binding:
-        raise ValueError("The checkpoint does not match its pending reviews.")
+        raise ApprovalError("The checkpoint does not match its pending reviews.")
     return state, dict(zip(review_ids, approvals, strict=True))
 
 
@@ -136,7 +138,7 @@ async def restore_approval_checkpoint[TContext](
     if decisions.keys() != set(review_ids) or any(
         type(decision) is not bool for decision in decisions.values()
     ):
-        raise ValueError("Provide one boolean decision for each pending review ID.")
+        raise ApprovalError("Provide one boolean decision for each pending review ID.")
 
     state, approvals = await _restore_bound_approvals(
         agent, checkpoint, context=context

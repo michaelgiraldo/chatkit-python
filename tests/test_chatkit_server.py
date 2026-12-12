@@ -11,7 +11,7 @@ from tests.helpers.server import (
     DEFAULT_CONTEXT,
     make_server,
 )
-from turnspan.errors import ErrorCode
+from turnspan.errors import ErrorCode, NotFoundError
 from turnspan.events import (
     AssistantMessageContentPartTextDelta,
     ProgressUpdateEvent,
@@ -41,7 +41,6 @@ from turnspan.requests import (
     ThreadsCreateReq,
 )
 from turnspan.server import StreamingResult
-from turnspan.store import NotFoundError
 from turnspan.turns import (
     Turn,
 )
