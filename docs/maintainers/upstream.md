@@ -17,10 +17,20 @@ check whether Turnspan can use the patch directly.
 | Providers | Agents SDK execution, normalized native exchanges, provider response IDs, and stored SDK checkpoints. | Exercise replay, retry, and restored approvals against the SDK. Check the supported SDK ranges and the behavior of saved runs. |
 | Packaging and releases | Python 3.14 minimum, wheel verification on 3.14 and 3.15, optional extras, and GitHub releases. | Review relevant dependency and build changes against Turnspan's install paths. |
 
-Start an upstream contribution from `upstream/main` and keep it to
-the fix and a synthetic regression. When upstream ships an equivalent fix,
-compare it with Turnspan's regression case and retire the duplicated fork
-code when both paths meet the same expectation.
+## Prepare an upstream contribution
+
+1. Check the [issues](https://github.com/openai/chatkit-python/issues) and
+   [pull requests](https://github.com/openai/chatkit-python/pulls) for the
+   same behavior. Reproduce it on `upstream/main` with synthetic input.
+2. Start a separate branch from the fetched `upstream/main`. Keep the patch
+   to one fix and its regression. Run the focused test, then `make test`,
+   `make lint` and `make pyright` in that checkout.
+3. Inspect `git log -p upstream/main..HEAD` and `git diff upstream/main...HEAD`
+   before publishing. Check the PR text and attachments for private data.
+   Push only the named branch to the fork and target `openai/chatkit-python:main`.
+
+When upstream ships a fix, compare it with Turnspan's regression case before
+retiring duplicated code. Record the behavior and tests in the integration PR.
 
 ## Review new upstream changes
 
@@ -30,13 +40,15 @@ and merged pull requests alongside open issues and pull requests. Update the
 reviewed commit above after checking the range. Record each behavior change
 and its regression in the corresponding commit or PR.
 
-Check the published browser types alongside the Python SDK. For Turnspan 15
+Check the published ChatKit JS types alongside the Python SDK. For Turnspan 15
 the reference was [ChatKit JS 1.9.0](https://github.com/openai/chatkit-js/releases/tag/%40openai%2Fchatkit%401.9.0)
 and [the React wrapper 1.6.1](https://github.com/openai/chatkit-js/releases/tag/%40openai%2Fchatkit-react%401.6.1).
 The demo loads the web component from OpenAI's CDN. Run the installed-wheel
-browser journey to verify the runtime users receive. When updating the
-Agents SDK, repeat the [saved approval checks](../migrations/14-to-15.md#check-tools-that-pause-for-approval)
-before removing the corresponding migration guidance.
+browser checks using `make browser-install` and `make browser-check` to
+verify the runtime users receive. When updating the Agents SDK, test
+[approval recovery](../guides/tool-approvals.md#recover-after-a-restart)
+and repeat the [SDK-specific checks](../migrations/14-to-15.md#check-tools-that-pause-for-approval)
+before changing the guidance for affected versions.
 
 ## Questions to revisit
 

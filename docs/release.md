@@ -8,16 +8,17 @@ publishes to PyPI.
 
 ## Turnspan 16 (`1.6.6+turnspan.16`)
 
-Turnspan 16 keeps the conversation a visitor sees in sync with the history
-the agent can use after a disconnect or retry. The ChatKit web component
-needs no changes.
+Turnspan 16 saves the final reply and the agent's history together. It checks
+a retry before replacing later messages and adds a request reference to help
+investigate failures. The ChatKit web component needs no changes.
 
 ### Upgrading from Turnspan 15
 
-**Opening an existing SQLite database upgrades it to schema 3.** Stop old
-workers and rehearse the change on a copy. Custom stores that support retries
-or approvals need new methods. See [Migrate from Turnspan 15 to 16](migrations/15-to-16.md)
-for the cutover steps and Python API changes.
+**Opening an existing SQLite database upgrades it to schema 3.** Rehearse
+on a copy before stopping old workers and upgrading the live database.
+Custom stores that support retries or approvals need new methods.
+See [Migrate from Turnspan 15 to 16](migrations/15-to-16.md)
+for the cutover steps, moved exception imports and Python API changes.
 
 ### Conversation history and retries
 
@@ -33,20 +34,23 @@ for the cutover steps and Python API changes.
 
 - Import storage exceptions from `turnspan.errors`. Catch `TurnspanError`
   for domain failures. Use `.public()` for explicit HTTP 422 messages.
-- Unexpected failures before streaming return a redacted HTTP 500 in FastAPI.
-  Each response carries `X-Request-ID`. Use `Server(on_diagnostic=...)`
-  or the structured log fields to [investigate a failed turn](guides/troubleshoot.md).
-- A failed logger or observer cannot turn a model timeout into a successful
-  turn. When an acknowledgment is lost, Turnspan checks the stored state of
-  a reply or paused approval. Built-in messages no longer invite blind retries.
-  Explicitly enable retries only when repeating the operation is safe.
+- The FastAPI adapter sets `X-Request-ID` on its responses and returns a
+  redacted HTTP 500 for unexpected failures before streaming. Use
+  `Server(on_diagnostic=...)` or the structured log fields to
+  [investigate a failed turn](guides/troubleshoot.md).
+- Preserve the original outcome when a logger or diagnostic observer fails.
+  When an acknowledgment is lost, check the stored state of a reply or
+  paused approval.
+- Remove `DEFAULT_ALLOW_RETRY`. `StreamError` now defaults to
+  `allow_retry=False`. Enable retry only when the operation is safe to repeat.
 
 ### Reviews and custom stores
 
 - Reject incompatible reviewed-text settings before running tools. Check
   the saved delivery policy again when continuing an approval.
-- Use `Server.pending_reviews` to show an authorized reviewer a summary for
-  each pending call, including after a restart. Your app controls the wording.
+- Use `Server.pending_reviews` to show an authorized reviewer a
+  [summary of each pending call](guides/tool-approvals.md#show-safe-summaries),
+  including after a restart. Your app controls the wording.
 - Strengthen the [custom store checks](guides/custom-store.md#check-your-apps-store)
   for message persistence, turn ownership, form replay and retries. SQLite
   now rejects `:memory:` and empty paths at construction.
@@ -56,7 +60,6 @@ for the cutover steps and Python API changes.
 - Exercise overlapping turns, retry races and store contracts against the
   installed wheel on Python 3.14 and 3.15. Check in Chromium that the
   visible failure reference matches the HTTP header and application report.
-
 - Update the repository lockfile to OpenAI Python `3.67.0`, FastAPI
   `0.168.0`, and idna `3.22`. The supported SDK ranges are unchanged.
 - Run browser checks with Playwright `1.66.0` and Chromium `160.0.8195.19`.

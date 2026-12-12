@@ -1,64 +1,78 @@
 # Work on Turnspan
 
-## Preview this checkout
+Use the code, tests and [manual](docs/index.md) in the same checkout. The
+[public manual](https://michaelgiraldo.github.io/chatkit-python/) follows
+[the stable release record](stable-release.toml) and can lag behind `main`.
 
-From the root of the checkout, run `make serve-docs` and open the local URL
-printed by Zensical. The guides, examples, and Python API reference belong to
-the same source tree. Each checked-in API page introduces a module and
-Zensical generates its signatures from Python during the build. Use this
-preview when following a branch or pull request.
+Start Turnspan work on a `codex/` branch from `origin/main`. For a change to
+OpenAI's project, follow the [upstream workflow](docs/maintainers/upstream.md)
+from `upstream/main`. This fork is public. Use synthetic examples and test data.
+Review the commits and combined diff before pushing.
 
-Run `make demo` with `uv` and `make` installed to try the checkout in the
-official ChatKit browser. Open [the local demo](http://127.0.0.1:8000/) and
-send `hello`. The demo uses a scripted model and needs no model API key.
+## Find the code and a regression test
 
-## Run the checks
+Start at the row that matches the symptom. Trace an incoming message from
+[request parsing](turnspan/protocol.py) through [dispatch](turnspan/server.py)
+to [turn execution](turnspan/_turn_execution.py) and [event delivery](turnspan/_turn_events.py).
 
-Start with `make sync` to install the locked environment and `make check`
-to run formatting checks, lint, Pyright, tests, and the strict docs build.
-
-| To check | Run |
-| --- | --- |
-| One failing case | `make test TESTS='tests/test_fastapi.py -k missing_thread'` |
-| The minimum supported SDK versions | `make sdk-min-check` |
-| A specific SDK version | `make sdk-check OPENAI_VERSION=3.57.0` |
-| Imports, types, and extras in an installed wheel | `make wheel-check` |
-| The working tree as an installed app on Python 3.14 and 3.15 | `make candidate-check` |
-| The official ChatKit browser against the working tree | `make browser-install` once, then `make browser-check` |
-| The release wheel built from the exact committed `HEAD` | `make browser-install` once, then `make release-check` |
-| The public release manual and its install link | `make stable-docs` (output in `build/stable-docs/`) |
-| Documentation during editing | `make serve-docs` to preview, `make docs-check` to build |
-
-For `sdk-check`, set `OPENAI_VERSION`, `AGENTS_VERSION`, or both. An omitted
-SDK uses its locked version. Add `FULL=1` to run the full suite for that
-pair. The [free-threaded Python workflow](.github/workflows/free-threaded.yml)
-runs the suite on CPython 3.14t when you select `run_canary` and checks that
-the GIL stays disabled.
-
-The [local candidate guide](docs/guides/pin-the-fork.md) covers testing
-your own app. Follow the [release process](docs/maintainers/releasing.md)
-to publish a verified wheel and update the stable install command.
-For changes from OpenAI, follow the [upstream review guide](docs/maintainers/upstream.md).
-When adding a public module, add its Markdown page under the
-[API reference](docs/api/turnspan/) and list it in [zensical.toml](zensical.toml).
-Link from guides to headings written in Markdown so the same links work on
-GitHub and in the rendered manual.
-
-### Where to start a fix
-
-| Symptom | Implementation | Regression tests |
+| Symptom | Start here | Reproduce with |
 | --- | --- | --- |
-| A disconnect duplicates or loses part of a reply | [Partial items](turnspan/_pending_items.py), [turn execution](turnspan/_turn_execution.py) | [Stream lifecycle](tests/test_stream_lifecycle.py), [HTTP disconnect](tests/test_http_disconnect.py) |
-| Reopening a thread exposes private items or skips a page | [Browser output](turnspan/_browser_output.py), [requests](turnspan/server.py) | [Browser history](tests/test_fastapi.py) |
-| A follow-up forgets a tool result or a retry uses the discarded reply | [Agent runtime](turnspan/_agent_runtime.py), [model history](turnspan/memory.py) | [Native history](tests/test_native_history.py), [handoffs](tests/test_model_handoffs.py) |
-| A citation, image preview, or reply ID is wrong | [Agent output](turnspan/_agent_output.py) | [Output conversion](tests/test_agent_output.py), [SDK streaming](tests/test_openai_sdk_stream.py) |
-| A custom store skips or repeats items | [Store contract](turnspan/store.py), [store checks](turnspan/store_checks.py) | [Store regressions](tests/test_store.py) |
-| The browser sees an event before its write finishes | [Turn execution](turnspan/_turn_execution.py), [event delivery](turnspan/_turn_events.py) | [Turn outcomes](tests/test_turns.py), [reviewed delivery](tests/test_reviewed_delivery.py) |
-| An approval fails after a restart | [Approval checkpoints](turnspan/_agent_checkpoints.py) | [Approval pause and resume](tests/test_agent_approvals.py) |
+| HTTP status, stream error or request ID is wrong | [FastAPI](turnspan/fastapi.py), [request scope](turnspan/_request.py) | [Errors](tests/test_error_contract.py), [request isolation](tests/test_request_context.py) |
+| A failure report masks the original outcome | [Reporting](turnspan/logger.py), [recovery](turnspan/_recovery.py) | [Reporting isolation](tests/test_reporting_isolation.py), [recovery policy](tests/test_recovery_policy.py) |
+| Stop or disconnect loses part of a reply | [Partial items](turnspan/_pending_items.py), [stream tasks](turnspan/_turn_stream.py) | [Lifecycle](tests/test_stream_lifecycle.py), [Uvicorn disconnect](tests/test_http_disconnect.py) |
+| An event arrives before its write finishes | [Turn execution](turnspan/_turn_execution.py), [event delivery](turnspan/_turn_events.py) | [Final reply](tests/test_native_completion.py), [reviewed delivery](tests/test_reviewed_delivery.py) |
+| Reopening a thread exposes private items or skips a page | [Browser output](turnspan/_browser_output.py), [server](turnspan/server.py) | [Visibility](tests/test_visible_history.py), [paging](tests/test_server_history.py) |
+| A follow-up forgets a tool result | [Agent runtime](turnspan/_agent_runtime.py), [model history](turnspan/memory.py) | [Native history](tests/test_native_history.py), [handoffs](tests/test_model_handoffs.py) |
+| A retry selects the wrong message or loses later replies | [Store contract](turnspan/store.py), [SQLite](turnspan/sqlite.py) | [Retry admission](tests/test_retry_admission.py), [ordering](tests/test_turn_order.py) |
+| A custom store fails a contract check | [Store checks](turnspan/store_checks.py), [implementation guide](docs/guides/custom-store.md) | [Store regressions](tests/test_store.py) |
+| An approval fails after a restart | [Checkpoints](turnspan/_agent_checkpoints.py) | [Pause and resume](tests/test_agent_approvals.py), [store](tests/test_approval_store.py) |
+| A file cannot be attached or deleted | [Attachment services](turnspan/attachments.py), [server](turnspan/server.py) | [Capabilities](tests/test_attachment_capabilities.py), [media](tests/test_server_media.py) |
+| A widget edit or browser callback repeats | [Actions](turnspan/actions.py), [browser tools](turnspan/_client_tools.py) | [Revisions](tests/test_widget_revisions.py), [actions](tests/test_server_actions.py) |
+| A citation, image preview or reply ID is wrong | [Agent output](turnspan/_agent_output.py) | [Conversion](tests/test_agent_output.py), [SDK streaming](tests/test_openai_sdk_stream.py) |
 
-For a stalled stream, use `python -m asyncio ps PID` and
-`python -m asyncio pstree PID` to inspect the server process. Look for
+Use the [local candidate guide](docs/guides/pin-the-fork.md#try-a-local-turnspan-candidate)
+to reproduce an app issue against an unpublished checkout.
+
+For a live failure, start with the [request ID and saved outcome](docs/guides/troubleshoot.md).
+For a stalled process, use [asyncio introspection](https://docs.python.org/3.14/library/asyncio-tools.html)
+with `python -m asyncio ps PID` or `python -m asyncio pstree PID`. Look for
 `chatkit-http-send` and `chatkit-http-disconnect` at the HTTP boundary,
 `turnspan-turn` and `turnspan-turn-owner` during execution, and
 `chatkit-agent-event` and `chatkit-context-event` while reading agent events.
-[Python asyncio introspection](https://docs.python.org/3.14/library/asyncio-tools.html)
+
+## Run the checks
+
+Install `uv` and `make`. Run `make sync` from the repository root, reproduce
+the failure with a focused test, then run `make check`. It checks formatting,
+lint, types, tests, the strict manual build and local links.
+
+| What to verify | Command |
+| --- | --- |
+| One regression | `make test TESTS='tests/test_fastapi.py -k missing_thread'` |
+| Full suite on Python 3.15 | `make test TURNSPAN_PYTHON=3.15` |
+| Minimum supported SDK versions | `make sdk-min-check` |
+| A specific SDK pair | `make sdk-check OPENAI_VERSION=3.57.0 AGENTS_VERSION=0.27.0` |
+| Imports, types and extras in a working-tree wheel | `make wheel-check` |
+| Installed app on Python 3.14 and 3.15 | `make candidate-check` |
+| Installed app plus Chromium against the working tree | `make browser-install` once, then `make browser-check` |
+| Wheel built from committed `HEAD`, including Chromium | `make browser-install` once, then `make release-check` |
+| Published manual and install link | `make stable-docs` |
+
+For `sdk-check`, omit one SDK to use its locked version. Add `FULL=1` to
+run the full suite for that pair. For CPython 3.14t, select `run_canary` in the
+[free-threaded workflow](.github/workflows/free-threaded.yml).
+
+## Update the manual
+
+Run `make serve-docs` to preview the branch. Use `make demo` to exercise the
+[scripted example](docs/quickstart.md). When changing a public API, update
+the relevant guide, [module page](docs/api/turnspan/) and Python docstrings.
+Zensical generates the signatures from source. Link to Markdown headings
+that also exist on GitHub.
+
+Add new pages to [zensical.toml](zensical.toml) and stage them before
+`make docs-check`. The [link checker](scripts/check-docs-links.py) uses the
+Git index to detect links to files missing from a commit. For breaking
+changes, update the [migration guide](docs/migrations/15-to-16.md) and
+[changelog](docs/release.md). Follow the [release guide](docs/maintainers/releasing.md)
+to verify the exact commit and advance the published manual.
