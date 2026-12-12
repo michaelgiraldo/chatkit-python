@@ -59,8 +59,9 @@ manifest before committing the lockfile. Commit both
 your build so it installs the reviewed dependency graph.
 
 Before changing the pin on an existing app, follow the migration for the
-version you are adopting. See [Migrate from 14 to 15](../migrations/14-to-15.md)
-or look up an [earlier release](../release.md).
+version you are adopting. See [Migrate from 15 to 16](../migrations/15-to-16.md),
+[Migrate from 14 to 15](../migrations/14-to-15.md), or look up an
+[earlier release](../release.md).
 
 ## Try a local Turnspan candidate
 

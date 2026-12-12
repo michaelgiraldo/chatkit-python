@@ -23,7 +23,7 @@ The [published manual](https://michaelgiraldo.github.io/chatkit-python/) covers
 the stable build. To use the source in this checkout, follow the
 [development install](docs/index.md#install-from-this-checkout).
 
-- [Upgrade an existing app](docs/migrations/14-to-15.md).
+- [Upgrade from Turnspan 15 to this checkout](docs/migrations/15-to-16.md).
 - [Work on Turnspan](CONTRIBUTING.md) and preview this checkout’s API reference.
 
 [Apache License 2.0](LICENSE)

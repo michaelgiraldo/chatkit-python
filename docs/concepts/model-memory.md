@@ -93,5 +93,6 @@ history with a successful turn, and restore the original predecessor on retry.
 Run the thread store checks against a disposable database to exercise the
 private-history contract.
 
-For existing databases, follow the upgrade steps for preserving the transcript
-and finishing pending interactions before cutover. [Migration guide](../migrations/14-to-15.md#migrate-existing-threads)
+For existing databases, [rehearse the SQLite upgrade](../migrations/15-to-16.md#upgrade-a-sqlite-database)
+before switching writers. If you are coming from Turnspan 14 or earlier,
+also review [how private history starts](../migrations/14-to-15.md#migrate-existing-threads).

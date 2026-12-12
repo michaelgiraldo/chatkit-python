@@ -4,10 +4,13 @@
 
 ## Start here
 
-These guides describe Turnspan 15. Follow the [quickstart](quickstart.md) to run
+These guides describe Turnspan 16. Follow the [quickstart](quickstart.md) to run
 a local chat, try a widget, and reopen a conversation. Then
 [connect your agent and store](guides/respond-to-user-message.md) to your
 own authenticated endpoint.
+
+For an existing app, [migrate from Turnspan 15](migrations/15-to-16.md)
+before opening your database with this version.
 
 ## Install from this checkout
 

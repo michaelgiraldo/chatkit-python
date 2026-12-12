@@ -6,7 +6,43 @@ The distribution is `openai-chatkit`. Turnspan publishes fork builds with a
 `+turnspan.N` suffix on GitHub. The [upstream project](https://github.com/openai/chatkit-python)
 publishes to PyPI.
 
-## Unreleased
+## Turnspan 16 (`1.6.6+turnspan.16`)
+
+Turnspan 16 keeps the conversation a visitor sees in sync with the history
+the agent can use after a disconnect or retry. The ChatKit web component
+needs no changes.
+
+### Upgrading from Turnspan 15
+
+**Opening an existing SQLite database upgrades it to schema 3.** Stop old
+workers and rehearse the change on a copy. Custom stores that support retries
+or approvals need new methods. See [Migrate from Turnspan 15 to 16](migrations/15-to-16.md)
+for the cutover steps and Python API changes.
+
+### Conversation history and retries
+
+- Save the final reply with its model exchange before sending the final
+  assistant completion event, even when tool progress updates are queued.
+- Use the order the store accepts messages for both pagination and retries.
+  A slow input check can let another message finish first.
+- Convert a retry's input before removing later messages. Reject a stale
+  retry if the selected message, attachment binding or current turn changes
+  during conversion.
+
+### Reviews and custom stores
+
+- Reject incompatible reviewed-text settings before running tools. Check
+  the saved delivery policy again when continuing an approval.
+- Use `Server.pending_reviews` to show an authorized reviewer a summary for
+  each pending call, including after a restart. Your app controls the wording.
+- Strengthen the [custom store checks](guides/custom-store.md#check-your-apps-store)
+  for message persistence, turn ownership, form replay and retries. SQLite
+  now rejects `:memory:` and empty paths at construction.
+
+### Dependencies and release checks
+
+- Exercise overlapping turns, retry races and store contracts against the
+  installed wheel on Python 3.14 and 3.15.
 
 - Update the repository lockfile to OpenAI Python `3.67.0`, FastAPI
   `0.168.0`, and idna `3.22`. The supported SDK ranges are unchanged.

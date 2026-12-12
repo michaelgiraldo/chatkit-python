@@ -2,7 +2,7 @@
 
 Import `Server` from `turnspan` and give it an Agents SDK agent and a
 conversation store. The app supplies an authenticated request context for
-each call. Turnspan 15 includes the Agents SDK in the base package.
+each call. The base package includes the Agents SDK.
 Run `make serve-docs` from this checkout to see the rendered Python
 signatures alongside these module guides.
 [Server constructor](server.md#server)

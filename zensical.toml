@@ -61,6 +61,7 @@ nav = [
       { "widgets" = "api/turnspan/widgets.md" },
     ] },
   ] },
+  { "Upgrade from Turnspan 15" = "migrations/15-to-16.md" },
   { "Upgrade from Turnspan 14" = "migrations/14-to-15.md" },
   { "Changelog" = "release.md" },
   { "For maintainers" = [
@@ -95,6 +96,7 @@ docstring_style = "google"
 signature_crossrefs = true
 members_order = "source"
 separate_signature = true
+merge_init_into_class = true
 show_signature_annotations = true
 heading_level = 3
 inherited_members = false
