@@ -2,8 +2,9 @@
 
 Pass a synchronous `on_diagnostic` callback to `Server` to receive an
 immutable `Diagnostic`. The same information is available through Python's
-`turnspan` logger. Configure a structured log formatter to keep the extra
-fields. The default log message shows the operation and exception type.
+`turnspan` logger. Use `logging.getLogger("turnspan")` to configure it.
+Use a structured log formatter to preserve the extra fields. The default log
+message shows the operation and exception type.
 
 | Diagnostic | LogRecord | Meaning |
 | --- | --- | --- |
@@ -19,7 +20,10 @@ fields. The default log message shows the operation and exception type.
 A report can precede settlement. For example, a failed commit attempt can
 report `RUNNING` before the store records `FAILED`. Use `on_turn_finished` or
 a fresh store read for the durable outcome. Multiple records may share one
-request ID. Expected rejections, cancellation and supersession can complete
+request ID. A request ID identifies one attempt. Replaying the same
+approval can produce another request ID for the same successor turn.
+
+Expected rejections, cancellation and supersession can complete
 without an error diagnostic.
 
 Use `current_request_id()` in an application callback to correlate a record

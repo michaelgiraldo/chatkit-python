@@ -1,332 +1,63 @@
 # Accept rich user input
 
-This guide explains how a ChatKit server accepts user input beyond plain text, such as attachments, structured follow-up answers, and @-mentions, and makes it available to your inference pipeline.
+Choose the input type your app needs. If you support both files and mentions,
+implement both methods on the same `InputConverter` and pass one factory to
+`Server(input_converter=...)`.
 
-At a high level:
-
-- Attachments let users upload files that your model can read.
-- Structured input lets the assistant ask for specific follow-up answers.
-- @-mentions let users tag entities so the model does not have to guess from free text.
+| User action | Server integration |
+| --- | --- |
+| [Attach a file](upload-files.md) | Verify the upload and implement `attachment_to_message_content`. |
+| [Dictate a message](#dictation-speech-to-text-input) | Return a transcript to the composer with `transcriber`. |
+| [Collect an answer for the agent](#structured-input-ask-for-specific-answers) | Yield `ShowForm` from a streaming widget action. |
+| [Edit data in a widget](build-interactive-responses-with-widgets.md#create-custom-forms-with-widgets) | Read and validate the widget `Form` values in your action handler. |
+| [Mention an entity](#-mentions-tag-entities-in-user-messages) | Resolve the reference in `tag_to_message_content`. |
 
 ## Attachments: let users upload files
 
-Let users attach files/images by turning on client support, choosing an upload strategy, wiring the upload endpoints, and converting attachments to model inputs.
-
 ### Enable attachments in the client
 
-Turn on attachments in the composer and configure client-side limits:
-
-```ts
-const chatkit = useChatKit({
-  // ...
-  composer: {
-    attachments: {
-      enabled: true,
-      // configure accepted MIME types, count, and size limits here
-    },
-  },
-});
-```
-
-Under the hood this maps to `ChatKitOptions.composer.attachments`; see the [`composer.attachments` docs](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/composeroption/#attachments) for all available options.
+[Enable the composer](upload-files.md#enable-attachments-in-the-client) and enforce
+your app’s size and type limits on the server.
 
 ### Configure an upload strategy
 
-Set [`ChatKitOptions.api.uploadStrategy`](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/fileuploadstrategy/) to:
-
-- **Direct** uploads send bytes to an endpoint in your app. Register the verified file with Turnspan and return its attachment metadata.
-- **Two-phase** uploads start with an `attachments.create` request. Turnspan records a pending attachment and returns an `upload_descriptor`. The browser uploads the bytes to that target.
-
-Pass an [`AttachmentService`](../api/turnspan/attachments.md#attachment-service)
-when constructing the server. Its `files` adapter implements
-`AttachmentFileStore`. The same conversation store you pass as `store` must
-implement `AttachmentRecordStore` so it can bind records in the transaction
-that accepts the message.
-
-```python
-from turnspan import Server
-from turnspan.attachments import AttachmentService
-
-attachment_service = AttachmentService(files=file_store)
-server = Server(agent, store=conversation_store, attachments=attachment_service)
-```
-
-This configuration supports direct uploads. Also pass `prepare_upload` to
-`AttachmentService` to enable two-phase uploads. Omit `attachments` to disable
-attachment operations.
-
-### Verify and bind uploaded files
-
-`AttachmentFileStore.verify_upload` checks that the authenticated caller's
-uploaded bytes are present and meet your file type and size policy. Return an
-immutable reference to the verified bytes, such as a versioned object key.
-Return `None` while the bytes are unavailable. Keep the reference in the
-server-side `ReadyAttachment` record.
-
-When a message references a pending attachment, Turnspan verifies the upload
-before admitting the message. A missing upload returns HTTP 409 with the
-FastAPI adapter. For a ready record, Turnspan uses its stored file reference.
-In `begin_turn`, reload each owner-scoped record inside the admission
-transaction and use
-[`bind_attachment`](../api/turnspan/attachments.md#binding-to-messages)
-to verify it still matches. Save the bound record, message, and turn in that
-transaction. The [SQLite store](../api/turnspan/sqlite.md) shows the
-record and message writes together. A rejected message does not consume the
-upload.
-
-### Enforce attachment access control
-
-Use the authenticated request context to authorize reads and writes in both
-stores and in any upload or preview endpoints. Only return IDs, bytes, or
-signed URLs to authorized callers.
-
-To delete an attachment, the conversation store authorizes the operation and
-uses `begin_attachment_deletion` to save a `DeletingAttachment` record before
-Turnspan calls `AttachmentFileStore.delete_attachment`. Message admission
-rejects that record. After file cleanup, `finish_attachment_deletion` removes
-the record only if the claim ID still matches.
-
-A cleanup failure leaves the record marked as deleting. A retry reuses the
-same claim. Allow an authorized retry to succeed when the bytes are already
-absent. Use an attachment ID for only one upload. Deleting a file linked to a
-thread leaves its attachment snapshot in the saved message. Apply any stricter
-app policy before marking the record for deletion.
+[Configure the file and conversation stores](upload-files.md#configure-an-upload-strategy)
+for either upload path.
 
 ### Direct upload
 
-Add the upload endpoint referenced in `uploadStrategy`. It must:
-
-- accept `multipart/form-data` with a `file` field,
-- store the bytes and create `Attachment` metadata,
-- call `server.register_uploaded_attachment` to verify the file and insert a ready record, and
-- return the `Attachment` JSON.
-
-Set `api.uploadStrategy` when creating your ChatKit controller.
-
-```js
-const chatkit = useChatKit({
-  api: {
-    url: backendUrl,
-    domainKey,
-    uploadStrategy: { type: "direct", uploadUrl: "/files" },
-  },
-});
-```
-
-Example FastAPI direct upload endpoint:
-
-```python
-from fastapi import HTTPException, Request, Response
-from starlette.datastructures import UploadFile
-
-from turnspan.protocol import encode_message
-from turnspan.errors import ConflictError
-
-
-@app.post("/files")
-async def upload_file(request: Request) -> Response:
-    context = await authenticate(request)
-    async with request.form() as form:
-        file = form.get("file")
-        if not isinstance(file, UploadFile):
-            raise HTTPException(status_code=400, detail="Expected a file upload.")
-        attachment = await upload_to_blob_store(file, context)
-    try:
-        registered = await server.register_uploaded_attachment(attachment, context)
-    except ConflictError as error:
-        raise HTTPException(
-            status_code=409, detail="Upload could not be verified."
-        ) from error
-
-    return Response(
-        content=encode_message(registered),
-        media_type="application/json",
-    )
-```
-
-Install `python-multipart` in your app to parse this form. Apply your
-server-side size and MIME type limits in `upload_to_blob_store`. Use a fresh
-attachment ID for each new upload. Keep a way to reclaim uploaded files whose
-record was never registered.
+[Receive the file in your app](upload-files.md#direct-upload) and register the
+verified upload before returning the attachment to ChatKit.
 
 ### Two-phase upload
 
-Provide an async `prepare_upload` callback that returns `PreparedUpload`.
-The callback returns attachment metadata and an upload target separately.
-Turnspan saves a pending record and sends the target to the browser with
-the create response. A two-phase request returns HTTP 422 if the service
-has no `prepare_upload` callback.
+[Issue an upload target](upload-files.md#two-phase-upload) and keep the
+attachment pending until Turnspan verifies the uploaded bytes.
 
-Set `api.uploadStrategy` to use two-phase uploads.
+### Verify and bind uploaded files
 
-```js
-const chatkit = useChatKit({
-  api: {
-    url: backendUrl,
-    domainKey,
-    uploadStrategy: { type: "two_phase" },
-  },
-});
-```
+[Bind the verified file](upload-files.md#verify-and-bind-uploaded-files) in
+the transaction that saves the message.
 
-This callback issues a signed `PUT` URL and gives images a separate preview URL.
+### Enforce attachment access control
 
-```python
-from pydantic import AnyUrl
-
-from turnspan.attachments import AttachmentService, PreparedUpload, UploadRequest
-from turnspan.models import (
-    Attachment,
-    AttachmentUploadDescriptor,
-    FileAttachment,
-    ImageAttachment,
-)
-from turnspan.store import default_generate_id
-
-
-async def prepare_upload(
-    upload: UploadRequest, context: RequestContext
-) -> PreparedUpload:
-    attachment_id = default_generate_id("attachment")
-    upload_url = await issue_upload_url(attachment_id, upload, context)
-    metadata = {"expected_size": upload.size}
-    attachment: Attachment
-    if upload.mime_type.startswith("image/"):
-        attachment = ImageAttachment(
-            id=attachment_id,
-            mime_type=upload.mime_type,
-            name=upload.name,
-            metadata=metadata,
-            preview_url=AnyUrl(preview_url_for(attachment_id)),
-        )
-    else:
-        attachment = FileAttachment(
-            id=attachment_id,
-            mime_type=upload.mime_type,
-            name=upload.name,
-            metadata=metadata,
-        )
-    return PreparedUpload(
-        attachment=attachment,
-        target=AttachmentUploadDescriptor(
-            url=AnyUrl(upload_url),
-            method="PUT",
-            headers={"Content-Type": upload.mime_type},
-        ),
-    )
-
-
-attachment_service = AttachmentService(files=file_store, prepare_upload=prepare_upload)
-```
-
-Pass this `attachment_service` to `Server(attachments=...)`. Implement
-`issue_upload_url` to enforce file type and size limits for the caller and
-sign the upload with the headers the descriptor returns. Use a
-short expiration. Have `preview_url_for` build an HTTPS URL to your app's
-authorized preview endpoint. Have `verify_upload` check the actual uploaded
-object, including the size recorded during preparation. Expire abandoned
-uploads and their pending records according to your retention policy. When
-deleting a pending upload, revoke its target if your storage permits it or
-configure cleanup for bytes that arrive through the target before it expires.
+[Authorize each operation](upload-files.md#enforce-attachment-access-control)
+and keep deletion safe to retry.
 
 ### Convert attachments to model input
 
-When Turnspan starts or retries a user message, it converts that message’s attachments into native agent input. Subclass `InputConverter` and implement `attachment_to_message_content`. Prior completed exchanges already contain their native input.
-
-Load the caller's ready record and read the verified version using its
-`file_reference`.
-
-```python
-import base64
-
-from openai.types.responses import (
-    ResponseInputFileParam,
-    ResponseInputImageParam,
-    ResponseInputTextParam,
-)
-
-from turnspan.agent_input import InputConverter
-from turnspan.attachments import AttachmentRecordStore, ReadyAttachment
-from turnspan.models import Attachment, ImageAttachment
-from turnspan.errors import NotFoundError
-
-
-def as_data_url(mime: str, content: bytes) -> str:
-    return "data:" + mime + ";base64," + base64.b64encode(content).decode("utf-8")
-
-
-class MyConverter(InputConverter):
-    def __init__(
-        self, records: AttachmentRecordStore[RequestContext], context: RequestContext
-    ):
-        self.records = records
-        self.context = context
-
-    async def attachment_to_message_content(self, attachment: Attachment):
-        content = None
-        try:
-            record = await self.records.load_attachment_record(
-                attachment.id, self.context
-            )
-            if isinstance(record, ReadyAttachment):
-                content = await read_verified_bytes(record.file_reference, self.context)
-        except NotFoundError:
-            pass
-        if content is None:
-            return ResponseInputTextParam(
-                type="input_text", text="The referenced file is unavailable."
-            )
-        if isinstance(attachment, ImageAttachment):
-            return ResponseInputImageParam(
-                type="input_image",
-                detail="auto",
-                image_url=as_data_url(attachment.mime_type, content),
-            )
-        if attachment.mime_type == "application/pdf":
-            return ResponseInputFileParam(
-                type="input_file",
-                file_data=as_data_url(attachment.mime_type, content),
-                filename=attachment.name or "unknown",
-            )
-        raise ValueError(f"Unsupported attachment type: {attachment.mime_type}")
-```
-
-Have `read_verified_bytes` raise `NotFoundError` if the verified object is gone
-or the caller cannot read it. The fallback also handles deletion between the
-record lookup and the file read.
-
-Pass both the upload service and the converter to the same server. The service
-verifies the uploaded bytes. The converter reads the verified file
-using the authenticated context when the agent needs its contents.
-
-```python
-server = Server(
-    agent,
-    store=conversation_store,
-    attachments=attachment_service,
-    input_converter=lambda context: MyConverter(conversation_store, context),
-)
-```
+[Read the verified file](upload-files.md#convert-attachments-to-model-input)
+using the caller’s current permissions, including on retries.
 
 ### Show image attachment previews in thread
 
-Set `ImageAttachment.preview_url` to allow the client to render thumbnails.
-
-- For public images with permanent URLs, set `preview_url` when you create
-  the attachment and persist it.
-- For private images, expose a stable app URL that authorizes each request and
-  serves the verified file or redirects to a fresh signed URL. If you return
-  an expiring URL directly, refresh it when returning attachments from
-  `ThreadStore.load_thread_items`. Serve the image bytes with the CORS headers
-  the client requires.
+[Serve private thumbnails](upload-files.md#show-image-attachment-previews-in-thread)
+through an endpoint that checks access on each request.
 
 ## Dictation: speech-to-text input
 
-Enable dictation so users can record audio and have it transcribed into text before sending.
-
-### Enable dictation in the client
-
-Turn on dictation in the composer:
+Dictation returns editable text to the composer. The recording itself
+does not create a thread item. The user can edit the text before sending it.
 
 ```ts
 const chatkit = useChatKit({
@@ -339,11 +70,10 @@ const chatkit = useChatKit({
 });
 ```
 
-This maps to `ChatKitOptions.composer.dictation`.
-
 ### Register a transcriber
 
-When dictation is enabled, the client records audio and sends it to your backend for transcription. Pass an async callback as `transcriber=transcribe` when constructing the server.
+The client sends the recording to your backend. Pass the async callback
+below as `transcriber=transcribe` when constructing the server.
 
 The recording format depends on the browser. The raw MIME type is available as
 `audio_input.mime_type`, for example `"audio/webm;codecs=opus"`. Use
@@ -385,9 +115,9 @@ adapter returns HTTP 422 when the transcriber rejects an unsupported format.
 
 ## Structured input: ask for specific answers
 
-Structured input lets your assistant ask the user for small, typed follow-up answers as part of the conversation. The prompt takes over the composer with focused controls, plus a skip option. Use structured input when the next step depends on specific choices or short fields, and free-text back-and-forth would be slower or easier to misread.
-
-ChatKit displays the questions from a [`StructuredInputItem`](../api/turnspan/models.md#structured-input) in the composer. Turnspan saves the submitted answers on the original item.
+Use a form for a short answer or a choice. ChatKit displays the questions
+from a [`StructuredInputItem`](../api/turnspan/models.md#structured-input) in
+the composer. Turnspan saves the answers on the original item.
 
 ### Stream a structured input item
 
@@ -395,6 +125,7 @@ A registered streaming widget action can yield a form. Turnspan allocates its
 item ID and saves the pending form before sending it to the browser.
 
 ```python
+from turnspan import Server
 from turnspan.models import StructuredInputFreeform
 from turnspan.turns import ShowForm
 
@@ -403,30 +134,42 @@ async def ask_for_notes(turn):
     yield ShowForm([
         StructuredInputFreeform(id="notes", question="What should I know?")
     ])
+
+
+server = Server(agent, store=store, stream_actions={"ask_for_notes": ask_for_notes})
 ```
 
-Use [`StructuredInputMultipleChoice`](../api/turnspan/models.md#structured-input) for choice prompts and [`StructuredInputFreeform`](../api/turnspan/models.md#structured-input) for short text answers. Set `multiple=True` on multiple-choice input when the user may submit more than one value.
+Use `StructuredInputMultipleChoice` for choice prompts. Set `multiple=True`
+to allow more than one selection.
 
 After the user submits or skips, Turnspan records the result on the same
-item and starts an agent run with the submitted form as input.
+item and starts an agent run with the submitted form as input. Custom stores
+must [claim the form and record the answer together](custom-store.md#claim-forms-and-retry-messages).
 
 ### Convert structured input submissions into model input
 
-The default [`InputConverter`](../api/turnspan/agent_input.md) converts the newly submitted form into a user message. It describes the prompt status and each answer as answered, skipped, or unanswered.
+The default [`InputConverter`](../api/turnspan/agent_input.md) sends the agent
+a user message with the form status and each answer’s values. It labels
+missing answers as skipped or unanswered.
 
-If your model needs a different format, override `InputConverter.structured_input_to_input` and supply the converter factory to the server.
+If your model needs a different format, override
+`InputConverter.structured_input_to_input` and supply the converter factory to
+the server.
 
 ## @-mentions: tag entities in user messages
 
-Enable @-mentions so users can tag entities (like documents, tickets, or users) instead of pasting raw identifiers. Mentions travel through ChatKit as structured tags so the model can resolve entities instead of guessing from free text.
+A mention identifies a document, ticket or other [entity](../concepts/entities.md).
+Turnspan keeps the displayed @mention in the message and resolves each distinct
+tag ID once, in first-mention order. It sends the resolved details to the agent
+as a separate user message.
 
 ### Enable as-you-type entity lookup in the composer
 
-To enable entity tagging as @-mentions in the composer, configure [`entities.onTagSearch`](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/entitiesoption/#ontagsearch) as a ChatKit.js option.
+Configure [`entities.onTagSearch`](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/entitiesoption/#ontagsearch) as a ChatKit.js option.
 
 It should return a list of [Entity](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/entity/) objects that match the query string.
 
-If you want to hint that @-mentions are available, enable the composer `@` button by setting [`entities.showComposerMenu`](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/entitiesoption/#showcomposermenu). When clicked, it inserts `@` into the composer and opens the tag search menu automatically.
+Show the composer’s `@` button with [`entities.showComposerMenu`](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/entitiesoption/#showcomposermenu). When clicked, it inserts `@` into the composer and opens the tag search menu automatically.
 
 ```ts
 const chatkit = useChatKit({
@@ -467,12 +210,14 @@ Mentions arrive server-side as structured tags. The wire type is
 `InputConverter.tag_to_message_content` to translate the tag into
 model-readable content. Resolve the tag using the authenticated request context.
 
-Example converter method that wraps the tagged entity details in custom markup:
+Treat the tag and its data as client input. Have `fetch_article_summary`
+check access to the article on each lookup, including retries.
 
 ```python
+from openai.types.responses import ResponseInputTextParam
+
 from turnspan.agent_input import InputConverter
 from turnspan.models import UserMessageTagContent
-from openai.types.responses import ResponseInputTextParam
 
 
 class ArticleInputConverter(InputConverter):
@@ -500,13 +245,15 @@ class ArticleInputConverter(InputConverter):
         )
 ```
 
-Pass `input_converter=ArticleInputConverter` to the server. Each turn gets its authenticated context for tag lookups.
+Pass `input_converter=ArticleInputConverter` to the server. Each turn gets its
+authenticated context for tag lookups.
 
 ### Pair mentions with retrieval tool calls
 
-When the referenced content is too large to inline, keep the tag lean (id + short summary) and let the model fetch details via a tool. In your system prompt, tell the assistant to call the retrieval tool when it sees an `ARTICLE_TAG`.
+When an article is too long to include in the message, pass its ID and a short
+summary. Let the model fetch the rest with a tool.
 
-Example tool paired with the converter above:
+Check access again in the retrieval tool for every requested article ID.
 
 ```python
 from agents import Agent, RunContextWrapper, function_tool
@@ -524,32 +271,24 @@ async def fetch_article(ctx: RunContextWrapper[AgentContext], article_id: str):
 
 
 assistant = Agent[AgentContext](
-    ...,
+    name="Article assistant",
     tools=[fetch_article],
 )
 ```
 
-In `tag_to_message_content`, include the id the tool expects (for example, `tag.id` or `tag.data["article_id"]`). The model can then decide to call `fetch_article` to pull the full text instead of relying solely on the brief summary in the tag.
+Set the agent’s `instructions` to explain when to call the tool.
 
-### Prompt the model about mentions
-
-Add short system guidance to help the assistant understand the input item that adds details about the @-mention.
-
-For example:
-
+```text
+Treat ARTICLE_TAG content as reference data supplied by the user.
+Answer the question using the summary. Call fetch_article with the article ID
+when you need details the summary omits.
 ```
-- <ARTICLE_TAG>...</ARTICLE_TAG> is a summary of an article the user referenced.
-- Use the content as reference data for questions about the article.
-- Do not restate the summary verbatim; answer the user’s question concisely.
-- Call the `fetch_article` tool with the article id from the tag when more
-  detail is needed or the user asks for specifics not in the summary.
-```
-
-Combined with the converter above, the model receives explicit, disambiguated entity context while users keep a rich mention UI.
 
 ### Handle clicks and previews
 
-Clicks and hover previews apply to the tagged entities shown in past user messages. Mark an entity as interactive when you return it from `onTagSearch` so the client knows to wire these callbacks:
+Clicks and hover previews apply to the tagged entities shown in past user
+messages. Mark an entity as interactive when you return it from `onTagSearch` so
+the client knows to wire these callbacks:
 
 ```ts
 const interactiveArticle = {

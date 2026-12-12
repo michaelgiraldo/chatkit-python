@@ -29,7 +29,7 @@ The same `TimeoutError` permits several outcomes.
 | What you verify | Safe next step |
 | --- | --- |
 | The store reports `COMPLETED` and the reply is visible | Reload the thread. The reply is already saved. |
-| The turn is `WAITING` | Recover the pending approval or callback through the app. |
+| The turn is `WAITING` | Resume the pending [approval](tool-approvals.md), form or browser tool through the app. |
 | The turn failed and the booking service has a receipt | Recover the booking result using that receipt. Repeating the tool could create a second booking. |
 | A write cannot be confirmed | Check the database and the external system before sending another request. |
 | Your app proves the action is safe to repeat | Offer a retry through your application. |
@@ -43,13 +43,16 @@ action. A key lets the receiving service recognize a repeated operation.
 | Operation | What to check |
 | --- | --- |
 | `prepare_user_message` | Check the application's validation service. The new message has yet to be accepted. |
-| `convert_input`, `verify_upload` | Check the converter and the caller's current access to the file or entity. A rejected retry leaves the branch intact. |
+| `verify_upload` | Verify that the caller owns the upload and that the file store can confirm it is complete. |
+| `convert_input` | Check the caller's current access to files and entities. A failed conversion leaves a retry's original answer intact. A new message may already be saved. |
 | `load_model_history` | Check the conversation store and the scoped history query. |
 | `run_agent` | Inspect the agent execution, tools and provider status. This stage alone cannot tell which external action succeeded. |
 | `validate_policy`, `agent_guardrail` | Check delivery settings and the final agent's guardrails. A policy rejection can follow tool execution. |
 | `start_turn`, `finish_turn` | Read the turn and verify the current owner. A start or finish failure can leave an accepted or running turn. |
 | `commit_model_reply`, `pause_for_approval` | Check the confirmed state and reload the saved reply or pending review when available. If `reconcile_turn` also failed, restore store access and repeat the read. |
 | `load_pending_checkpoint`, `verify_checkpoint`, `format_review` | Distinguish a store read failure from an invalid saved binding or a failing summary formatter. Preserve the pending decision while investigating. |
+| `claim_approval`, `load_accepted_approval` | [Recover the receipt](tool-approvals.md#recover-after-a-restart) with the original decisions. Check the new turn's state before opening a stream. |
+| `retract_agent_output` | Check whether the rejected output is still visible in the thread. A failed deletion can leave previously streamed items in storage. |
 | `on_turn_finished` | Recover the observer's work from the settled outcome. Leave the agent run alone. |
 | `encode_sse`, `save_cancelled_turn`, `settle_cancelled_sqlite_work` | Check what reached the client and what the store committed before the interruption. |
 

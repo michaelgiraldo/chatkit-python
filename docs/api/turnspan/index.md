@@ -19,14 +19,18 @@ signatures alongside these module guides.
 A custom transport that receives a [`StreamingResult`](server.md#streaming-results)
 owns the iterator. Use it as an async context manager so early exits close
 the stream. Its `final_state` reports the persisted outcome when available.
-See [custom HTTP delivery](../../guides/prepare-your-app-for-production.md#own-custom-http-delivery),
+See [custom HTTP delivery](../../guides/http-delivery.md#own-custom-http-delivery),
 [stream events](events.md), [SDK errors](errors.md), and
 [structured diagnostics](diagnostics.md).
+
+For application reporting, register `Server(on_diagnostic=...)` or configure
+the `turnspan` logger through Python's `logging` module. The helpers in
+`turnspan.logger` implement reporting inside the server.
 
 ## Storage and models
 
 - [`SQLiteThreadStore`](sqlite.md) provides
-  owner-scoped storage for threads, model history, attachments, callbacks,
+  owner-scoped storage for threads, model history, attachment records, callbacks,
   and approvals. Install the `sqlite` extra and pass the authenticated
   owner's ID in `context.user_id`.
 - A custom [`ThreadStore`](store.md#thread-storage) persists the
@@ -42,13 +46,14 @@ See [custom HTTP delivery](../../guides/prepare-your-app-for-production.md#own-c
   If your app records the decision separately, use
   [`Server.approve`](server.md#approvals) and then
   [`Server.continue_approval`](server.md#approvals)
-  with the accepted successor's turn ID. [Approval guide](../../guides/respond-to-user-message.md#pause-for-tool-approval)
+  with the accepted successor's turn ID. [Approval guide](../../guides/tool-approvals.md)
 - [`turnspan.models`](models.md) defines threads, items, and attachments.
   [`InputConverter`](agent_input.md) maps
   new user content and form answers to model input. The [model memory guide](../../concepts/model-memory.md)
   explains which previous exchanges the next run receives.
-- The [attachments API](attachments.md) covers file verification, upload
-  preparation, and binding an attachment to a message.
+- Use the [upload guide](../../guides/upload-files.md) to choose a file transfer
+  strategy. The [attachments API](attachments.md) covers verification, upload
+  preparation and binding a file to a message.
 
 ## Widgets and actions
 

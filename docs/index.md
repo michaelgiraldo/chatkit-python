@@ -10,13 +10,14 @@ a local chat, try a widget, and reopen a conversation. Then
 own authenticated endpoint.
 
 For an existing app, [migrate from Turnspan 15](migrations/15-to-16.md)
-before opening your database with this version.
+before opening your database. Constructing the SQLite store upgrades the file.
 
 ## Install from this checkout
 
 With Python 3.14 or 3.15, install from the repository root. The OpenAI Agents
 SDK is included. These extras add FastAPI integration and the SQLite store.
-For a published wheel, use the [latest release](https://github.com/michaelgiraldo/chatkit-python/releases/latest).
+To use a published wheel, open the [release notes](https://github.com/michaelgiraldo/chatkit-python/releases/latest)
+and check that the version matches your manual.
 
 ```sh
 python -m pip install '.[fastapi,sqlite]'
@@ -35,6 +36,9 @@ python -m pip install '.[fastapi,sqlite]'
 ## Choose a guide
 
 - [Understand model memory](concepts/model-memory.md) and [what the visitor sees](concepts/threads.md).
+- [Add uploads](guides/upload-files.md), [handle widget actions](concepts/actions.md)
+  or [pause for tool approval](guides/tool-approvals.md).
+- [Handle HTTP requests and streams](guides/http-delivery.md).
 - [Prepare an app for production](guides/prepare-your-app-for-production.md).
 - [Troubleshoot a failed turn](guides/troubleshoot.md).
 - [Look up a Python entry point](api/turnspan/index.md).

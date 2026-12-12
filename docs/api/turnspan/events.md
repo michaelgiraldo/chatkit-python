@@ -4,7 +4,8 @@
 
 `ThreadStreamEvent` describes updates Turnspan sends to the browser. Thread
 events introduce or update conversation metadata. Item events add, update,
-complete, replace, or remove an entry in the transcript.
+complete, replace, or remove an entry in the transcript. A completed
+item can precede the [end of the turn](../../concepts/thread-stream-events.md#closing-a-stream).
 
 ## Progress and client effects
 

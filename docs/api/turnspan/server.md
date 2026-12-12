@@ -7,19 +7,21 @@ web component. Supply the authenticated context on each call. The
 [server integration guide](../../guides/respond-to-user-message.md) shows
 the full route setup.
 
-Use `on_diagnostic` for [failure details](diagnostics.md) and
-`on_turn_finished` for the settled outcome. A request can fail before
-there is a turn, and a single turn can report more than one failure.
+Use a synchronous `on_diagnostic` callback for [failure details](diagnostics.md)
+and an async `on_turn_finished` callback for the settled outcome. A request
+can fail before there is a turn, and a turn can report multiple failures.
 
 ## Operations
 
-Use `Server.process` with a parsed ChatKit request at the transport boundary.
-Use `Server.execute` with a typed operation when calling from Python.
+Use `Server.process` with a [parsed ChatKit request](protocol.md) at the
+transport boundary. Use `Server.execute` with a typed operation when
+calling from Python. Either method can return an immediate reply or a
+`StreamingResult`. An accepted turn starts running on the first stream read.
 
 ## Approvals
 
 Authorize the reviewer in your application. Call `Server.pending_reviews`
-with a [formatter](../../guides/respond-to-user-message.md#pause-for-tool-approval)
+with a [formatter](../../guides/tool-approvals.md#show-safe-summaries)
 that converts each private `ToolReview` to safe display text. The result maps
 review IDs to summaries. Use those keys with `Server.resume_approval`
 to record their decisions and open the continuation stream. If your app records

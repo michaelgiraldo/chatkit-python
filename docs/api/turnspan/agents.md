@@ -3,9 +3,13 @@
 ## Agent context
 
 An Agents SDK function tool receives a Turnspan `AgentContext` through its
-run context. Use `stream_widget` to send a widget and `emit` to send progress
-or a client effect during streaming delivery. Return the tool’s result to make
-it available to the agent.
+run context. Read the authenticated caller from `ctx.context.request_context`.
+Return the tool's result to the agent.
+
+During streaming delivery, use `stream_widget` to send a widget and `emit`
+to send progress or a client effect. Use [`request_client_tool`](../../concepts/tools.md#client-tools)
+when the model needs a result from the browser. [Reviewed text](../../guides/respond-to-user-message.md#deliver-reviewed-text)
+withholds intermediate output and disallows browser callbacks.
 
 ## Response conversion
 

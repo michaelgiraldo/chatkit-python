@@ -6,17 +6,29 @@ already implements the contract.
 
 ## Store threads, turns, and model history
 
-Implement `ThreadStore` to persist threads, turn state, and transcript
-items. Add `claim_pending_item` for forms, `claim_client_tool` for browser
-callbacks, `load_retry_target` and `begin_retry` for retries, and
-`delete_thread` for thread deletion when the app uses those features.
-Override `generate_thread_id`
-and `generate_item_id` if you need external or deterministic identifiers.
+Subclass `ThreadStore` to persist threads, turn state, transcript items and
+private model exchanges. Override `generate_thread_id` and `generate_item_id`
+if you need external or deterministic identifiers. Import the exceptions
+below from [`turnspan.errors`](../api/turnspan/errors.md).
+
+| To support | Add to the base store |
+| --- | --- |
+| [Forms and retries](#claim-forms-and-retry-messages) | `claim_pending_item` for forms, `load_retry_target` and `begin_retry` for retries |
+| [File uploads](#bind-attachments-to-messages) | `AttachmentRecordStore` |
+| [Browser tools](#implement-the-client-tool-lifecycle) | `ClientToolThreadStore` |
+| [Human approvals](#store-pending-tool-approvals) | `ApprovalThreadStore` |
+| Widget edits | `load_widget_for_action` and `replace_widget_if_current` |
+| Thread deletion | `delete_thread` |
 
 Keep private model exchanges outside the transcript. Use `load_model_history`
-to read the authorized predecessor of a running turn. Stage new exchanges
-privately with `stage_model_exchange` and discard them on failure,
-cancellation, or supersession. [Model memory](../concepts/model-memory.md)
+to read the authorized predecessor of a running turn. Return whole committed
+exchanges in order from the latest history reset, honoring `max_exchanges`.
+A store request for zero exchanges returns only the last stored Responses ID.
+See [model memory](../concepts/model-memory.md).
+
+Keep exchanges passed to `stage_model_exchange` private until the turn
+finishes successfully. Discard staged data on failure, cancellation, or
+supersession.
 
 Use `patch_thread` to update saved fields. Yield the result of
 `Server.update_thread` when a connected client should see an edit. For
@@ -67,7 +79,8 @@ Use [`finish_turn_state`](../api/turnspan/turns.md)
 to calculate a terminal transition after reading the saved state and current
 ownership inside the store transaction. The helper leaves superseded turns
 alone. Closing an ordinary accepted stream before it starts marks it
-abandoned. A saved approval successor can be opened again while accepted.
+abandoned. Accepted successors for approvals, forms and browser tools can
+be opened again if a delivery attempt closes before the turn starts.
 
 ## Claim forms and retry messages
 
@@ -97,7 +110,8 @@ transaction.
    message and its attachments. The opaque revision must change if the selected
    message, file references, current owner or branch changes.
 2. Turnspan converts the input once under the current caller. An unsupported
-   attachment or a failed tag lookup leaves the thread intact.
+   attachment or a failed tag lookup leaves the thread intact if the
+   converter raises an exception. Returning a substitute accepts that input.
 3. `begin_retry(thread_id, turn_id, context, *, target)` checks the revision,
    user and attachment bindings again in the write transaction. Reject stale
    input with `ConflictError`. Otherwise restore the recorded model predecessor,
@@ -111,10 +125,10 @@ first and reclaim inactive records separately. Test a retry beyond one batch.
 ## Bind attachments to messages
 
 To support uploads, pass an `AttachmentService` backed by an
-`AttachmentFileStore`. Implement `AttachmentRecordStore` on your conversation
-store and bind verified files in the transaction that accepts the message.
+`AttachmentFileStore`. Inherit from `AttachmentRecordStore` on the
+conversation store and bind verified files in the transaction that accepts the message.
 Supply the service's `prepare_upload` callback for two-phase uploads.
-[Attachment setup](accept-rich-user-input.md#configure-an-upload-strategy)
+[Attachment setup](upload-files.md#configure-an-upload-strategy)
 
 ## Implement the client tool lifecycle
 
@@ -174,9 +188,15 @@ approval is no longer pending. The inherited `load_pending_approval` returns
 just the review IDs.
 
 Keep checkpoint payloads in trusted server storage. Use
-[`Server.pending_reviews`](respond-to-user-message.md#pause-for-tool-approval)
+[`Server.pending_reviews`](tool-approvals.md)
 to format calls for an authorized reviewer. Recheck ownership and the
 pending state inside `claim_approval` before accepting a new decision.
+
+Require one boolean per review ID. Save the decisions, receipt and accepted
+successor together. Return the original successor and its current state for
+an identical replay. Raise `ConflictError` for changed decisions. After a
+restart, `load_accepted_approval` reads the private input for the current
+accepted successor. Only `start_turn` grants permission to execute it.
 
 ## Use one ordering for history and retries
 
@@ -212,9 +232,9 @@ connections. It verifies owner isolation, replay of identical decisions, and
 that two workers cannot start the same approved continuation.
 
 Run these checks against a disposable database. The example uses two SQLite
-connections. Substitute your own adapter to check its implementation. Each
+store instances. Substitute your own adapter to check its implementation. Each
 check creates a synthetic thread.
-When `check_thread_deletion=False`, dispose of the database to remove it.
+With `check_thread_deletion=False`, remove the test database after the checks.
 
 If your request context holds mutable state, pass a `context_factory` to
 each check. It receives the visitor's template and returns a new context

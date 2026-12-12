@@ -1,0 +1,136 @@
+# Pause for tool approval
+
+Require approval on a tool when a person must authorize it **before it runs**.
+For example, use `@function_tool(needs_approval=True)` on an Agents SDK
+function tool. Reviewing the final answer would be too late to prevent a
+tool from changing data.
+
+Start with the [server setup](respond-to-user-message.md) and its `server`,
+`store` and `RequestContext`. Register the tool on the agent and use an
+[`ApprovalThreadStore`](custom-store.md#store-pending-tool-approvals).
+Your app supplies the review UI and authenticated endpoints. The Python
+methods below are separate from the ChatKit request protocol.
+
+## Identify the waiting turn
+
+When the SDK pauses for approval, Turnspan saves the private checkpoint
+and marks the original turn `WAITING` in one store transaction. The
+[SQLite store](../api/turnspan/sqlite.md) scopes both records by the
+authenticated owner, thread and turn.
+
+Capture `turn.thread.id` and `turn.id` in
+[`on_turn_finished`](respond-to-user-message.md#observe-the-turn-outcome).
+Forms and browser tools can also leave a turn waiting. Confirm that the
+pending work is a tool approval before displaying a review.
+
+If a write times out, Turnspan tries to read the saved state. A confirmed
+`WAITING` turn with a checkpoint can resume even if the acknowledgment was
+lost. Verify the state before repeating any action.
+
+## Show safe summaries
+
+Authenticate and authorize the reviewer in your application before showing
+the pending calls and again before accepting decisions. Pass the waiting
+thread and turn IDs to `server.pending_reviews`. This Python method checks
+the store scope and verifies each review ID against the saved tool call.
+It works after a restart and leaves the turn waiting.
+
+Supply a synchronous formatter that describes the action in plain text.
+This example assumes an agent named `Assistant` with a tool named `label`.
+The tool's `value` argument selects the label to apply. The formatter
+rejects unknown tools and values and omits any other arguments.
+
+```python
+import json
+
+from turnspan.turns import ToolReview
+
+
+def describe_label(call: ToolReview) -> str:
+    if (
+        call.agent_name != "Assistant"
+        or call.tool_name != "label"
+        or call.tool_namespace is not None
+        or not call.arguments
+    ):
+        raise ValueError("Unknown action")
+    value = json.loads(call.arguments)["value"]
+    return {"alpha": "Apply label A", "beta": "Apply label B"}[value]
+
+
+async def list_reviews(
+    thread_id: str, approval_turn_id: str, context: RequestContext
+) -> dict[str, str]:
+    return await server.pending_reviews(
+        thread_id, approval_turn_id, context, summarize=describe_label
+    )
+```
+
+The result maps each Turnspan review ID to the text your formatter returned.
+Show those summaries in your authorized review UI. Keep the private
+`ToolReview` and SDK checkpoint out of responses and logs. Treat arguments
+as untrusted input. A formatter that raises or returns anything other than
+nonempty text causes `InvalidOperationError`, leaving the review pending.
+
+## Record decisions and resume
+
+Collect one boolean per review ID. Keep each decision with its ID even if
+your UI reorders the rows. Separate calls can share a tool name or provider
+call ID. The two methods use different turn IDs.
+
+| Method | Turn ID | Result |
+| --- | --- | --- |
+| `server.approve` | Waiting turn | An `ApprovalReceipt` with the new turn's ID and state |
+| `server.continue_approval` | New turn from the receipt | A stream that resumes the run on first read |
+
+Open the stream while the new turn is `ACCEPTED`. Repeating the same
+decisions returns the same turn and its current state. Different decisions
+raise `ConflictError`. In your endpoint, map invalid decisions, conflicts
+and missing resources to safe responses. The example handles a race where
+another reader starts the turn after the receipt was returned.
+
+```python
+from fastapi import Response
+from fastapi.responses import JSONResponse
+
+from turnspan.errors import ConflictError
+from turnspan.fastapi import ChatKitStreamingResponse
+from turnspan.turns import TurnState
+
+
+async def submit_review(
+    thread_id: str,
+    approval_turn_id: str,
+    decisions: dict[str, bool],
+    context: RequestContext,
+) -> Response:
+    receipt = await server.approve(thread_id, approval_turn_id, decisions, context)
+    state = receipt.state
+    if state is TurnState.ACCEPTED:
+        try:
+            stream = await server.continue_approval(thread_id, receipt.turn_id, context)
+        except ConflictError:
+            state = await store.load_turn_state(thread_id, receipt.turn_id, context)
+        else:
+            return ChatKitStreamingResponse(stream)
+    return JSONResponse({"turn_id": receipt.turn_id, "state": state.value})
+```
+
+If two streams open while the same successor is accepted, only the stream
+that starts the turn in the store resumes the agent. The other stream ends
+without events. Your app can read the recorded state by successor ID.
+`resume_approval` combines the two calls to stream immediately. Map a
+continuation conflict through your app's usual error handling when using
+that shortcut.
+
+## Recover after a restart
+
+If the response was lost, submit the same decisions for the original
+waiting turn to recover the receipt. If the new turn already started,
+[verify its outcome](troubleshoot.md#decide-whether-to-repeat-an-action)
+before repeating any external action.
+
+The server restores native SDK run state and the original delivery mode. Reopen
+with the same tool definitions, model policy and authorized store after a
+restart. Keep checkpoints private. Before upgrading workers, finish or expire
+pending runs that use an incompatible format. [Agents SDK versioning](https://openai.github.io/openai-agents-python/human_in_the_loop/#versioning-pending-tasks)

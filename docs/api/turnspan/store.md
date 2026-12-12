@@ -23,6 +23,8 @@ continuation on a retry of the same result.
 review IDs. Implement `load_pending_checkpoint` for authorized server reads.
 Use [`Server.pending_reviews`](server.md#approvals) to prepare display text.
 When the app accepts a decision, the store records a successor
-turn that can reopen the approved run.
+turn that can resume the paused run with the recorded decisions. An identical
+submission returns the original receipt with the successor’s current state.
+See [tool approvals](../../guides/tool-approvals.md).
 
 ::: turnspan.store

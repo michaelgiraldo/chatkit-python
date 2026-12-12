@@ -25,8 +25,9 @@ protocol separately.
 
 ## Choose what visitors can see
 
-The FastAPI adapter sends generic HTTP 422 text for operation errors.
-Use `.public()` to supply trusted visitor-facing copy. Keep private details,
+Before streaming, the [FastAPI adapter](fastapi.md) sends generic HTTP 422
+text for `InvalidOperationError` and `UnsupportedOperationError`. Use
+`.public()` on either type to supply trusted visitor-facing copy. Keep private details,
 exception text and user inputs out of that copy.
 
 ```python

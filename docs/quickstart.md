@@ -7,6 +7,9 @@ API key. To install a wheel in an app, use the command from the
 
 ## Run your ChatKit server
 
+Before reusing an old demo database, [back it up](migrations/15-to-16.md#upgrade-a-sqlite-database).
+Starting the demo opens the SQLite file and can upgrade its schema.
+
 Install `uv` and `make`, then run this command from the root of the checkout.
 
 ```sh
@@ -61,9 +64,9 @@ returns HTTP errors for invalid requests, missing resources, and conflicts.
 
 The demos use the [packaged SQLite store](api/turnspan/sqlite.md) for threads
 and items. The canned demo saves to `chatkit-demo.db` and the model demo
-to `chatkit-model.db` in the checkout by default. Both use one demo owner.
+to `chatkit-model.db` in the working directory by default. Both use one demo owner.
 In your own app, supply the authenticated user ID in the request context.
-Configure [attachment storage](guides/accept-rich-user-input.md#configure-an-upload-strategy)
+Configure [attachment storage](guides/upload-files.md)
 when your app supports files.
 
 ## Verify your backend
@@ -96,9 +99,9 @@ access to load the component.
 ## Generate model responses
 
 Stop the scripted demo before starting the [model-backed example](examples/model_quickstart.py)
-on port 8000. Set `OPENAI_API_KEY` in your environment before starting the
-server.
-The example defaults to `gpt-6.2-sol`. To use a different model available to your
+on port 8000. Set `OPENAI_API_KEY` in your environment. This example sends
+requests to your configured provider and can incur usage charges.
+It defaults to `gpt-6.2-sol`. To use a different model available to your
 project, pass its ID to `create_app`.
 
 ```sh
@@ -111,11 +114,13 @@ follow-up. The app streams the reply and stores the completed model exchange
 separately from the visible transcript. To use a different SQLite file,
 pass a `database` path to `create_app`.
 
+The [app factory](examples/model_quickstart.py) creates the agent, client and SQLite store.
+
 ``` {.python}
 --8<-- "docs/examples/model_quickstart.py"
 ```
 
-Turnspan starts the agent and closes the run when the client disconnects.
+The FastAPI adapter closes the stream when the client disconnects.
 See [Model memory](concepts/model-memory.md) for what the next turn can recall
 and [Respond to a user message](guides/respond-to-user-message.md) for server
 configuration.
