@@ -141,6 +141,14 @@ def check_consumer(
             "tests/test_widget_revisions.py",
             "tests/test_server_actions.py",
         )
+        if int(version.rsplit(".", 1)[1]) >= 16:
+            tests = (
+                *tests,
+                "tests/test_turn_order.py",
+                "tests/test_retry_admission.py",
+                "tests/test_store.py",
+                "tests/test_approval_store.py",
+            )
     env = {
         name: os.environ[name]
         for name in ("HOME", "PATH", "TMPDIR", "UV_CACHE_DIR", "UV_PYTHON_PREFERENCE")
