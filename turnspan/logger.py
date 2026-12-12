@@ -29,6 +29,8 @@ _CODES = {
     "verify_upload": FailureCode.UPLOAD,
     "encode_sse": FailureCode.TRANSPORT,
     "create_stream_response": FailureCode.TRANSPORT,
+    "read_request": FailureCode.TRANSPORT,
+    "chatkit-http-stream": FailureCode.TRANSPORT,
     "chatkit-http-send": FailureCode.TRANSPORT,
     "chatkit-http-disconnect": FailureCode.TRANSPORT,
     "start_turn": FailureCode.STORAGE,
@@ -52,7 +54,9 @@ def _classify(operation: str, error: BaseException) -> FailureCode:
         return _CODES[operation]
     if operation.endswith(".encode"):
         return FailureCode.TRANSPORT
-    return error.reason if isinstance(error, TurnspanError) else FailureCode.UNEXPECTED
+    if isinstance(error, TurnspanError) and isinstance(type(error).reason, FailureCode):
+        return type(error).reason
+    return FailureCode.UNEXPECTED
 
 
 def log(

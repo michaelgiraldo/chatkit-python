@@ -124,6 +124,7 @@ class Recovery(StrEnum):
     VERIFY = "verify"
     REVIEW = "review"
     CONTACT_SUPPORT = "contact_support"
+    REPAIR_OBSERVER = "repair_observer"
 
 
 class BaseStreamError(ABC, TurnspanError):

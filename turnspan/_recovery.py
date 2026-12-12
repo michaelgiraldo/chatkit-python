@@ -9,6 +9,8 @@ from .turns import TurnState
 def recovery_for(
     operation: str, error: BaseException, state: TurnState | None = None
 ) -> Recovery:
+    if operation == "on_turn_finished":
+        return Recovery.REPAIR_OBSERVER
     if state in (TurnState.COMPLETED, TurnState.WAITING):
         return Recovery.RELOAD
     if operation == "agent_guardrail":

@@ -154,6 +154,6 @@ async def run_turn[TContext](
                     task = asyncio.current_task()
                     if task is not None and task.cancelling():
                         raise
-                    log_failure("on_turn_finished", error, turn_id=turn_id)
+                    log_failure("on_turn_finished", error, turn_id=turn_id, state=state)
                 except Exception as error:
-                    log_failure("on_turn_finished", error, turn_id=turn_id)
+                    log_failure("on_turn_finished", error, turn_id=turn_id, state=state)

@@ -16,7 +16,7 @@ def current_request_id() -> str | None:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Diagnostic:
-    """Safe failure metadata. State is present only when confirmed by a read."""
+    """Safe failure metadata. State is present only when confirmed by the store."""
 
     request_id: str | None
     turn_id: str | None

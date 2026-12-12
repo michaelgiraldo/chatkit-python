@@ -11,7 +11,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
 
 from ._recovery import recovery_event, recovery_message
-from ._request import request_scope
+from ._request import RequestScope, current_request, request_scope
 from ._stream import _close_after_error, _close_stream, _closing_stream
 from ._tasks import settle_task, wait_for_task
 from .errors import (
@@ -178,8 +178,8 @@ async def _encode_sse_frames(
 
 def invalid_request_response(error: InvalidRequestError) -> JSONResponse:
     """Render parse errors without disclosing submitted values."""
-    with request_scope() as scope:
-        headers = {"X-Request-ID": scope.request_id}
+    scope = current_request() or RequestScope()
+    headers = {"X-Request-ID": scope.request_id}
     errors = error.validation_error.errors(
         include_input=False, include_context=False, include_url=False
     )

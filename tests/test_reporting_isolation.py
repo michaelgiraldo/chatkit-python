@@ -99,3 +99,49 @@ async def test_failed_observer_cannot_replace_settled_result(
     assert isinstance(result, StreamingResult)
     assert "error" not in [event.type async for event in result]
     assert result.final_state is TurnState.COMPLETED
+
+
+@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
+async def test_both_reporting_sinks_can_fail_without_losing_primary_error(
+    tmp_path, broken_logger, failure
+):
+    invocations = []
+
+    def broken_observer(report):
+        invocations.append(report)
+        raise failure("observer private message")
+
+    async def timeout(_call):
+        raise TimeoutError("private model data")
+
+    store = SQLiteThreadStore(tmp_path / "failed.db")
+    server = Server(
+        Agent(name="agent", model=ScriptedModel([ModelStep(responder=timeout)])),
+        store=store,
+        on_diagnostic=broken_observer,
+        run_config=RunConfig(tracing_disabled=True),
+    )
+    stream = await server.execute(CreateThread(input=message("test")), OWNER)
+    assert isinstance(stream, StreamingResult) and stream.thread_id and stream.turn_id
+    errors = [e async for e in stream if e.type == "error"]
+    assert len(errors) == 1
+    (report,) = invocations
+    assert report.request_id == stream.request_id
+    assert report.exception_type == "TimeoutError"
+    assert "private" not in repr(report) + str(errors)
+    assert (
+        await store.load_turn_state(stream.thread_id, stream.turn_id, OWNER)
+        is TurnState.FAILED
+    )
+
+
+def test_reject_async_diagnostic_callback_at_startup(tmp_path):
+    async def async_observer(event):
+        pass
+
+    with pytest.raises(ValueError, match="synchronous"):
+        Server(
+            Agent(name="test"),
+            store=SQLiteThreadStore(tmp_path / "example.db"),
+            on_diagnostic=async_observer,  # pyright: ignore[reportArgumentType]
+        )

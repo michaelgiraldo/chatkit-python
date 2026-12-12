@@ -15,7 +15,14 @@ from agents.testing import ScriptedModel, assistant_message, function_call
 
 from tests.test_native_history import OWNER, message
 from turnspan import Server
-from turnspan.errors import CustomStreamError, ErrorCode, StreamError
+from turnspan.diagnostics import Diagnostic
+from turnspan.errors import (
+    CustomStreamError,
+    ErrorCode,
+    FailureCode,
+    Recovery,
+    StreamError,
+)
 from turnspan.events import ErrorEvent
 from turnspan.operations import CreateThread
 from turnspan.server import StreamingResult
@@ -52,6 +59,7 @@ async def test_recovery_uses_persisted_outcome_not_exception(tmp_path, fault):
                 raise OSError("private read data")
             return await super().load_turn_state(*args, **kwargs)
 
+    reports: list[Diagnostic] = []
     server = Server(
         Agent(
             name="test",
@@ -63,6 +71,7 @@ async def test_recovery_uses_persisted_outcome_not_exception(tmp_path, fault):
             ]),
         ),
         store=Store(path),
+        on_diagnostic=reports.append,
         run_config=RunConfig(tracing_disabled=True),
     )
     stream = await server.execute(CreateThread(input=message("run")), OWNER)
@@ -78,6 +87,25 @@ async def test_recovery_uses_persisted_outcome_not_exception(tmp_path, fault):
         "before": "Check",
         "guardrail": "review",
     }[fault] in event.message
+    report = reports[-1]
+    assert report.request_id == stream.request_id and stream.request_id in event.message
+    assert report.turn_id == stream.turn_id
+    assert report.code is (
+        FailureCode.GUARDRAIL if fault == "guardrail" else FailureCode.COMMIT
+    )
+    assert report.state == {
+        "after": TurnState.COMPLETED,
+        "before": TurnState.RUNNING,
+    }.get(fault)
+    assert report.recovery is {
+        "after": Recovery.RELOAD,
+        "guardrail": Recovery.REVIEW,
+    }.get(fault, Recovery.VERIFY)
+    if fault == "unreadable":
+        assert reports[0].operation == "reconcile_turn"
+        assert len(reports) == 2
+    else:
+        assert len(reports) == 1
     persisted = fault in ("after", "unreadable")
     expected = TurnState.COMPLETED if persisted else TurnState.FAILED
     assert stream.final_state is expected

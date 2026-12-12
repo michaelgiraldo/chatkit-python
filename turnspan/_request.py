@@ -52,7 +52,7 @@ def request_scope(
     *, observer: DiagnosticHandler | None = None, fresh: bool = False
 ) -> Iterator[RequestScope]:
     scope = current_request()
-    if scope is not None and not fresh:
+    if scope is not None and not fresh and scope.observer is observer:
         yield scope
         return
     scope = RequestScope(observer)

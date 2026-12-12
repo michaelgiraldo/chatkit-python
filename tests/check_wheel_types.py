@@ -14,7 +14,11 @@ from turnspan.agents import AgentContext, ResponseStreamConverter
 from turnspan.agent_input import InputConverter
 from turnspan.actions import Action, ActionConfig
 from turnspan.attachments import AttachmentService, AttachmentFileStore, AttachmentRecordStore, PreparedUpload
-from turnspan.errors import ErrorCode
+from turnspan.diagnostics import Diagnostic, DiagnosticHandler, current_request_id
+from turnspan.errors import (
+    ErrorCode, FailureCode, Recovery, TurnspanError, RequestError, StorageError,
+    ApprovalError, ConfigurationError, ConflictError, NotFoundError, TurnSupersededError,
+)
 from turnspan.events import ThreadItemUpdatedEvent, ThreadStreamEvent
 from turnspan.models import ThreadMetadata
 from turnspan.operations import CreateThread, Operation

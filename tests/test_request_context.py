@@ -185,3 +185,40 @@ async def test_pre_admission_failure_restores_request_context(tmp_path: Path, ca
         vars(r)["turnspan_request_id"] for r in caplog.records if r.name == "turnspan"
     ] == seen
     assert current_request_id() is None
+
+
+async def test_nested_server_cannot_report_to_the_other_apps_observer(tmp_path):
+    outer_reports, inner_reports = [], []
+    seen = []
+
+    async def reject(*args):
+        raise TimeoutError("synthetic inner service timeout")
+
+    inner = Server(
+        Agent(name="inner"),
+        store=SQLiteThreadStore(tmp_path / "inner.db"),
+        prepare_user_message=reject,
+        on_diagnostic=inner_reports.append,
+    )
+
+    async def prepare(thread, item, context):
+        seen.append(current_request_id())
+        with pytest.raises(TimeoutError):
+            await inner.process(create_thread(), context)
+        assert current_request_id() == seen[0]
+        return item
+
+    outer = Server(
+        Agent(name="outer", model=ScriptedModel([[assistant_message("Hi")]])),
+        store=SQLiteThreadStore(tmp_path / "outer.db"),
+        run_config=RunConfig(tracing_disabled=True),
+        prepare_user_message=prepare,
+        on_diagnostic=outer_reports.append,
+    )
+    stream = await outer.process(create_thread(), DEFAULT_CONTEXT)
+    assert isinstance(stream, StreamingResult)
+    assert [e async for e in stream]
+    assert outer_reports == []
+    (report,) = inner_reports
+    assert report.request_id != stream.request_id
+    assert current_request_id() is None

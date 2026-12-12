@@ -148,6 +148,11 @@ def check_consumer(
                 "tests/test_retry_admission.py",
                 "tests/test_store.py",
                 "tests/test_approval_store.py",
+                "tests/test_error_contract.py",
+                "tests/test_reporting_isolation.py",
+                "tests/test_request_context.py",
+                "tests/test_failure_stages.py",
+                "tests/test_recovery_policy.py",
             )
     env = {
         name: os.environ[name]
