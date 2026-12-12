@@ -6,6 +6,11 @@ The distribution is `openai-chatkit`. Turnspan publishes fork builds with a
 `+turnspan.N` suffix on GitHub. The [upstream project](https://github.com/openai/chatkit-python)
 publishes to PyPI.
 
+## Unreleased
+
+- Update the repository lockfile to OpenAI Python `3.67.0`, FastAPI
+  `0.168.0`, and idna `3.22`. The supported SDK ranges are unchanged.
+
 ## Turnspan 15 (`1.6.6+turnspan.15`)
 
 Turnspan 15 connects an Agents SDK agent to the ChatKit web component. The
