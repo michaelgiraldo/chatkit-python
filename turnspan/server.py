@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -54,7 +55,7 @@ from .events import (
     ThreadStreamEvent,
     ThreadUpdatedEvent,
 )
-from .logger import log_failure, logger
+from .logger import log, log_failure
 from .models import (
     AssistantMessageItem,
     Attachment,
@@ -470,7 +471,7 @@ class Server[TContext = Any]:
         self, request: ChatKitReq, context: TContext
     ) -> StreamingResult | BrowserReply:
         """Process a validated request. Resolve streaming inputs before returning."""
-        logger.info("Received request op: %s", request.type)
+        log(logging.INFO, "Received request op: %s", request.type)
         return await self.execute(to_operation(request), context)
 
     async def execute(
@@ -796,8 +797,10 @@ class Server[TContext = Any]:
         submitted_question_ids = set(submission.answers)
         unknown_question_ids = submitted_question_ids.difference(questions_by_id)
         if unknown_question_ids:
-            logger.warning(
-                "Ignored %d unknown form question IDs", len(unknown_question_ids)
+            log(
+                logging.WARNING,
+                "Ignored %d unknown form question IDs",
+                len(unknown_question_ids),
             )
 
         for question in updated_item.inputs:

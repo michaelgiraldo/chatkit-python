@@ -1,8 +1,20 @@
 """Diagnostics emitted by the Turnspan SDK."""
 
+import asyncio
 import logging
 
 logger = logging.getLogger("turnspan")
+
+
+def log(
+    level: int, message: str, *args: object, extra: dict[str, object] | None = None
+) -> None:
+    """Never let a synchronous application handler replace a request outcome."""
+    try:
+        logger.log(level, message, *args, extra=extra)
+    except Exception, asyncio.CancelledError:
+        # Reporting this failure through the same handler would recurse.
+        pass
 
 
 def log_failure(
@@ -14,7 +26,7 @@ def log_failure(
 ) -> None:
     """Report an SDK operation and exception class without formatting private data."""
     error_type = type(error).__name__
-    logger.log(
+    log(
         level,
         "%s failed (%s)",
         operation,

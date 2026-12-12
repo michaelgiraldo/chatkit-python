@@ -1,6 +1,7 @@
 """Check delivery and provider-managed history before an agent sends a model request."""
 
 from collections.abc import Iterator
+from logging import ERROR
 
 from agents import (
     Agent,
@@ -12,7 +13,7 @@ from agents import (
 )
 
 from .errors import ErrorCode, StreamError
-from .logger import logger
+from .logger import log
 
 
 def _declared_agents(root: Agent) -> Iterator[Agent]:
@@ -93,5 +94,5 @@ class ResponsesPolicy(RunHooks):
         # A custom handoff chooses its target at runtime. Check it before its
         # first model request, even on a thread with no provider parent yet.
         if reason := self._incompatible_setting(agent):
-            logger.error("%s", reason)
+            log(ERROR, "%s", reason)
             raise StreamError(ErrorCode.STREAM_ERROR)

@@ -124,8 +124,8 @@ async def run_turn[TContext](
         raise
     except Exception as error:
         propagating_error = True
-        log_failure("run_turn", error, turn_id=turn_id)
         outcome = TurnOutcome.FAILED
+        log_failure("run_turn", error, turn_id=turn_id)
         raise
     finally:
         try:
@@ -148,5 +148,11 @@ async def run_turn[TContext](
             if server._on_turn_finished is not None:
                 try:
                     await server._on_turn_finished(turn, outcome)
+                except asyncio.CancelledError as error:
+                    # A cancelled observer is distinct from cancellation of the request.
+                    task = asyncio.current_task()
+                    if task is not None and task.cancelling():
+                        raise
+                    log_failure("on_turn_finished", error, turn_id=turn_id)
                 except Exception as error:
                     log_failure("on_turn_finished", error, turn_id=turn_id)
