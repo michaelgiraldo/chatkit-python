@@ -5,7 +5,7 @@ import logging
 from contextvars import ContextVar
 from time import monotonic
 
-from ._recovery import recovery_for
+from ._recovery import ReportedFailure, recovery_for
 from ._request import current_request
 from .diagnostics import Diagnostic
 from .errors import FailureCode, TurnspanError
@@ -33,6 +33,14 @@ _CODES = {
     "chatkit-http-stream": FailureCode.TRANSPORT,
     "chatkit-http-send": FailureCode.TRANSPORT,
     "chatkit-http-disconnect": FailureCode.TRANSPORT,
+    "load_threads": FailureCode.STORAGE,
+    "generate_id": FailureCode.STORAGE,
+    "begin_turn": FailureCode.STORAGE,
+    "begin_retry": FailureCode.STORAGE,
+    "claim_client_tool": FailureCode.STORAGE,
+    "claim_pending_item": FailureCode.STORAGE,
+    "replace_widget_if_current": FailureCode.STORAGE,
+    "patch_thread": FailureCode.STORAGE,
     "start_turn": FailureCode.STORAGE,
     "reconcile_turn": FailureCode.STORAGE,
     "check_turn_ownership": FailureCode.STORAGE,
@@ -83,6 +91,11 @@ def log_failure(
         return
     request = current_request()
     if request:
+        if (
+            isinstance(error, ReportedFailure)
+            and error.request_id == request.request_id
+        ):
+            return
         operation = request.stage_for(error) or operation
     diagnostic = Diagnostic(
         operation=operation,

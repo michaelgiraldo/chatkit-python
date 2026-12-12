@@ -17,12 +17,9 @@ from uuid import uuid4
 from agents import Agent, RunConfig
 
 from turnspan.errors import (
-    BaseStreamError,
     ConfigurationError,
-    CustomStreamError,
     InvalidOperationError,
     InvalidRequestError,
-    StreamError,
     UnsupportedOperationError,
 )
 
@@ -34,10 +31,16 @@ from ._browser_output import (
     require_visible_page,
 )
 from ._client_tools import require_client_tool_store
+from ._recovery import PublicStreamFailure, ReportedFailure, public_stream_errors
 from ._reply_events import reply_events, widget_root
-from ._request import RequestScope, current_request, failure_stage, scoped
+from ._request import (
+    RequestScope,
+    current_request,
+    failure_stage,
+    scoped,
+    storage_stage,
+)
 from ._stream import _close_after_error, _close_stream, _closing_stream
-from ._turn_events import stream_error_event
 from ._turn_execution import finish_turn, run_turn
 from ._turn_stream import pull_turn_events
 from .actions import Action
@@ -51,7 +54,7 @@ from .attachments import (
     UploadRequest,
 )
 from .diagnostics import DiagnosticHandler
-from .errors import ConflictError, NotFoundError
+from .errors import BaseStreamError, ConflictError, NotFoundError
 from .events import (
     SyncCustomActionResponse,
     ThreadCreatedEvent,
@@ -123,7 +126,6 @@ def _report_operation_errors(
     try:
         yield
     except (
-        BaseStreamError,
         ConflictError,
         NotFoundError,
         InvalidRequestError,
@@ -137,6 +139,10 @@ def _report_operation_errors(
         raise
     except Exception as error:
         log_failure(operation, error, turn_id=turn_id)
+        if isinstance(error, BaseStreamError):
+            # A nested server call may return into a public action or agent tool.
+            # Do not let its failure acquire the outer callback's permissions.
+            raise ReportedFailure() from None
         raise
 
 
@@ -325,8 +331,15 @@ class Server[TContext = Any]:
         assert isinstance(turn.input, WidgetActionTurn)
         handler = self._stream_actions[turn.input.action.type]
         ran_agent = False
-        async with _closing_stream(handler(turn)) as results:
-            async for result in results:
+        with public_stream_errors():
+            actions = handler(turn)
+        async with _closing_stream(actions) as results:
+            while True:
+                with public_stream_errors():
+                    try:
+                        result = await anext(results)
+                    except StopAsyncIteration:
+                        break
                 if not isinstance(result, ActionResult):
                     raise TypeError("Widget actions must yield an ActionResult.")
                 if isinstance(result, RunAgent):
@@ -462,9 +475,10 @@ class Server[TContext = Any]:
         self, turn: Turn[TContext], patch: ThreadPatch
     ) -> ThreadUpdatedEvent:
         """Apply the active turn's patch and return its browser event."""
-        updated = await self.store.patch_thread(
-            turn.thread.id, patch, turn.context, turn_id=turn.id
-        )
+        with storage_stage("patch_thread"):
+            updated = await self.store.patch_thread(
+                turn.thread.id, patch, turn.context, turn_id=turn.id
+            )
         return ThreadUpdatedEvent(thread=browser_thread(updated))
 
     async def _save_cancelled_turn(
@@ -517,8 +531,8 @@ class Server[TContext = Any]:
                 return await self._process_non_streaming(operation, context)
             try:
                 return await self._prepare_streaming(operation, context)
-            except (CustomStreamError, StreamError) as error:
-                event = stream_error_event(error)
+            except PublicStreamFailure as error:
+                event = error.event
 
                 async def rejection() -> AsyncIterator[ThreadStreamEvent]:
                     yield event
@@ -534,12 +548,13 @@ class Server[TContext = Any]:
                     request.thread_id, context
                 )
             case operations.ListThreads():
-                threads = await self.store.load_threads(
-                    limit=request.limit or DEFAULT_PAGE_SIZE,
-                    after=request.after,
-                    order=request.order,
-                    context=context,
-                )
+                with failure_stage("load_threads"):
+                    threads = await self.store.load_threads(
+                        limit=request.limit or DEFAULT_PAGE_SIZE,
+                        after=request.after,
+                        order=request.order,
+                        context=context,
+                    )
                 return Page(
                     has_more=threads.has_more,
                     after=threads.after,
@@ -612,9 +627,10 @@ class Server[TContext = Any]:
                 )
                 return require_visible_page(items)
             case operations.RenameThread():
-                updated = await self.store.patch_thread(
-                    request.thread_id, {"title": request.title}, context
-                )
+                with failure_stage("patch_thread"):
+                    updated = await self.store.patch_thread(
+                        request.thread_id, {"title": request.title}, context
+                    )
                 return browser_thread(updated)
             case operations.DeleteThread():
                 await self.store.delete_thread(request.thread_id, context=context)
@@ -631,8 +647,10 @@ class Server[TContext = Any]:
         turn_id = str(uuid4())
         match request:
             case operations.CreateThread():
+                with failure_stage("generate_id"):
+                    thread_id = self.store.generate_thread_id(context)
                 thread = ThreadMetadata(
-                    id=self.store.generate_thread_id(context),
+                    id=thread_id,
                     created_at=datetime.now(UTC),
                 )
                 user_message, verified = await self._build_user_message_item(
@@ -658,13 +676,14 @@ class Server[TContext = Any]:
 
             case operations.ResumeClientTool():
                 store = require_client_tool_store(self.store)
-                thread, completed, invocation = await store.claim_client_tool(
-                    request.thread_id,
-                    request.result.item_id,
-                    request.result.output,
-                    context,
-                    next_turn_id=turn_id,
-                )
+                with failure_stage("claim_client_tool"):
+                    thread, completed, invocation = await store.claim_client_tool(
+                        request.thread_id,
+                        request.result.item_id,
+                        request.result.output,
+                        context,
+                        next_turn_id=turn_id,
+                    )
 
                 if invocation.continuation_turn_id is None:
                     raise ValueError("The store did not return a callback successor.")
@@ -695,14 +714,15 @@ class Server[TContext = Any]:
                     item,
                     request.input,
                 )
-                successor = await self.store.claim_pending_item(
-                    thread.id,
-                    item,
-                    updated_item,
-                    context,
-                    next_turn_id=turn_id,
-                    submission=request.input,
-                )
+                with failure_stage("claim_pending_item"):
+                    successor = await self.store.claim_pending_item(
+                        thread.id,
+                        item,
+                        updated_item,
+                        context,
+                        next_turn_id=turn_id,
+                        submission=request.input,
+                    )
                 if successor is None:
                     raise ValueError("The store did not return a form successor.")
                 return self._respond_to_turn(
@@ -732,9 +752,10 @@ class Server[TContext = Any]:
                         raise UnsupportedOperationError.public(
                             "This message cannot be retried here. The conversation is unchanged."
                         ) from None
-                await self.store.begin_retry(
-                    thread_metadata.id, turn_id, context, target=target
-                )
+                with failure_stage("begin_retry"):
+                    await self.store.begin_retry(
+                        thread_metadata.id, turn_id, context, target=target
+                    )
                 return self._respond_to_turn(
                     Turn(
                         thread_metadata,
@@ -761,7 +782,8 @@ class Server[TContext = Any]:
                     else (None, None)
                 )
 
-                await self.store.begin_turn(thread_metadata.id, turn_id, context)
+                with failure_stage("begin_turn"):
+                    await self.store.begin_turn(thread_metadata.id, turn_id, context)
                 return self._respond_to_turn(
                     Turn(
                         thread_metadata,
@@ -820,9 +842,10 @@ class Server[TContext = Any]:
             return SyncCustomActionResponse(
                 updated_item=sender.model_copy(update={"widget": root})
             )
-        updated, _ = await self.store.replace_widget_if_current(
-            request.thread_id, sender.id, root, context, expected_revision=revision
-        )
+        with failure_stage("replace_widget_if_current"):
+            updated, _ = await self.store.replace_widget_if_current(
+                request.thread_id, sender.id, root, context, expected_revision=revision
+            )
         return SyncCustomActionResponse(updated_item=updated)
 
     def _apply_structured_input_submission(
@@ -873,14 +896,15 @@ class Server[TContext = Any]:
     ) -> StreamingResult:
         assert isinstance(turn.input, UserMessageTurn)
         item = turn.input.message
-        await self.store.begin_turn(
-            turn.thread.id,
-            turn.id,
-            turn.context,
-            message=item,
-            create_thread=turn.thread if create_thread else None,
-            verified_attachments=verified_attachments,
-        )
+        with failure_stage("begin_turn"):
+            await self.store.begin_turn(
+                turn.thread.id,
+                turn.id,
+                turn.context,
+                message=item,
+                create_thread=turn.thread if create_thread else None,
+                verified_attachments=verified_attachments,
+            )
         initial_events: list[ThreadStreamEvent] = []
         if create_thread:
             initial_events.append(
@@ -950,8 +974,10 @@ class Server[TContext = Any]:
             service, records = self._require_attachments()
             for attachment_id in input.attachments:
                 verified.append(await service.resolve(records, attachment_id, context))
+        with failure_stage("generate_id"):
+            item_id = self.store.generate_item_id("message", thread, context)
         item = UserMessageItem(
-            id=self.store.generate_item_id("message", thread, context),
+            id=item_id,
             content=input.content,
             thread_id=thread.id,
             attachments=[
@@ -963,7 +989,7 @@ class Server[TContext = Any]:
             created_at=datetime.now(UTC),
         )
         identity = (item.id, item.thread_id, item.created_at)
-        with failure_stage("prepare_user_message"):
+        with failure_stage("prepare_user_message"), public_stream_errors():
             prepared = (
                 await self._prepare_user_message(
                     thread.model_copy(deep=True), item.model_copy(deep=True), context

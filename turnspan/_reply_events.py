@@ -3,6 +3,8 @@
 from collections.abc import AsyncIterable, AsyncIterator
 from datetime import UTC, datetime
 
+from ._recovery import public_stream_errors
+from ._request import failure_stage
 from ._stream import _closing_stream
 from .events import (
     AssistantMessageContentPartAdded,
@@ -44,7 +46,8 @@ async def reply_events[TContext](
     turn: Turn[TContext],
 ) -> AsyncIterator[_ExecutionEvent]:
     def item_id(kind: StoreItemType) -> str:
-        return store.generate_item_id(kind, turn.thread, turn.context)
+        with failure_stage("generate_id"):
+            return store.generate_item_id(kind, turn.thread, turn.context)
 
     sender_id = (
         turn.input.sender.id
@@ -90,14 +93,16 @@ async def reply_events[TContext](
                         raise ValueError(
                             "A widget replacement must target the action sender."
                         )
-                    saved, revision = await store.replace_widget_if_current(
-                        turn.thread.id,
-                        item.id,
-                        widget_root(widget),
-                        turn.context,
-                        expected_revision=revision,
-                        turn_id=turn.id,
-                    )
+                    root = widget_root(widget)
+                    with failure_stage("replace_widget_if_current"):
+                        saved, revision = await store.replace_widget_if_current(
+                            turn.thread.id,
+                            item.id,
+                            root,
+                            turn.context,
+                            expected_revision=revision,
+                            turn_id=turn.id,
+                        )
                     yield _SavedWidget(saved)
                 case _:
                     yield event
@@ -124,15 +129,16 @@ async def _text_events(
                 content_index=0, content=AssistantMessageContent(text="")
             ),
         )
-        async for chunk in source:
-            if chunk:
-                chunks.append(chunk)
-                yield ThreadItemUpdatedEvent(
-                    item_id=reply.id,
-                    update=AssistantMessageContentPartTextDelta(
-                        content_index=0, delta=chunk
-                    ),
-                )
+        with public_stream_errors():
+            async for chunk in source:
+                if chunk:
+                    chunks.append(chunk)
+                    yield ThreadItemUpdatedEvent(
+                        item_id=reply.id,
+                        update=AssistantMessageContentPartTextDelta(
+                            content_index=0, delta=chunk
+                        ),
+                    )
     yield ThreadItemDoneEvent(
         item=reply.model_copy(
             update={"content": [AssistantMessageContent(text="".join(chunks))]}

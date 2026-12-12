@@ -149,6 +149,7 @@ def check_consumer(
                 "tests/test_store.py",
                 "tests/test_approval_store.py",
                 "tests/test_error_contract.py",
+                "tests/test_storage_error_boundaries.py",
                 "tests/test_reporting_isolation.py",
                 "tests/test_request_context.py",
                 "tests/test_failure_stages.py",

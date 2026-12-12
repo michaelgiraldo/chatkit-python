@@ -44,6 +44,9 @@ action. A key lets the receiving service recognize a repeated operation.
 | --- | --- |
 | `prepare_user_message` | Check the application's validation service. The new message has yet to be accepted. |
 | `verify_upload` | Verify that the caller owns the upload and that the file store can confirm it is complete. |
+| `begin_turn`, `begin_retry` | Reload the thread before resubmitting. The message or retry may have been saved even if the store failed to confirm it. |
+| `claim_client_tool`, `claim_pending_item` | Look for the accepted result and the next turn before repeating a callback or form submission. |
+| `patch_thread`, `replace_widget_if_current` | Reload the thread or widget and compare its state with the requested change. |
 | `convert_input` | Check the caller's current access to files and entities. A failed conversion leaves a retry's original answer intact. A new message may already be saved. |
 | `load_model_history` | Check the conversation store and the scoped history query. |
 | `run_agent` | Inspect the agent execution, tools and provider status. This stage alone cannot tell which external action succeeded. |

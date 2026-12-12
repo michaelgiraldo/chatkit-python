@@ -9,6 +9,8 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any, Concatenate
 from uuid import uuid4
 
+from .errors import BaseStreamError, StorageError
+
 if TYPE_CHECKING:
     from .diagnostics import DiagnosticHandler
     from .server import Server
@@ -83,3 +85,13 @@ def failure_stage(operation: str) -> Iterator[None]:
         if request is not None:
             request.remember_stage(error, operation)
         raise
+
+
+@contextmanager
+def storage_stage(operation: str) -> Iterator[None]:
+    """Keep SDK-managed store calls private even inside a public callback."""
+    with failure_stage(operation):
+        try:
+            yield
+        except BaseStreamError:
+            raise StorageError("The store could not confirm the operation.") from None

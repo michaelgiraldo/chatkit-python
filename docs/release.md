@@ -41,6 +41,9 @@ for the cutover steps, moved exception imports and Python API changes.
 - Preserve the original outcome when a logger or diagnostic observer fails.
   When an acknowledgment is lost, check the stored state of a reply or
   paused approval.
+- Keep store failures private even when a store raises `CustomStreamError`
+  or `StreamError`. Check the saved message before resubmitting a request
+  that failed during admission.
 - Remove `DEFAULT_ALLOW_RETRY`. `StreamError` now defaults to
   `allow_retry=False`. Enable retry only when the operation is safe to repeat.
 

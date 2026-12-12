@@ -34,6 +34,7 @@ from ._openai_continuation import (
     ResponsesContinuation,
     encode_continuation,
 )
+from ._recovery import PublicStreamFailure
 from ._request import failure_stage
 from ._stream import _close_stream
 from ._web_search import _WebSearchProgress
@@ -43,7 +44,7 @@ from .agents import (
     ResponseStreamConverter,
     _ClientToolRequest,
 )
-from .errors import BaseStreamError, ConfigurationError, ErrorCode, StreamError
+from .errors import ConfigurationError, CustomStreamError, ErrorCode, StreamError
 from .events import (
     ThreadItemAddedEvent,
     ThreadItemDoneEvent,
@@ -432,11 +433,14 @@ async def stream_agent_response(
             ),
         ):
             raise _RejectedAgentOutput(error, produced_items) from error
-        if delivery == "reviewed_text" and isinstance(error, BaseStreamError):
-            # Error messages from checks and provider callbacks can contain the candidate.
-            raise StreamError(
-                ErrorCode.STREAM_ERROR, allow_retry=error.allow_retry
-            ) from None
+        if isinstance(error, (CustomStreamError, StreamError)):
+            # A guardrail or provider callback can include the unreviewed candidate.
+            public = (
+                StreamError(ErrorCode.STREAM_ERROR, allow_retry=error.allow_retry)
+                if delivery == "reviewed_text"
+                else error
+            )
+            raise PublicStreamFailure(public) from None
         raise
 
 

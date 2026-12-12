@@ -7,12 +7,10 @@ from typing import TYPE_CHECKING
 from ._browser_output import browser_event
 from ._client_tools import _ClientToolHandoffs
 from ._pending_items import track_pending_item
-from ._recovery import recovery_event, recovery_for
+from ._recovery import PublicStreamFailure, recovery_event, recovery_for
 from ._stream import _closing_stream
 from .errors import (
-    CustomStreamError,
     NotFoundError,
-    StreamError,
     TurnSupersededError,
 )
 from .events import (
@@ -46,12 +44,6 @@ if TYPE_CHECKING:
     from .server import Server
 
 _TRANSIENT_OWNERSHIP_CHECK_INTERVAL = 0.25
-
-
-def stream_error_event(error: CustomStreamError | StreamError) -> ErrorEvent:
-    if isinstance(error, CustomStreamError):
-        return ErrorEvent(message=error.message, allow_retry=error.allow_retry)
-    return ErrorEvent(code=error.code, allow_retry=error.allow_retry)
 
 
 async def deliver_turn_events[TContext](
@@ -229,12 +221,10 @@ async def deliver_turn_events[TContext](
     except TurnSupersededError:
         raise
     except Exception as error:
-        # Only the application event producer may opt into custom browser
-        # text or retry. Store exceptions can contain private model state.
-        if operation == "read_turn_event" and isinstance(
-            error, (CustomStreamError, StreamError)
-        ):
-            failure = stream_error_event(error)
+        # The producer also reads private store state. Only explicit application
+        # boundaries can turn an exception into a visitor-facing event.
+        if isinstance(error, PublicStreamFailure):
+            failure = error.event
         else:
             state = None
             if operation in ("commit_model_reply", "pause_for_approval"):

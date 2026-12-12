@@ -1,9 +1,49 @@
 """Safe visitor guidance for failures in a running turn."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 from ._request import current_request
-from .errors import ConfigurationError, Recovery
+from .errors import (
+    ConfigurationError,
+    CustomStreamError,
+    Recovery,
+    StreamError,
+    TurnspanError,
+)
 from .events import ErrorEvent
 from .turns import TurnState
+
+
+class ReportedFailure(TurnspanError):
+    """A private operation failure already reported in its request scope."""
+
+    def __init__(self):
+        super().__init__("The operation could not be confirmed.")
+        request = current_request()
+        self.request_id = request.request_id if request else None
+
+
+class PublicStreamFailure(Exception):
+    """A browser error explicitly raised at an application output boundary."""
+
+    def __init__(self, error: CustomStreamError | StreamError):
+        super().__init__("Application requested a stream error.")
+        if isinstance(error, CustomStreamError):
+            self.event = ErrorEvent(
+                message=error.message, allow_retry=error.allow_retry
+            )
+        else:
+            self.event = ErrorEvent(code=error.code, allow_retry=error.allow_retry)
+
+
+@contextmanager
+def public_stream_errors() -> Iterator[None]:
+    """Allow public copy and retry only while invoking the designated hook."""
+    try:
+        yield
+    except (CustomStreamError, StreamError) as error:
+        raise PublicStreamFailure(error) from None
 
 
 def recovery_for(

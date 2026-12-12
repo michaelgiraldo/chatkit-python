@@ -44,7 +44,14 @@ Set `allow_retry=True` only when your app can safely repeat the operation.
 A reviewed-text agent suppresses custom exception text from its run to
 protect unreviewed output.
 
-For example, a read-only lookup can explicitly offer a retry after a timeout.
+Keep visitor-facing errors in application code. For example, reject a
+message in `prepare_user_message` or offer a retry from a streaming action.
+If a store raises `StreamError` or `CustomStreamError`, Turnspan ignores the
+requested message, code and retry flag. FastAPI returns a generic HTTP 500
+before streaming. During a stream, the visitor gets a recovery message
+with retry disabled. A failed acknowledgment can follow a successful write.
+
+A read-only lookup can explicitly offer a retry after a timeout.
 
 ```python
 from turnspan.errors import CustomStreamError
