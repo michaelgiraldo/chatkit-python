@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 from contextlib import closing, suppress
 from datetime import UTC, datetime
 from functools import partial, wraps
+from hashlib import sha256
 from pathlib import Path
 from threading import Lock
 from types import CoroutineType, MappingProxyType
@@ -49,6 +50,7 @@ from turnspan.store import (
     ConflictError,
     NotFoundError,
     PendingTurnItem,
+    RetryTarget,
     ThreadPatch,
     TurnSupersededError,
     apply_thread_patch,
@@ -1488,77 +1490,87 @@ class SQLiteThreadStore[TContext: UserContext](
                 raise RuntimeError("A client tool claim must return its invocation.")
             return thread, completed, invocation
 
-    async def truncate_after(
-        self,
-        thread_id: str,
-        item_id: str,
-        context: TContext,
-        *,
-        next_turn_id: str | None = None,
-    ) -> UserMessageItem:
-        return await _run_sqlite(
+    @_on_worker
+    def load_retry_target(
+        self, thread_id: str, item_id: str, context: TContext
+    ) -> RetryTarget:
+        with closing(self._create_connection()) as conn, conn:
+            conn.execute("BEGIN")
+            target, _ = self._retry_target(conn, thread_id, context.user_id, item_id)
+            return target
+
+    def _retry_target(
+        self, conn: sqlite3.Connection, thread_id: str, user_id: str, item_id: str
+    ) -> tuple[RetryTarget, int]:
+        scope = (thread_id, user_id)
+        row = conn.execute(
+            """SELECT data, position FROM items
+               WHERE id = ? AND thread_id = ? AND user_id = ?""",
+            (item_id, *scope),
+        ).fetchone()
+        if row is None:
+            raise NotFoundError(f"Item {item_id} not found in thread {thread_id}")
+        data, position = row
+        item = _ItemData.model_validate_json(data).item
+        if not isinstance(item, UserMessageItem):
+            raise ConflictError("A retry must start from a user message")
+        references = []
+        for attachment in item.attachments:
+            record = self._load_attachment_record(conn, attachment.id, user_id)
+            if (
+                not isinstance(record, ReadyAttachment)
+                or record.attachment.thread_id != thread_id
+                or record.attachment != attachment
+            ):
+                raise NotFoundError("Attachment is unavailable.")
+            references.append(record.file_reference)
+        # A later send, retry or completion can win while the converter is
+        # awaiting application I/O. Include the owner even before it writes.
+        owner = conn.execute(
+            """SELECT id, state FROM thread_turns
+               WHERE thread_id = ? AND user_id = ? AND is_current = 1""",
+            scope,
+        ).fetchone()
+        head = conn.execute(
+            "SELECT MAX(position) FROM items WHERE thread_id = ? AND user_id = ?",
+            scope,
+        ).fetchone()[0]
+        snapshot = json.dumps((scope, position, data, references, owner, head))
+        return RetryTarget(item, sha256(snapshot.encode()).hexdigest()), position
+
+    async def begin_retry(
+        self, thread_id: str, turn_id: str, context: TContext, *, target: RetryTarget
+    ) -> None:
+        await _run_sqlite(
             self._operations,
-            partial(
-                self._truncate_after,
-                thread_id,
-                item_id,
-                context,
-                next_turn_id=next_turn_id,
-            ),
-            abandon=(
-                partial(self._abandon_accepted_turn, thread_id, next_turn_id, context)
-                if next_turn_id is not None
-                else None
-            ),
+            partial(self._begin_retry, thread_id, turn_id, context, target),
+            abandon=partial(self._abandon_accepted_turn, thread_id, turn_id, context),
         )
 
-    def _truncate_after(
-        self,
-        thread_id: str,
-        item_id: str,
-        context: TContext,
-        *,
-        next_turn_id: str | None,
-    ) -> UserMessageItem:
+    def _begin_retry(
+        self, thread_id: str, turn_id: str, context: TContext, target: RetryTarget
+    ) -> None:
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             scope = (thread_id, context.user_id)
-            self._require_thread(conn, *scope)
-            row = conn.execute(
-                """SELECT data, position FROM items
-                WHERE id = ? AND thread_id = ? AND user_id = ?""",
-                (item_id, *scope),
-            ).fetchone()
-            if row is None:
-                raise NotFoundError(f"Item {item_id} not found in thread {thread_id}")
-            item = _ItemData.model_validate_json(row[0]).item
-            if not isinstance(item, UserMessageItem):
-                raise ConflictError("A retry must start from a user message")
-            if next_turn_id is not None:
-                for attachment in item.attachments:
-                    record = self._load_attachment_record(
-                        conn, attachment.id, context.user_id
-                    )
-                    if (
-                        not isinstance(record, ReadyAttachment)
-                        or record.attachment.thread_id != thread_id
-                    ):
-                        raise NotFoundError("Attachment is unavailable.")
-            self._set_current_turn(conn, *scope, next_turn_id)
-            # Existing version-one messages predate private memory. Their model
-            # history starts empty. Restore the branch even if the retry later fails.
+            current, position = self._retry_target(conn, *scope, target.message.id)
+            if current != target:
+                raise ConflictError(
+                    "The conversation changed while preparing the retry."
+                )
+            self._set_current_turn(conn, *scope, turn_id)
+            # Messages from schema 1 predate private model history.
             conn.execute(
                 """DELETE FROM model_exchanges WHERE thread_id = ? AND user_id = ?
                    AND sequence > COALESCE((SELECT parent_sequence FROM model_message_parents
                                              WHERE message_id = ?), 0)""",
-                (*scope, item_id),
+                (*scope, target.message.id),
             )
             conn.execute(
                 """DELETE FROM items
                 WHERE thread_id = ? AND user_id = ? AND position > ?""",
-                (*scope, row[1]),
+                (*scope, position),
             )
-        return item
 
     @staticmethod
     def _require_thread(conn: sqlite3.Connection, thread_id: str, user_id: str) -> None:

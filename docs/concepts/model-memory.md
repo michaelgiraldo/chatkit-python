@@ -16,9 +16,14 @@ whole exchanges are included. An exchange can contain several model calls and
 a large tool result, so this setting measures interactions rather than tokens.
 Choose a model context budget appropriate to your tool outputs.
 
-Each user message records its original predecessor at admission. A retry
-restores that predecessor and discards the later branch. A new server instance
-can continue the thread from the same database. When an SDK handoff filter
+The store orders messages when it accepts them. If one message waits for
+an input check, another can finish first. Each accepted message records its
+original model predecessor in the same transaction. The server resolves
+the selected input before replacing a branch. If another turn wins during
+that check, the retry is rejected. Reload the thread before trying again.
+
+An accepted retry restores that predecessor and discards the later branch.
+A new server instance can continue the thread from the same database. When an SDK handoff filter
 rewrites prior context, the normalized handoff result becomes the replay
 boundary. Retrying before that handoff restores the earlier context.
 Each new message starts with the server's configured agent. A handoff chooses

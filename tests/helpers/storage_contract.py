@@ -408,9 +408,8 @@ class ThreadStoreContract(ABC):
                 context,
             )
 
-        await store.truncate_after(
-            thread.id, new_message.id, context, next_turn_id="retry"
-        )
+        retry = await store.load_retry_target(thread.id, new_message.id, context)
+        await store.begin_retry(thread.id, "retry", context, target=retry)
         await store.start_turn(thread.id, "retry", context)
         assert (
             await store.load_client_tool_status(thread.id, next_tool.id, context)
@@ -439,7 +438,7 @@ class ThreadStoreContract(ABC):
             await store.load_client_tool_status(thread.id, third.id, context)
 
     @pytest.mark.asyncio
-    async def test_truncate_after_retries_from_user_message_in_stable_order(self):
+    async def test_begin_retry_uses_user_message_in_stable_order(self):
         thread = make_thread()
         await self._create_thread(thread, DEFAULT_CONTEXT)
         target = UserMessageItem(
@@ -465,13 +464,20 @@ class ThreadStoreContract(ABC):
             )
 
         with pytest.raises(ConflictError):
-            await self.store.truncate_after(thread.id, "a", DEFAULT_CONTEXT)
+            await self.store.load_retry_target(thread.id, "a", DEFAULT_CONTEXT)
         with pytest.raises(NotFoundError):
-            await self.store.truncate_after(thread.id, target.id, ALTERNATIVE_CONTEXT)
-        assert (
-            await self.store.truncate_after(thread.id, target.id, DEFAULT_CONTEXT)
-            == target
+            await self.store.load_retry_target(
+                thread.id, target.id, ALTERNATIVE_CONTEXT
+            )
+        retry = await self.store.load_retry_target(
+            thread.id, target.id, DEFAULT_CONTEXT
         )
+        assert retry.message == target
+        with pytest.raises(NotFoundError):
+            await self.store.begin_retry(
+                thread.id, "wrong", ALTERNATIVE_CONTEXT, target=retry
+            )
+        await self.store.begin_retry(thread.id, "retry", DEFAULT_CONTEXT, target=retry)
         surviving_items = await self.store.load_thread_items(
             thread.id,
             None,

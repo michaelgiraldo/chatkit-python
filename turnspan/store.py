@@ -60,6 +60,14 @@ def default_generate_id(item_type: StoreItemType) -> str:
 HIDDEN_ITEM_TYPES = ("hidden_context_item", "sdk_hidden_context")
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class RetryTarget:
+    """One caller-scoped message and the store revision used for a retry."""
+
+    message: UserMessageItem
+    revision: str
+
+
 class NotFoundError(Exception):
     pass
 
@@ -415,29 +423,29 @@ class ThreadStore[TContext = Any](ABC):
         """
         raise UnsupportedOperationError("Pending input is unavailable.")
 
-    async def truncate_after(
-        self,
-        thread_id: str,
-        item_id: str,
-        context: TContext,
-        *,
-        next_turn_id: str | None = None,
-    ) -> UserMessageItem:
-        """Atomically truncate the active history after a stored user message.
+    async def load_retry_target(
+        self, thread_id: str, item_id: str, context: TContext
+    ) -> RetryTarget:
+        """Read the selected user message without changing the thread.
 
-        Use the stable order of `load_thread_items` and return the retained
-        user message. Later items must disappear from pagination and direct
-        reads before returning. Atomically cancel any pending client tool
-        callback and retain its status. A store can commit a visibility
-        boundary and reclaim the inactive records separately.
-        Fence the previous owner and restore the original private model parent
-        in the same transaction. Before accepting `next_turn_id`, require every
-        attachment on the selected message to remain ready and bound to this
-        thread under the caller. A rejected retry must leave the branch intact.
+        Check the caller and any bound attachments. Capture an opaque revision
+        covering the selected message, attachment versions and current branch.
+        Raise NotFoundError for unavailable data and ConflictError for a
+        non-message target. Stores without retries may omit both operations.
+        """
+        raise UnsupportedOperationError("Retry is unavailable.")
 
-        Raise `NotFoundError` for an unavailable target and `ConflictError`
-        when the target is not a user message.
-        Stores with no retry support can leave this operation unsupported.
+    async def begin_retry(
+        self, thread_id: str, turn_id: str, context: TContext, *, target: RetryTarget
+    ) -> None:
+        """Accept a retry only if the caller and revision still match.
+
+        Recheck the scoped message, attachment bindings and branch in the write
+        transaction. Reject stale targets with ConflictError and inaccessible
+        records with NotFoundError, leaving the thread unchanged. On success,
+        atomically fence the old turn, cancel pending callbacks, restore the
+        selected message's model parent, hide every later item and accept the
+        new turn. Preserve the selected message and cancelled callback status.
         """
         raise UnsupportedOperationError("Retry is unavailable.")
 

@@ -532,11 +532,9 @@ async def test_core_store_check_skips_unsupported_operations(
 ):
     class TextStore(SQLiteThreadStore[RequestContext]):
         claim_pending_item = ThreadStore.claim_pending_item
-        truncate_after = (
-            SQLiteThreadStore.truncate_after
-            if supports_retry
-            else ThreadStore.truncate_after
-        )
+        if not supports_retry:
+            load_retry_target = ThreadStore.load_retry_target
+            begin_retry = ThreadStore.begin_retry
         delete_thread = ThreadStore.delete_thread
 
     path = tmp_path / "text-operations.sqlite3"
@@ -561,7 +559,8 @@ async def test_client_tool_store_check_works_without_retry_or_thread_deletion(
     tmp_path: Path,
 ):
     class CallbackStore(SQLiteThreadStore[RequestContext]):
-        truncate_after = ThreadStore.truncate_after
+        load_retry_target = ThreadStore.load_retry_target
+        begin_retry = ThreadStore.begin_retry
         delete_thread = ThreadStore.delete_thread
 
     path = tmp_path / "callback-operations.sqlite3"

@@ -7,6 +7,10 @@ turn state. `ThreadPatch` updates selected metadata fields. Use the
 [custom store guide](../../guides/custom-store.md) to implement paging,
 ownership checks, and transactions.
 
+For retries, `load_retry_target` returns a `RetryTarget` containing the
+selected user message and an opaque revision. After input conversion,
+`begin_retry` verifies that revision before changing the conversation.
+
 ## Browser tool callbacks
 
 `ClientToolThreadStore` saves the pending browser item and its private

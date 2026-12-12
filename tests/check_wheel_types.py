@@ -22,7 +22,7 @@ from turnspan.protocol import BrowserReply, encode_message, encode_sse, parse_re
 from turnspan.requests import ChatKitReq
 from turnspan.server import StreamingResult
 from turnspan.store import (
-    ApprovalThreadStore, ClientToolThreadStore, ThreadPatch, ThreadStore,
+    ApprovalThreadStore, ClientToolThreadStore, RetryTarget, ThreadPatch, ThreadStore,
 )
 from turnspan.store_checks import check_client_tool_store, check_thread_store
 from turnspan.turns import ActionResult, ShowForm, RunAgent, ToolReview, Turn, TurnOutcome, WidgetActionTurn

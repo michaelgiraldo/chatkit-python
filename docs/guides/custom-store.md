@@ -8,8 +8,9 @@ already implements the contract.
 
 Implement `ThreadStore` to persist threads, turn state, and transcript
 items. Add `claim_pending_item` for forms, `claim_client_tool` for browser
-callbacks, `truncate_after` for retries, and `delete_thread` for thread
-deletion when the app uses those features. Override `generate_thread_id`
+callbacks, `load_retry_target` and `begin_retry` for retries, and
+`delete_thread` for thread deletion when the app uses those features.
+Override `generate_thread_id`
 and `generate_item_id` if you need external or deterministic identifiers.
 
 Keep private model exchanges outside the transcript. Use `load_model_history`
@@ -88,12 +89,24 @@ successor finishes. Raise `ConflictError` for a different submission.
 Compare the full input because two submissions can produce the same
 displayed answer to a single-choice question.
 
-For a retry, `truncate_after` returns the retained `UserMessageItem`.
-Restore the model predecessor recorded at admission. Before returning, atomically make later items disappear from pagination and direct
-`load_item` reads using the same stable order as `load_thread_items`. For
-stores with a bounded transaction size, commit the visibility change in one
-operation and reclaim inactive records separately under your retention
-policy. Test retrying a history larger than a single write batch.
+Retries use two store operations so application I/O runs outside the write
+transaction.
+
+1. `load_retry_target(thread_id, item_id, context)` returns a
+   `RetryTarget(message, revision)` from one scoped read. Check the user
+   message and its attachments. The opaque revision must change if the selected
+   message, file references, current owner or branch changes.
+2. Turnspan converts the input once under the current caller. An unsupported
+   attachment or a failed tag lookup leaves the thread intact.
+3. `begin_retry(thread_id, turn_id, context, *, target)` checks the revision,
+   user and attachment bindings again in the write transaction. Reject stale
+   input with `ConflictError`. Otherwise restore the recorded model predecessor,
+   hide later items from pages and direct reads, cancel the old callback,
+   supersede the old owner and accept the new turn together.
+
+A successful retry replaces the later branch even if the model subsequently
+fails. Stores with bounded transactions can commit the visibility change
+first and reclaim inactive records separately. Test a retry beyond one batch.
 
 ## Bind attachments to messages
 
@@ -132,7 +145,7 @@ model-history access and retention rules to that record.
   through the authorized store. From the invocation, use its
   `continuation_turn_id` with `load_turn_state` to tell whether the
   accepted callback's agent ran.
-- In `truncate_after`, cancel the pending call as part of the retry.
+- In `begin_retry`, cancel the pending call as part of the retry.
   In `delete_thread_item`, cancel the pending call if its item is deleted.
   Keep lifecycle records after retry or item deletion so
   `load_client_tool_status` can still report their state. In

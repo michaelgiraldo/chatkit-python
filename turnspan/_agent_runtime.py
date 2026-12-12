@@ -107,6 +107,13 @@ class _AgentRuntime[TContext]:
                 )
             validate_reviewed_text(self.agent, self.run_config)
 
+    def converter(self, context: TContext) -> InputConverter:
+        return (
+            self.input_converter(context)
+            if self.input_converter is not None
+            else InputConverter()
+        )
+
     async def _new_run_input(
         self, store: ThreadStore[TContext], turn: Turn[TContext]
     ) -> tuple[ClientToolRunInput, HistoryBoundary]:
@@ -137,19 +144,16 @@ class _AgentRuntime[TContext]:
         else:
             if isinstance(trigger, ActionPromptTurn):
                 new_items = [{"role": "user", "content": trigger.text}]
+            elif isinstance(trigger, RetryTurn):
+                new_items = trigger.model_input
             else:
-                if isinstance(trigger, (UserMessageTurn, RetryTurn)):
+                if isinstance(trigger, UserMessageTurn):
                     item = trigger.message
                 elif isinstance(trigger, StructuredInputTurn):
                     item = trigger.item
                 else:
                     raise InvalidOperationError("Expected an agent input.")
-                converter = (
-                    self.input_converter(turn.context)
-                    if self.input_converter is not None
-                    else InputConverter()
-                )
-                new_items = await converter.convert(item)
+                new_items = await self.converter(turn.context).convert(item)
             if self.memory == "responses":
                 parent = await store.load_model_history(
                     turn.thread.id, turn.id, turn.context, max_exchanges=0

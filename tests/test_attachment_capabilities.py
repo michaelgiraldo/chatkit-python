@@ -6,11 +6,13 @@ from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from openai.types.responses import ResponseInputContentParam
 from pydantic import AnyUrl
 
 from tests._types import RequestContext
 from tests.helpers.mock_store import SQLiteStore, seed_thread
 from tests.helpers.server import DEFAULT_CONTEXT, EventServer
+from turnspan.agent_input import InputConverter
 from turnspan.attachments import (
     AttachmentFileStore,
     AttachmentService,
@@ -529,8 +531,16 @@ async def test_prepare_user_message_persists_resolved_changes(
         prepared_messages.append(item)
         return item
 
+    class Converter(InputConverter):
+        async def attachment_to_message_content(
+            self, attachment: Attachment
+        ) -> ResponseInputContentParam:
+            assert attachment.metadata == {"verified": True}
+            return {"type": "input_text", "text": "verified file"}
+
     server = AttachmentTestServer(
         store,
+        input_converter=lambda context: Converter(),
         attachments=UploadGateway().service(),
         prepare_user_message=prepare_user_message,
     )

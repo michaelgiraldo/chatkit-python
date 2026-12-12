@@ -679,16 +679,28 @@ class Server[TContext = Any]:
                     request.thread_id, context=context
                 )
 
-                user_message_item = await self.store.truncate_after(
-                    thread_metadata.id,
-                    request.item_id,
-                    context,
-                    next_turn_id=turn_id,
+                target = await self.store.load_retry_target(
+                    thread_metadata.id, request.item_id, context
+                )
+                if target.message.attachments:
+                    self._require_attachments()
+                # Resolve references once under the current caller, before any
+                # destructive write. Application code never holds the store lock.
+                try:
+                    prepared = await self._runtime.converter(context).convert(
+                        target.message.model_copy(deep=True)
+                    )
+                except NotImplementedError:
+                    raise UnsupportedOperationError(
+                        "The configured input converter cannot retry this message."
+                    ) from None
+                await self.store.begin_retry(
+                    thread_metadata.id, turn_id, context, target=target
                 )
                 return self._respond_to_turn(
                     Turn(
                         thread_metadata,
-                        RetryTurn(user_message_item),
+                        RetryTurn(target.message, prepared),
                         context,
                         id=turn_id,
                     )

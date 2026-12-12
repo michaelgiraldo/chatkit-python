@@ -147,11 +147,30 @@ async def _check_retry[TContext](
     target_id: str,
     later_ids: list[str],
 ) -> None:
-    target = await store.truncate_after(thread_id, target_id, new_context())
+    target = await store.load_retry_target(thread_id, target_id, new_context())
+    _require(
+        target.message.id == target_id
+        and target.message.thread_id == thread_id
+        and await peer.load_item(thread_id, later_ids[-1], new_context()) is not None,
+        "Reading a retry target must preserve the selected branch",
+    )
+    turn_id = str(uuid4())
+    await peer.begin_retry(thread_id, turn_id, new_context(), target=target)
+    try:
+        await store.begin_retry(thread_id, str(uuid4()), new_context(), target=target)
+    except ConflictError:
+        pass
+    else:
+        raise AssertionError("A stale retry must not replace a new owner")
+    _require(
+        await store.load_turn_state(thread_id, turn_id, new_context())
+        is TurnState.ACCEPTED,
+        "A retry must accept its successor and fence stale claims",
+    )
+    await store.finish_turn(thread_id, turn_id, TurnOutcome.CANCELLED, new_context())
     remaining = await peer.load_thread_items(thread_id, None, 10, "asc", new_context())
     _require(
-        target.id == target_id
-        and [item.id for item in remaining.data] == [target_id]
+        remaining.data == [target.message]
         and not remaining.has_more
         and remaining.after is None,
         "Retry must remove every later item from paginated history",
@@ -457,7 +476,7 @@ async def check_thread_store[TContext](
             "Closing an accepted turn must record that it never started",
         )
 
-        item_ids = set()
+        item_ids = []
         for text in ("First message", "Second message", "Third message"):
             message_context = new_context()
             message = UserMessageItem(
@@ -468,16 +487,16 @@ async def check_thread_store[TContext](
                 inference_options=InferenceOptions(),
             )
             await store.add_thread_item(thread.id, message, message_context)
-            item_ids.add(message.id)
-        _require(len(item_ids) == 3, "Item ID generation returned a duplicate")
+            item_ids.append(message.id)
+        _require(len(set(item_ids)) == 3, "Item ID generation returned a duplicate")
 
         ascending = await peer.load_thread_items(
             thread.id, None, 3, "asc", new_context()
         )
         ascending_ids = [item.id for item in ascending.data]
         _require(
-            len(ascending_ids) == len(item_ids) and set(ascending_ids) == item_ids,
-            "Pagination must return each item with a tied timestamp once",
+            ascending_ids == item_ids,
+            "Pagination must preserve admission order for tied timestamps",
         )
 
         form_ids = []
@@ -543,7 +562,7 @@ async def check_thread_store[TContext](
                     thread.id, old_turn, TurnOutcome.COMPLETED, writer_context
                 )
                 is TurnState.SUPERSEDED,
-                "Rewinding without a successor must fence the previous writer",
+                "A retry must fence the previous writer",
             )
 
 
