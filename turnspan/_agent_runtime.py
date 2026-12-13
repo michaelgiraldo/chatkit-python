@@ -21,6 +21,7 @@ from ._agent_output import _CHAT_COMPLETIONS_PLACEHOLDER_ID
 from ._agent_stream import (
     _CONTINUATION_ITEMS,
     _DEFAULT_RESPONSE_STREAM_CONVERTER,
+    sdk_call,
     stream_agent_response,
 )
 from ._openai_continuation import (
@@ -206,7 +207,7 @@ class _AgentRuntime[TContext]:
                     self.agent, context, checkpoint, turn.input.decisions
                 )
             boundary = checkpoint.history_boundary
-            with failure_stage(Stage.RUN_AGENT):
+            with failure_stage(Stage.RUN_AGENT), sdk_call():
                 result = Runner.run_streamed(
                     self.agent,
                     state,
@@ -219,7 +220,7 @@ class _AgentRuntime[TContext]:
                     "Reviewed text delivery cannot continue a browser tool request."
                 )
             run_input, boundary = await self._new_run_input(store, turn)
-            with failure_stage(Stage.RUN_AGENT):
+            with failure_stage(Stage.RUN_AGENT), sdk_call():
                 result = Runner.run_streamed(
                     self.agent,
                     context=context,
@@ -228,6 +229,7 @@ class _AgentRuntime[TContext]:
                     **run_input,
                 )
 
+        @failure_stage(Stage.NORMALIZE_MODEL_EXCHANGE)
         def native_exchange() -> ModelHistory:
             normalized = _CONTINUATION_ITEMS.validate_python(
                 result.to_input_list(mode="normalized"), strict=True
@@ -297,7 +299,8 @@ class _AgentRuntime[TContext]:
                 finish_turn=not isinstance(turn.input, ActionPromptTurn),
             )
             return
+        exchange = native_exchange()
         with failure_stage(Stage.STAGE_MODEL_EXCHANGE):
             await store.stage_model_exchange(
-                turn.thread.id, turn.id, native_exchange(), turn.context
+                turn.thread.id, turn.id, exchange, turn.context
             )
