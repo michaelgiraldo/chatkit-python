@@ -1,12 +1,17 @@
-"""Compose standalone SVGs from Turnspan's symbol and wordmark."""
+"""Export the Turnspan lockup, README banner and GitHub social card."""
 
+import subprocess
+from base64 import b64encode
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-BRAND = Path(__file__).resolve().parents[1] / "docs/assets/brand"
+ROOT = Path(__file__).resolve().parents[1]
+BRAND = ROOT / "docs/assets/brand"
+FOLD = ROOT / "scripts/artwork/fold.jpg"
 SVG = "http://www.w3.org/2000/svg"
+XLINK = "http://www.w3.org/1999/xlink"
 ET.register_namespace("", SVG)
-ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
+ET.register_namespace("xlink", XLINK)
 
 
 def drawing(size: str, title: str) -> ET.Element:
@@ -35,27 +40,73 @@ def render_assets() -> dict[str, str]:
     lockup = drawing("746 126", "Turnspan")
     place(lockup, "symbol.svg", "translate(0 -7) scale(3.56)")
     place(lockup, "wordmark.svg", "translate(152)")
+    ET.indent(lockup)
+    return {"lockup.svg": ET.tostring(lockup, encoding="unicode") + "\n"}
 
-    caption = "Self-hosted Python server for ChatKit"
-    card = drawing("1280 640", f"Turnspan · {caption}")
-    ET.SubElement(card, "rect", width="1280", height="640", fill="#163eee")
-    place(
-        card, "symbol.svg", "translate(708 -72) scale(25.5)", fill="#fff", opacity=".24"
+
+def fold_artwork(*, social: bool) -> bytes:
+    """Keep the left margin fixed as the narrower social crop trims the right."""
+    size = "1280 640" if social else "1959 803"
+    root = drawing(size, "Turnspan")
+    photo = ET.SubElement(
+        root, "image", width="100%", height="100%", preserveAspectRatio="xMinYMid slice"
     )
-    # Fit the 594-unit wordmark to 810px, leaving room for the split T.
-    place(card, "wordmark.svg", f"translate(85 194) scale({810 / 594})", fill="#fff")
-    label = ET.SubElement(card, "text", x="84", y="433", fill="#fff")
-    label.set("font-family", "Helvetica Neue, Arial, sans-serif")
-    label.set("font-size", "48")
-    label.text = caption
+    photo.set(
+        f"{{{XLINK}}}href",
+        "data:image/jpeg;base64," + b64encode(FOLD.read_bytes()).decode("ascii"),
+    )
+    # The wordmark's viewBox is 594 units wide. Leave room for a caption only
+    # on the card. The README has its own selectable introduction.
+    x, y, width = (80, 76, 758) if social else (96, 231, 989)
+    place(root, "wordmark.svg", f"translate({x} {y}) scale({width / 594})", fill="#fff")
+    if social:
+        for baseline, line in [
+            (318, "Self-hosted Python server"),
+            (390, "for ChatKit"),
+        ]:
+            text = ET.SubElement(root, "text", x="78", y=str(baseline), fill="#f2f5ff")
+            text.set(
+                "font-family", "Helvetica Neue, Arial, Liberation Sans, sans-serif"
+            )
+            text.set("font-size", "64")
+            text.set("font-weight", "500")
+            text.set("letter-spacing", "-0.6")
+            text.text = line
+    return ET.tostring(root)
 
-    outputs = {}
-    for name, root in (("lockup.svg", lockup), ("social-preview.svg", card)):
-        ET.indent(root)
-        outputs[name] = ET.tostring(root, encoding="unicode") + "\n"
-    return outputs
+
+def export(brand: Path, build: Path) -> None:
+    """Render before writing so missing tools leave existing artwork intact."""
+    card = subprocess.check_output(["rsvg-convert"], input=fold_artwork(social=True))
+    banner = subprocess.check_output(
+        ["rsvg-convert", "--width", "1684"], input=fold_artwork(social=False)
+    )
+    # Preserve sharp blue edges at twice the README display width.
+    jpeg = subprocess.check_output(
+        [
+            "magick",
+            "png:-",
+            "-strip",
+            "-sampling-factor",
+            "4:4:4",
+            "-quality",
+            "91",
+            "jpg:-",
+        ],
+        input=banner,
+    )
+    build.mkdir(parents=True, exist_ok=True)
+    brand.mkdir(parents=True, exist_ok=True)
+    (build / "turnspan-social.png").write_bytes(card)
+    (brand / "turnspan.jpg").write_bytes(jpeg)
+    for filename, content in render_assets().items():
+        (brand / filename).write_text(content, encoding="utf-8")
 
 
 if __name__ == "__main__":
-    for filename, content in render_assets().items():
-        (BRAND / filename).write_text(content, encoding="utf-8")
+    try:
+        export(BRAND, ROOT / "build")
+    except FileNotFoundError as exc:
+        raise SystemExit(
+            f"Missing {exc.filename}. See docs/maintainers/brand.md."
+        ) from exc

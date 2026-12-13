@@ -60,6 +60,10 @@ async def _check_browser(database: Path) -> None:
 
             await send("widget")
             await wait_for_event("response.end", count=2)
+            await send("widget")
+            await wait_for_event("response.end", count=3)
+            save_buttons = chat.get_by_role("button", name="Save demo state")
+            await expect(save_buttons).to_have_count(2)
             async with page.expect_response(
                 lambda response: (
                     response.url == f"{url}/chatkit"
@@ -68,12 +72,16 @@ async def _check_browser(database: Path) -> None:
                     == "threads.custom_action"
                 )
             ) as saved_response:
-                await chat.get_by_role("button", name="Save demo state").click()
+                await save_buttons.nth(1).click()
             saved = await saved_response.value
             assert saved.ok
             await saved.finished()
-            saved_widget = chat.get_by_text("Widget state saved.", exact=True)
-            await expect(saved_widget).to_be_visible()
+            # Check the order too. Saving the first card would give the same counts.
+            cards = save_buttons.or_(
+                chat.get_by_text("Widget state saved.", exact=True)
+            )
+            expected_cards = ["Save demo state", "Widget state saved."]
+            await expect(cards).to_have_text(expected_cards)
 
             await send("slow")
             partial_reply = chat.get_by_text(re.compile(r"^The demo is streaming\."))
@@ -88,7 +96,7 @@ async def _check_browser(database: Path) -> None:
             await wait_for_event("history.open")
             await chat.get_by_role("button", name="New thread", exact=True).click()
             await wait_for_event("history.close")
-            await expect(saved_widget).to_be_visible()
+            await expect(cards).to_have_text(expected_cards)
             await expect(partial_reply).to_be_visible()
             await expect(partial_reply).not_to_contain_text("Step 12.")
 
