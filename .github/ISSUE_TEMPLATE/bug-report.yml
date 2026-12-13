@@ -1,0 +1,48 @@
+name: Bug report
+description: Show how to reproduce a problem in Turnspan.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Use synthetic data and omit credentials, private logs and real conversations.
+        [Report security issues privately](https://github.com/michaelgiraldo/chatkit-python/security/advisories/new).
+  - type: input
+    id: turnspan-version
+    attributes:
+      label: Turnspan version or commit
+      description: For a wheel, include the full version with the `+turnspan.N` suffix.
+      placeholder: 1.6.6+turnspan.16
+    validations:
+      required: true
+  - type: input
+    id: python-version
+    attributes:
+      label: Python version
+      description: Run `python --version` in the affected environment.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Share a minimal example or the steps to trigger the problem in the demo.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Sanitized diagnostics
+      description: If available, include the operation, stage and error code from the failed request.

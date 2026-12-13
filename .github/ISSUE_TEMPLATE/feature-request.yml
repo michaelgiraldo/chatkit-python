@@ -1,0 +1,32 @@
+name: Feature request
+description: Propose an improvement to Turnspan.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Use synthetic examples.
+        [Report security issues privately](https://github.com/michaelgiraldo/chatkit-python/security/advisories/new).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe where the current behavior gets in your way.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What should Turnspan do?
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example usage
+      description: A short snippet or a description of the workflow is enough.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: What else have you tried? What was missing?
