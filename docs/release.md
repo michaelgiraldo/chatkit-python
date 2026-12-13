@@ -87,8 +87,9 @@ for the cutover steps, moved exception imports and Python API changes.
   SDK timeouts, tracing failures and interrupted delivery. Check in Chromium that the
   visible failure reference matches the HTTP header and application report.
 - Update the repository lockfile to OpenAI Python `3.68.0`, FastAPI
-  `0.168.0`, idna `3.22` and sse-starlette `3.7.2`. The Agents SDK stays
-  at `0.27.0`.
+  `0.168.0` and idna `3.22`. The Agents SDK stays at `0.27.0`.
+- Update MCP's `sse-starlette` dependency to `3.8.0` in the lockfile.
+  It now closes the response iterator when a client disconnects.
 - Raise the demo minimums to HTTPX2 `2.18.1` and Uvicorn `0.56.0`, and
   the documentation minimum to Zensical `0.1.6`.
 - Test the minimum versions of the core dependencies and all extras
