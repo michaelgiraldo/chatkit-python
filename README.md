@@ -19,10 +19,15 @@ If you have an existing `chatkit-demo.db`, [back it up before trying the
 demo](docs/migrations/15-to-16.md#upgrade-a-sqlite-database). The first
 valid ChatKit request can upgrade its schema.
 
-With `uv` and `make` installed, run `make demo` from the repository root.
-Open [the demo](http://127.0.0.1:8000/), send `widget`, and click **Save demo
-state**. The scripted agent needs no API key. Your browser needs network
-access to load the ChatKit web component.
+The scripted demo needs no API key. Your browser needs network access to
+load ChatKit. With `uv` and `make` installed, run this from the repository root.
+
+```sh
+make demo
+```
+
+Open [the demo](http://127.0.0.1:8000/), send `widget`, and click
+**Save demo state**. The server replaces the button with **Widget state saved.**
 
 ## Choose your version
 
@@ -34,5 +39,5 @@ access to load the ChatKit web component.
   or [quickstart](docs/quickstart.md). If you have a Turnspan 15 database,
   [read the migration guide](docs/migrations/15-to-16.md) before opening it.
 
-[Work on Turnspan](CONTRIBUTING.md) · [Changelog](docs/release.md) ·
+[Contribute to Turnspan](CONTRIBUTING.md) · [Changelog](docs/release.md) ·
 [Apache License 2.0](LICENSE)
