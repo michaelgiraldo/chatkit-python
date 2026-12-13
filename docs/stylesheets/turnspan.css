@@ -21,10 +21,22 @@ body[data-md-color-scheme="slate"][data-md-color-primary] {
   filter: brightness(0) invert(1);
 }
 
+/* The icon already has space in the repository label's padding. Leave
+   room for the Turnspan suffix on the release tag in the header and drawer. */
+.md-source__icon + .md-source__repository {
+  max-width: calc(100% - 0.25rem);
+}
+
 .md-header__topic:first-child,
 .md-typeset h1 {
   font-weight: 700;
   letter-spacing: -0.035em;
+}
+
+@media (max-width: 22em) {
+  .md-header__topic:first-child {
+    font-size: 0.8rem;
+  }
 }
 
 .md-typeset h1 {

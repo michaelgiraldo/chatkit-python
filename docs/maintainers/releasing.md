@@ -6,7 +6,7 @@ differ. Check which one you are testing.
 | Source | What it determines | Local check |
 | --- | --- | --- |
 | Working tree | Candidate code, lockfile, examples and API docs | `make check` and `make candidate-check` |
-| Committed `HEAD` | Source of the wheel and generated release notes for a rehearsal | `make release-check` |
+| Committed `HEAD` | Candidate manual, wheel and generated release notes for a rehearsal | `make preview-docs` and `make release-check` |
 | `stable-release.toml` | Published wheel, install command and manual | `make stable-docs` |
 
 ## Prepare the candidate locally
@@ -38,7 +38,8 @@ links to the verified commit.
    web component in Chromium. Set `RELEASE_OUTPUT_DIR` to a new directory to
    keep the local wheel, manifest and notes. Uncommitted edits are excluded.
 4. Read the generated notes. Check the install command, migration link and
-   test matrix. Repeat the rehearsal after any fixes.
+   test matrix. [Preview the release manual](#preview-the-release-manual).
+   Repeat the rehearsal after any fixes.
 
 Python 3.14 is the library minimum. Hosted CI and release verification ask
 `actions/setup-python` for the latest available patch in each tested Python
@@ -54,6 +55,25 @@ together and treats deprecation warnings as errors.
 Use `make sdk-check AGENTS_VERSION=VERSION` to test a candidate SDK against
 streaming, handoffs, model history, retries and approvals. Add `FULL=1`
 for the complete suite.
+
+### Preview the release manual
+
+The preview builds the public layout from committed `HEAD` in a temporary
+checkout. Commit any [artwork](brand.md), theme or documentation changes
+before running it. The preview label distinguishes this build from the
+public site. The wheel command and tag checkout instructions appear only
+in the verified manual.
+
+```sh
+make preview-docs
+python3 -m http.server 8001 --bind 127.0.0.1 --directory build/preview-docs
+```
+
+Open [the preview](http://127.0.0.1:8001/) on a desktop and at phone width.
+Switch between light and dark mode. Check the split T, tab icon, active
+navigation and links on the overview, quickstart and a nested API page.
+Check the migration destination for this version. Stop the server with
+Ctrl+C. Only the separate `build/stable-docs/` directory goes to Pages.
 
 ### Verify SQLite upgrades
 
@@ -135,8 +155,9 @@ make stable-install-check EXPECTED_SHA=COMMIT_SHA
 
 Both commands check the public tag and wheel digest. Commit the updated
 `stable-release.toml`. Run `make stable-docs` to build the public manual
-into `build/stable-docs/`. The guides, examples and API reference come
-from the pinned commit. The build shares the current README introduction,
+into `build/stable-docs/`. The guides, examples, API reference and theme come
+from the pinned commit. Advancing the record brings in the artwork from that
+release automatically. The build shares the current README introduction,
 generates the install command from the stable record and adds the matching
 checkout instructions to the quickstart. Keep the shared introduction
 accurate for the published version.

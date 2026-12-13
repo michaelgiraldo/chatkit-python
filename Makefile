@@ -1,4 +1,4 @@
-.PHONY: sync install format format-check lint pyright test dependency-check sdk-check sdk-min-check build wheel-check demo docs-check stable-docs serve-docs check candidate-check release-check stable-install-check stable-install-write browser-install browser-check
+.PHONY: sync install format format-check lint pyright test dependency-check sdk-check sdk-min-check build wheel-check demo docs-check preview-docs stable-docs serve-docs check candidate-check release-check stable-install-check stable-install-write browser-install browser-check
 
 # Pass the version explicitly because uv --no-config skips .python-version.
 TURNSPAN_PYTHON ?= $(shell cat .python-version)
@@ -62,6 +62,10 @@ browser-check:
 docs-check:
 	$(DOCS_RUN) zensical build --clean --strict
 	$(UV) run --no-project --isolated python scripts/check-docs-links.py --site site
+
+preview-docs:
+	$(UV) run --no-project --isolated python scripts/build-stable-docs.py --preview
+	$(UV) run --no-project --isolated python scripts/check-docs-links.py --site build/preview-docs
 
 stable-docs:
 	$(UV) run --no-project --isolated python scripts/build-stable-docs.py
