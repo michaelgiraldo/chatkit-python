@@ -1,11 +1,15 @@
-# Turnspan for ChatKit
+<a name="turnspan-for-chatkit"></a>
+
+# <img src="docs/assets/brand/favicon.svg" width="30" height="30" alt=""> Turnspan
 
 <!-- --8<-- [start:intro] -->
-Turnspan is a Python server for apps built with
+Turnspan is a self-hosted Python server for apps built with
 [OpenAI ChatKit](https://openai.github.io/chatkit-js/#overview). It runs your
 agent, streams replies and interactive widgets, handles actions such as form
-submissions, and saves conversations. Your app supplies authentication,
-authorization, and business logic. Turnspan is a maintained fork of
+submissions, and saves conversations.
+
+Your app supplies authentication, authorization, and business logic.
+Turnspan is an independently maintained fork of
 [OpenAI’s ChatKit Python SDK](https://github.com/openai/chatkit-python).
 <!-- --8<-- [end:intro] -->
 

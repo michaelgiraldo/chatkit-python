@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 640">
+  <title>Turnspan · A self-hosted Python server for ChatKit</title>
+  <defs>
+    <filter id="white" color-interpolation-filters="sRGB">
+      <feColorMatrix type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 1 0"/>
+    </filter>
+  </defs>
+  <rect width="1280" height="640" fill="#163eee"/>
+  <image xlink:href="symbol.svg" x="708" y="-72" width="816" height="816" filter="url(#white)" opacity=".28"/>
+  <image xlink:href="lockup.svg" x="84" y="222" width="730" height="123.3" filter="url(#white)"/>
+  <text fill="#fff" x="85" y="415" font-family="Helvetica Neue, Arial, sans-serif" font-size="38">A self-hosted Python server for ChatKit.</text>
+</svg>

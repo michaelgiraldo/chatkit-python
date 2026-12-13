@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <title>Turnspan</title>
+  <rect fill="#163eee" width="16" height="16" rx="3"/>
+  <path fill="#fff" d="M2 2h12l-1.5 3H10v1L6 8V5H2zm4 8 4-2v6H6z"/>
+</svg>

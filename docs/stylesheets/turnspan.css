@@ -1,0 +1,37 @@
+/* Keep the system fonts, navigation and code layout supplied by Zensical. */
+body[data-md-color-scheme="default"] {
+  --md-default-fg-color: #10192e;
+  --md-default-fg-color--light: #495267;
+  --md-default-bg-color: #fafaf8;
+  --md-typeset-a-color: #163eee;
+  --md-accent-fg-color: #163eee;
+  --md-accent-fg-color--transparent: #163eee0d;
+}
+
+body[data-md-color-scheme="slate"][data-md-color-primary] {
+  --md-default-bg-color: #10192e;
+  --md-default-fg-color: #e2e8f6;
+  --md-default-fg-color--light: #b8c4dc;
+  --md-typeset-a-color: #94b0ff;
+  --md-accent-fg-color: #94b0ff;
+  --md-accent-fg-color--transparent: #94b0ff1a;
+}
+
+[data-md-color-scheme="slate"] .md-logo img {
+  filter: brightness(0) invert(1);
+}
+
+.md-header__topic:first-child,
+.md-typeset h1 {
+  font-weight: 700;
+  letter-spacing: -0.035em;
+}
+
+.md-typeset h1 {
+  color: var(--md-default-fg-color);
+}
+
+.md-nav--primary .md-nav__item .md-nav__link--active {
+  box-shadow: inset 3px 0 var(--md-accent-fg-color);
+  font-weight: 650;
+}

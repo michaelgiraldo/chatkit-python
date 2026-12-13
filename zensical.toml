@@ -5,6 +5,7 @@ repo_name = "michaelgiraldo/chatkit-python"
 repo_url = "https://github.com/michaelgiraldo/chatkit-python"
 exclude_docs = "**/__pycache__/"
 watch = ["turnspan", "README.md"]
+extra_css = ["stylesheets/turnspan.css"]
 nav = [
   { "Overview" = "index.md" },
   { "Quick start" = "quickstart.md" },
@@ -18,7 +19,7 @@ nav = [
     { "Entities" = "concepts/entities.md" },
   ] },
   { "Guides" = [
-    { "Pin an app to the fork" = "guides/pin-the-fork.md" },
+    { "Install Turnspan in an app" = "guides/pin-the-fork.md" },
     { "Connect an agent and store" = "guides/respond-to-user-message.md" },
     { "Pause for tool approval" = "guides/tool-approvals.md" },
     { "Handle HTTP requests and streams" = "guides/http-delivery.md" },
@@ -73,12 +74,15 @@ nav = [
   { "For maintainers" = [
     { "Verify and publish a release" = "maintainers/releasing.md" },
     { "Review upstream changes" = "maintainers/upstream.md" },
+    { "Turnspan name and artwork" = "maintainers/brand.md" },
   ] },
   { "ChatKit JS Docs" = "https://openai.github.io/chatkit-js/" },
 ]
 
 [project.theme]
 font = false
+logo = "assets/brand/symbol.svg"
+favicon = "assets/brand/favicon.svg"
 features = [
   "content.code.copy",
   "content.code.select",
@@ -86,6 +90,23 @@ features = [
   "navigation.path",
   "navigation.sections",
 ]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme)"
+toggle.icon = "lucide/sun-moon"
+toggle.name = "Switch to light mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to system preference"
 
 [project.markdown_extensions."pymdownx.highlight"]
 
