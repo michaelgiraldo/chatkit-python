@@ -1,4 +1,4 @@
-.PHONY: sync install format format-check lint pyright test sdk-check sdk-min-check build wheel-check demo docs-check stable-docs serve-docs check candidate-check release-check stable-install-check stable-install-write browser-install browser-check
+.PHONY: sync install format format-check lint pyright test dependency-check sdk-check sdk-min-check build wheel-check demo docs-check stable-docs serve-docs check candidate-check release-check stable-install-check stable-install-write browser-install browser-check
 
 # Pass the version explicitly because uv --no-config skips .python-version.
 TURNSPAN_PYTHON ?= $(shell cat .python-version)
@@ -31,6 +31,11 @@ pyright:
 
 test:
 	$(UV_RUN) pytest $(TESTS)
+
+dependency-check:
+	$(UV) lock --upgrade --dry-run --refresh --default-index https://pypi.org/simple
+	$(UV) tree $(UV_LOCK_ARGS) --universal --all-groups --outdated --depth 1
+	$(UV) audit $(UV_LOCK_ARGS)
 
 sdk-check:
 	$(UV) run --no-project --isolated python scripts/check-sdk.py "$$OPENAI_VERSION" "$$AGENTS_VERSION" $(if $(filter 1,$(FULL)),--full)

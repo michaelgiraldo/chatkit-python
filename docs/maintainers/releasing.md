@@ -12,6 +12,11 @@ differ. Check which one you are testing.
 ## Prepare the candidate locally
 
 Review [new upstream changes](upstream.md#review-new-upstream-changes).
+Run `make dependency-check` with the version of uv used in CI. It previews
+compatible upgrades, shows newer direct releases even when a pin excludes
+them and checks the locked packages for known vulnerabilities. It leaves
+`uv.lock` unchanged. Review the release notes before updating a pin.
+
 Bump the `+turnspan.N` suffix in `pyproject.toml` and run `uv lock`.
 Add one [changelog section](../release.md) with the exact package version.
 Follow the existing level-two heading format. Use level-three headings
@@ -36,10 +41,14 @@ series and tell `uv` to use those interpreters. For a local rehearsal, check
 the Python versions printed in the wheel verification table. They reflect
 the interpreters `uv` found on your machine.
 
-When changing the Agents SDK range, test the supported minimum and the newest
-supported release. CI exercises the lockfile and the declared SDK minimums.
-Use `make sdk-check AGENTS_VERSION=VERSION` for the integration tests or add
-`FULL=1` for the complete suite.
+CI exercises the lockfile and runs `make sdk-min-check` on both Python
+versions. The latter tests the declared minimums of the direct runtime
+dependencies and all extras together. It treats deprecation warnings as
+errors, including those raised during import.
+
+Use `make sdk-check AGENTS_VERSION=VERSION` to test a candidate SDK against
+streaming, handoffs, model history, retries and approvals. Add `FULL=1`
+for the complete suite.
 
 ### Verify SQLite upgrades
 

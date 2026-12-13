@@ -852,6 +852,7 @@ demo = [
 dev = [
     { name = "anyio" },
     { name = "httpx2" },
+    { name = "packaging" },
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -894,6 +895,7 @@ demo = [
 dev = [
     { name = "anyio", specifier = ">=4.16.0,<5" },
     { name = "httpx2", specifier = ">=2.16.2,<3" },
+    { name = "packaging", specifier = ">=26.4" },
     { name = "pyright", specifier = ">=1.1.414,<2" },
     { name = "pytest", specifier = ">=9.2.0,<10" },
     { name = "pytest-asyncio", specifier = ">=1.5.0,<2" },

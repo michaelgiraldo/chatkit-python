@@ -90,6 +90,8 @@ for the cutover steps, moved exception imports and Python API changes.
   at `0.27.0`.
 - Require `fastapi>=0.165.2,<1` in the `fastapi` extra for compatibility
   with OpenTelemetry 1.46.
+- Test the minimum versions of the core dependencies and all extras
+  together on Python 3.14 and 3.15.
 - Run browser checks with Playwright `1.66.0` and Chromium `160.0.8195.19`.
   Run `make browser-install` to refresh the local browser.
 - Update Ruff to `0.17.7` and pin uv `0.13.15` in CI and release workflows.
