@@ -1,4 +1,4 @@
-"""Check links in the rendered manual and in pages readers open on GitHub."""
+"""Check links and assets in the rendered manual and pages readers open on GitHub."""
 
 import argparse
 import re
@@ -18,6 +18,7 @@ class Page(HTMLParser):
         super().__init__()
         self.anchors: set[str] = set()
         self.links: set[str] = set()
+        self.assets: set[str] = set()
         self.feed(content)
         self.close()
 
@@ -29,6 +30,12 @@ class Page(HTMLParser):
                 self.anchors.add(value)
             if tag == "a" and name == "href":
                 self.links.add(value)
+            if tag == "img" and name == "src":
+                self.assets.add(value)
+            if tag == "link" and name == "href":
+                rel = (dict(attrs).get("rel") or "").lower().split()
+                if {"icon", "apple-touch-icon", "stylesheet"}.intersection(rel):
+                    self.assets.add(value)
 
 
 @cache
@@ -52,8 +59,9 @@ def markdown_links(content: str) -> set[str]:
     references = re.findall(r"^ {0,3}\[(?!\^)[^\]\n]+\]:\s*" + destination, prose, re.M)
     autolinks = re.findall(r"<(https?://[^<>\s]+)>", prose)
     bare_urls = re.findall(r"(?<![\w<(/'\"])https?://[^\s<>'\"()\[\]{}]+", prose)
+    page = Page(prose)
     return {angle or plain for angle, plain in inline + references}.union(
-        autolinks, (url.rstrip(".,;:!?") for url in bare_urls), Page(prose).links
+        autolinks, (url.rstrip(".,;:!?") for url in bare_urls), page.links, page.assets
     )
 
 
@@ -126,6 +134,8 @@ def check_links(site: Path, *, stable: bool) -> list[str]:
         for href in page.links:
             if stable or not urlsplit(href).netloc:
                 check_site_link(source, site_url + source, href)
+        for href in page.assets:
+            check_site_link(source, site_url + source, href)
 
     tracked: set[Path] | None = None
     if (ROOT / ".git").exists():
