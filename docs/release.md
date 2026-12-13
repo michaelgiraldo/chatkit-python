@@ -14,14 +14,16 @@ investigate failures. The ChatKit web component needs no changes.
 
 ### Upgrading from Turnspan 15
 
-**Opening an existing SQLite database upgrades it to schema 3.** Rehearse
-on a copy before stopping old workers and upgrading the live database.
+**Opening an existing Turnspan SQLite database upgrades it to schema 3.**
+Older workers cannot open the upgraded file. Rehearse on a copy, stop
+old workers and back up the live database before switching versions.
 Custom stores that support retries or approvals need new methods.
-Upgrade OpenAI Python to `3.68.0` or later in the 3.x series. Apps using
-the `fastapi` extra also need `fastapi>=0.168.0,<1`. Python 3.14 remains
-the minimum.
-See [Migrate from Turnspan 15 to 16](migrations/15-to-16.md)
-for the cutover steps, moved exception imports and Python API changes.
+Follow [Migrate from Turnspan 15 to 16](migrations/15-to-16.md) for the
+cutover steps, moved exception imports and Python API changes.
+
+Python 3.14 remains the minimum. Use `openai>=3.68.0,<4` and
+`openai-agents>=0.27.0,<0.28`. Apps using the `fastapi` extra also need
+`fastapi>=0.168.0,<1`.
 
 ### Conversation history and retries
 
@@ -64,7 +66,8 @@ for the cutover steps, moved exception imports and Python API changes.
   or `StreamError`. Check the saved message before resubmitting a request
   that failed during admission.
 - Remove `DEFAULT_ALLOW_RETRY`. `StreamError` now defaults to
-  `allow_retry=False`. Enable retry only when the operation is safe to repeat.
+  `allow_retry=False`. Omit the argument if you previously passed `None`.
+  Enable retry only when the operation is safe to repeat.
 
 ### Reviews and custom stores
 

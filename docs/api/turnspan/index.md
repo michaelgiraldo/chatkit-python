@@ -67,5 +67,6 @@ shows how to write JSON logs or attach events to an OpenTelemetry span.
   app handler. A streaming handler receives a [`Turn`](turns.md)
   with the request context and a [`WidgetActionTurn`](turns.md).
   It can yield `TextReply`, `ShowWidget`, `ReplaceWidget`, `ShowForm`, or
-  `RunAgent`. A synchronous handler returns a saved replacement, a temporary
-  preview, or `None`. [Widget actions](../../concepts/actions.md#widget-actions)
+  `RunAgent`. An `async def` handler in `sync_actions` returns a single
+  result, either `ReplaceWidget`, `PreviewWidget` or `None`.
+  [Widget actions](../../concepts/actions.md#widget-actions)

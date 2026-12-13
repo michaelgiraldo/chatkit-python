@@ -8,7 +8,9 @@ API key. To install a wheel in an app, use the command from the
 ## Run your ChatKit server
 
 Before reusing an old demo database, [back it up](migrations/15-to-16.md#upgrade-a-sqlite-database).
-Starting the demo opens the SQLite file and can upgrade its schema.
+The scripted demo opens `chatkit-demo.db` on the first valid request to
+`/chatkit`. The model demo opens `chatkit-model.db` at startup. Opening
+either file can upgrade its schema.
 
 Install `uv` and `make`, then run this command from the root of the checkout.
 
@@ -63,8 +65,7 @@ returns HTTP errors for invalid requests, missing resources, and conflicts.
 ## Store chat data
 
 The demos use the [packaged SQLite store](api/turnspan/sqlite.md) for threads
-and items. The canned demo saves to `chatkit-demo.db` and the model demo
-to `chatkit-model.db` in the working directory by default. Both use one demo owner.
+and items. Both save to the working directory by default and use one demo owner.
 In your own app, supply the authenticated user ID in the request context.
 Configure [attachment storage](guides/upload-files.md)
 when your app supports files.
