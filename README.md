@@ -26,8 +26,11 @@ load ChatKit. With `uv` and `make` installed, run this from the repository root.
 make demo
 ```
 
-Open [the demo](http://127.0.0.1:8000/), send `widget`, and click
-**Save demo state**. The server replaces the button with **Widget state saved.**
+Open [the demo](http://127.0.0.1:8000/) and send `widget` twice. Click
+**Save demo state** on the second card. Only that card changes to
+**Widget state saved.**
+
+![The first widget still offers Save demo state. The second confirms Widget state saved.](docs/assets/widget-action.jpg)
 
 ## Choose your version
 
