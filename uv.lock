@@ -829,6 +829,9 @@ fastapi = [
     { name = "fastapi" },
     { name = "starlette" },
 ]
+opentelemetry = [
+    { name = "opentelemetry-api" },
+]
 sqlite = [
     { name = "anyio" },
 ]
@@ -872,10 +875,11 @@ requires-dist = [
     { name = "jinja2", marker = "extra == 'templates'", specifier = ">=3.1.6,<4" },
     { name = "openai", specifier = ">=3.67.0,<4" },
     { name = "openai-agents", specifier = ">=0.27.0,<0.28" },
+    { name = "opentelemetry-api", marker = "extra == 'opentelemetry'", specifier = ">=1.46.1,<2" },
     { name = "pydantic", specifier = ">=2.14.4,<3" },
     { name = "starlette", marker = "extra == 'fastapi'", specifier = ">=1.10.0,<2" },
 ]
-provides-extras = ["fastapi", "sqlite", "templates"]
+provides-extras = ["fastapi", "opentelemetry", "sqlite", "templates"]
 
 [package.metadata.requires-dev]
 browser = [
