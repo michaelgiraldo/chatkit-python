@@ -1,5 +1,6 @@
-"""Build the public manual from the source matching the verified release wheel."""
+"""Build the public manual from the verified release or preview committed HEAD."""
 
+import argparse
 import re
 import shutil
 import subprocess
@@ -12,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "https://github.com/michaelgiraldo/chatkit-python"
 
 
-def prepare_pages(source: Path, version: str) -> None:
+def prepare_pages(source: Path, version: str, *, preview: bool = False) -> None:
     docs = source / "docs"
     (api_index,) = docs.glob("api/*/index.md")
     number = int(version.rsplit(".", 1)[1])
@@ -23,14 +24,29 @@ def prepare_pages(source: Path, version: str) -> None:
         if f"### {heading}\n" in (docs / migration).read_text(encoding="utf-8"):
             migration += f"#upgrading-from-turnspan-{number - 1}"
 
-    # Share the repo introduction with the released API docs.
-    shutil.copyfile(ROOT / "README.md", source / "published-readme.md")
+    # Only the public build shares the current repository introduction.
+    shutil.copyfile(
+        (source if preview else ROOT) / "README.md", source / "published-readme.md"
+    )
+    heading = f"Turnspan {number} for ChatKit"
+    if preview:
+        # Keep the preview label visible in the narrow mobile header.
+        site_name = f"Turnspan {number} preview"
+        heading += " (preview)"
+        description = f"Local preview of the `openai-chatkit {version}` checkout."
+        install = "The public build adds the verified wheel and install command here."
+    else:
+        site_name = heading
+        description = (
+            f"This manual describes the published `openai-chatkit {version}` wheel."
+        )
+        install = '--8<-- "stable-install.md"'
     (docs / "index.md").write_text(
-        f"""# Turnspan {number} for ChatKit
+        f"""# {heading}
 
 --8<-- "published-readme.md:intro"
 
-This manual describes the published `openai-chatkit {version}` wheel.
+{description}
 
 - [Run the quickstart](quickstart.md) to send a message and try a widget.
 - [Read the Python API reference]({api_index.relative_to(docs).as_posix()}).
@@ -38,15 +54,16 @@ This manual describes the published `openai-chatkit {version}` wheel.
 
 ## Install Turnspan in an app
 
---8<-- "stable-install.md"
+{install}
 """,
         encoding="utf-8",
     )
 
-    quickstart = docs / "quickstart.md"
-    title, body = quickstart.read_text(encoding="utf-8").split("\n", 1)
-    quickstart.write_text(
-        f"""{title}
+    if not preview:
+        quickstart = docs / "quickstart.md"
+        title, body = quickstart.read_text(encoding="utf-8").split("\n", 1)
+        quickstart.write_text(
+            f"""{title}
 
 The demo runs from the source checkout. Get the version used in this manual.
 
@@ -55,13 +72,13 @@ git clone --branch v{version} --depth 1 {REPOSITORY}.git turnspan-demo
 cd turnspan-demo
 ```
 {body}""",
-        encoding="utf-8",
-    )
+            encoding="utf-8",
+        )
 
     config = source / "zensical.toml"
     settings, matches = re.subn(
         r"^site_name\s*=.*$",
-        f'site_name = "Turnspan {number} for ChatKit"',
+        f'site_name = "{site_name}"',
         config.read_text(encoding="utf-8"),
         count=1,
         flags=re.MULTILINE,
@@ -74,9 +91,21 @@ cd turnspan-demo
 
 
 def main() -> None:
-    record = tomllib.loads((ROOT / "stable-release.toml").read_text(encoding="utf-8"))
-    version = record["version"]
-    output = ROOT / "build" / "stable-docs"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--preview", action="store_true", help="Render committed HEAD locally"
+    )
+    args = parser.parse_args()
+    record = None
+    if args.preview:
+        clone = ["--no-local", str(ROOT)]
+        output = ROOT / "build" / "preview-docs"
+    else:
+        record = tomllib.loads(
+            (ROOT / "stable-release.toml").read_text(encoding="utf-8")
+        )
+        clone = ["--branch", f"v{record['version']}", REPOSITORY]
+        output = ROOT / "build" / "stable-docs"
     output.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         scratch = Path(directory)
@@ -90,9 +119,7 @@ def main() -> None:
                 "--quiet",
                 "--depth",
                 "1",
-                "--branch",
-                f"v{version}",
-                REPOSITORY,
+                *clone,
                 str(source),
             ],
             check=True,
@@ -101,21 +128,25 @@ def main() -> None:
             ["git", "rev-parse", "HEAD"], cwd=source, text=True
         ).strip()
         project = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))
-        if commit != record["commit"] or project["project"]["version"] != version:
-            raise ValueError("The release source does not match stable-release.toml.")
-        subprocess.run(
-            [
-                sys.executable,
-                str(ROOT / "scripts/check-release.py"),
-                "--stable-install",
-                "--expected-sha",
-                commit,
-                "--install-snippet",
-                str(source / "stable-install.md"),
-            ],
-            check=True,
-        )
-        prepare_pages(source, version)
+        version = project["project"]["version"]
+        if record is not None:
+            if commit != record["commit"] or version != record["version"]:
+                raise ValueError(
+                    "The release source does not match stable-release.toml."
+                )
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/check-release.py"),
+                    "--stable-install",
+                    "--expected-sha",
+                    commit,
+                    "--install-snippet",
+                    str(source / "stable-install.md"),
+                ],
+                check=True,
+            )
+        prepare_pages(source, version, preview=args.preview)
         subprocess.run(
             [
                 "uv",
