@@ -27,16 +27,18 @@ ink (`#10192E`). Keep headings, instructions and code selectable. Put any
 README artwork outside the shared `intro` markers. The public manual uses
 that text with assets from the verified release.
 
-Keep the lockup in sync with the symbol and wordmark. The
+Edit the symbol and wordmark in their own SVG files. The
 [demo](https://github.com/michaelgiraldo/chatkit-python/blob/main/docs/examples/quickstart.html)
 embeds its icon and symbol so it runs without a separate asset server.
 Check both demo modes if you change the mark.
 
-To rebuild the GitHub social preview, run this command from the repository
-root with librsvg installed. The [preview source](../assets/brand/social-preview.svg)
-loads the symbol and lockup from the same directory during export.
+Run these commands from the repository root with Python and librsvg installed.
+The script embeds the shapes in the lockup and [social preview](../assets/brand/social-preview.svg)
+so GitHub can display each SVG on its own. Commit both generated SVGs with
+any changes to their sources.
 
 ```sh
+python scripts/build-brand.py
 mkdir -p build
 rsvg-convert -w 1280 -h 640 docs/assets/brand/social-preview.svg -o build/turnspan-social.png
 ```
