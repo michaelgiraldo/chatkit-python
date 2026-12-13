@@ -3,6 +3,8 @@
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
+from agents import Agent
+
 from tests._types import RequestContext
 from tests.helpers.mock_store import SQLiteStore
 from tests.helpers.server import DEFAULT_CONTEXT, EventServer
@@ -35,9 +37,11 @@ class RecordingServer(EventServer[RequestContext]):
         responder: Callable[[Turn[RequestContext]], AsyncIterator[_RunEvent]],
         *,
         stream_action_names: tuple[str, ...] = (),
+        agent: Agent | None = None,
     ):
         super().__init__(
             SQLiteStore(str(path / "turns.sqlite")),
+            agent=agent,
             on_turn_finished=self.on_turn_finished,
             stream_actions={name: self._run_agent for name in stream_action_names},
         )

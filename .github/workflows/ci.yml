@@ -32,15 +32,17 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.14"
+          python-version: |
+            3.15
+            3.14
           check-latest: true
 
       - name: Setup uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.13"
+          version: "0.13.15"
           # uv-x86_64-unknown-linux-gnu.tar.gz
-          checksum: f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
+          checksum: 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
           require-checksums: true
           enable-cache: true
 
@@ -56,7 +58,7 @@ jobs:
       - name: Test
         run: make test
 
-      - name: Test minimum SDK versions
+      - name: Check dependency minimums against uv.lock and test all extras
         run: make sdk-min-check
 
       - name: Build and check checkout docs
@@ -65,8 +67,8 @@ jobs:
       - name: Build and check the stable manual
         run: make stable-docs
 
-      - name: Build and verify installed distributions
-        run: make wheel-check
+      - name: Verify installed distributions and upgrade Turnspan 15 databases
+        run: make candidate-check
 
       - name: Upload verified stable manual
         if: >-
@@ -95,15 +97,15 @@ jobs:
       - name: Setup uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.13"
-          checksum: f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
+          version: "0.13.15"
+          checksum: 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
           require-checksums: true
           enable-cache: true
 
       - name: Test
         run: make test TURNSPAN_PYTHON=3.15
 
-      - name: Test minimum SDK versions
+      - name: Check dependency minimums against uv.lock and test all extras
         run: make sdk-min-check TURNSPAN_PYTHON=3.15
 
   deploy-docs:

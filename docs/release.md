@@ -6,6 +6,102 @@ The distribution is `openai-chatkit`. Turnspan publishes fork builds with a
 `+turnspan.N` suffix on GitHub. The [upstream project](https://github.com/openai/chatkit-python)
 publishes to PyPI.
 
+## Turnspan 16 (`1.6.6+turnspan.16`)
+
+Turnspan 16 saves the final reply and the agent's history together. It checks
+a retry before replacing later messages and adds a request reference to help
+investigate failures. The ChatKit web component needs no changes.
+
+### Upgrading from Turnspan 15
+
+**Opening an existing Turnspan SQLite database upgrades it to schema 3.**
+Older workers cannot open the upgraded file. Rehearse on a copy, stop
+old workers and back up the live database before switching versions.
+Custom stores that support retries or approvals need new methods.
+Follow [Migrate from Turnspan 15 to 16](migrations/15-to-16.md) for the
+cutover steps, moved exception imports and Python API changes.
+
+Python 3.14 remains the minimum. Use `openai>=3.68.0,<4` and
+`openai-agents>=0.27.0,<0.28`. Apps using the `fastapi` extra also need
+`fastapi>=0.168.0,<1`.
+
+### Conversation history and retries
+
+- Save the final reply with its model exchange before sending the final
+  assistant completion event, even when tool progress updates are queued.
+- Use the order the store accepts messages for both pagination and retries.
+  A slow input check can let another message finish first.
+- Convert a retry's input before removing later messages. Reject a stale
+  retry if the selected message, attachment binding or current turn changes
+  during conversion.
+
+### Model input
+
+- Return `ResponseUserInputContentParam` from attachment and tag converters.
+  This accepts [native audio inputs](guides/upload-files.md#send-a-recording-to-the-model)
+  alongside text, images and files. ChatKit dictation still returns editable text.
+- Set `TURNSPAN_DEMO_MODEL=gpt-6.3-astra` to try GPT-6.3 Astra in the
+  [model demo](quickstart.md#generate-model-responses). GPT-6.2 Sol remains
+  the default.
+
+### Error handling and diagnostics
+
+- Import storage exceptions from `turnspan.errors`. Catch `TurnspanError`
+  for domain failures. Use `.public()` for explicit HTTP 422 messages.
+- The FastAPI adapter sets `X-Request-ID` on its responses and returns a
+  redacted HTTP 500 for unexpected failures before streaming. Use
+  `Server(on_diagnostic=...)` or the structured log fields to
+  [investigate a failed turn](guides/troubleshoot.md).
+- Separate the outer operation from the failing step in
+  [versioned diagnostics](api/turnspan/diagnostics.md). Update log queries
+  for [renamed fields](migrations/15-to-16.md#migrate-log-queries). Use
+  `on_request_finished` to distinguish what was saved from what was sent.
+- Link cleanup failures to the original failure and include the request
+  reference in plain logs. Use the [JSON formatter or optional OpenTelemetry
+  adapter](api/turnspan/observability.md) for structured reporting.
+- Check the stored state after an ambiguous admission, retry, callback,
+  approval or model reply write. Keep retry disabled when the result is
+  uncertain. A failed logger or observer leaves the original outcome intact.
+- Keep store failures private even when a store raises `CustomStreamError`
+  or `StreamError`. Check the saved message before resubmitting a request
+  that failed during admission.
+- Remove `DEFAULT_ALLOW_RETRY`. `StreamError` now defaults to
+  `allow_retry=False`. Omit the argument if you previously passed `None`.
+  Enable retry only when the operation is safe to repeat.
+
+### Reviews and custom stores
+
+- Reject incompatible reviewed-text settings before running tools. Check
+  the saved delivery policy again when continuing an approval.
+- Use `Server.pending_reviews` to show an authorized reviewer a
+  [summary of each pending call](guides/tool-approvals.md#show-safe-summaries),
+  including after a restart. Your app controls the wording.
+- Strengthen the [custom store checks](guides/custom-store.md#check-your-apps-store)
+  for message persistence, turn ownership, form replay and retries. SQLite
+  now rejects `:memory:` and empty paths at construction.
+
+### Dependencies and release checks
+
+- Test SQLite upgrades from the published Turnspan 15 wheel in CI and
+  release verification. Retry a message with private tool history and
+  resume pending and accepted approvals after a restart.
+- Exercise overlapping turns, retry races and store contracts against the
+  installed wheel on Python 3.14 and 3.15. Simulate lost acknowledgments,
+  SDK timeouts, tracing failures and interrupted delivery. Check in Chromium that the
+  visible failure reference matches the HTTP header and application report.
+- Update the repository lockfile to OpenAI Python `3.68.0`, FastAPI
+  `0.168.0` and idna `3.22`. The Agents SDK stays at `0.27.0`.
+- Update MCP's `sse-starlette` dependency to `3.8.0` in the lockfile.
+  It now closes the response iterator when a client disconnects.
+- Raise the demo minimums to HTTPX2 `2.18.1` and Uvicorn `0.56.0`, and
+  the documentation minimum to Zensical `0.1.6`.
+- Test the minimum versions of the core dependencies and all extras
+  together on Python 3.14 and 3.15.
+- Run browser checks with Playwright `1.66.0` and Chromium `160.0.8195.19`.
+  Run `make browser-install` to refresh the local browser.
+- Update Ruff to `0.17.7` and pin uv `0.13.15` in CI and release workflows.
+  Run the optional free-threaded tests on both Python 3.14 and 3.15.
+
 ## Turnspan 15 (`1.6.6+turnspan.15`)
 
 Turnspan 15 connects an Agents SDK agent to the ChatKit web component. The

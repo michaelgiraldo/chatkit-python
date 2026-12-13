@@ -1,5 +1,7 @@
 # Pin an app to the fork
 
+Turnspan uses the distribution name `openai-chatkit` and the Python import
+`turnspan`. A package name alone can resolve to the upstream build on PyPI.
 For releases with a wheel, use the wheel URL and SHA-256 from the release
 notes. The release manifest identifies the source commit that produced the
 wheel. For development checkouts and older releases, pin the full source
@@ -13,8 +15,9 @@ part of the app.
 
 | Extra | Choose it when |
 | --- | --- |
-| `fastapi` | Your web app uses FastAPI and you want Turnspan’s adapter to handle ChatKit requests and stream replies. With another web framework, wire the [ChatKit protocol into your own route](prepare-your-app-for-production.md#own-custom-http-delivery). |
+| `fastapi` | Your web app uses FastAPI and you want Turnspan’s adapter to handle ChatKit requests and stream replies. With another web framework, wire the [ChatKit protocol into your own route](http-delivery.md#own-custom-http-delivery). |
 | `sqlite` | You want the included store to save conversations in a local SQLite file. If your app owns storage, use the [custom-store guide](custom-store.md). |
+| `opentelemetry` | You want to [add Turnspan events to your app's recording span](../api/turnspan/observability.md#attach-events-to-an-existing-span). Plain text and JSON logging work with the base package. |
 | `templates` | You load exported `.widget` files and fill in their layout with your app’s data. You can also [build cards and forms directly in Python](build-interactive-responses-with-widgets.md#build-widgets-in-python) using the base package. |
 
 Choose `openai-chatkit[fastapi,sqlite]` for a FastAPI app with a local
@@ -45,7 +48,8 @@ that archive.
 openai-chatkit = { url = "https://github.com/michaelgiraldo/chatkit-python/archive/COMMIT_SHA.tar.gz" }
 ```
 
-Refresh the lock and install it with Python 3.14.
+Refresh the lock and install it with the Python version your app runs.
+These commands use 3.14. Use 3.15 for an app on that version.
 
 ```sh
 uv lock --python 3.14
@@ -59,8 +63,9 @@ manifest before committing the lockfile. Commit both
 your build so it installs the reviewed dependency graph.
 
 Before changing the pin on an existing app, follow the migration for the
-version you are adopting. See [Migrate from 14 to 15](../migrations/14-to-15.md)
-or look up an [earlier release](../release.md).
+version you are adopting. See [Migrate from 15 to 16](../migrations/15-to-16.md),
+[Migrate from 14 to 15](../migrations/14-to-15.md), or look up an
+[earlier release](../release.md).
 
 ## Try a local Turnspan candidate
 
@@ -89,10 +94,17 @@ the lockfile, and verify it with a fresh `uv sync --locked`.
 
 ## Verify the installed build
 
-Use the Python interpreter that runs your app. Replace `EXPECTED_SOURCE_URL`
-with the pinned archive or wheel URL before its hash fragment. The installed
-metadata records the source URL. For a locked uv install, verify the wheel
-digest against `uv.lock` and the manifest.
+For a direct GitHub install, use the Python interpreter that runs your app.
+Replace `EXPECTED_VERSION` with the full version, including the fork suffix.
+Replace `EXPECTED_SOURCE_URL` with the pinned HTTPS archive or wheel URL
+before its hash fragment. Copy the URL exactly, including `%2B` in a release
+URL. This checks installed metadata. Verify the wheel digest separately
+against `uv.lock` and the release manifest.
+
+For a wheel installed from disk, verify the local file's SHA-256 against
+the manifest before installation. Its recorded `file:` URL can differ from
+the download URL, and installers can encode the same local path differently.
+For example, `uv` can record a literal `+` where `Path.as_uri()` writes `%2B`.
 
 ```sh
 python - <<'PY'
@@ -101,15 +113,18 @@ from importlib.metadata import distribution
 
 expected = "EXPECTED_SOURCE_URL"
 package = distribution("openai-chatkit")
+if package.version != "EXPECTED_VERSION":
+    raise SystemExit(f"Unexpected openai-chatkit version {package.version}.")
+
 metadata = package.read_text("direct_url.json")
 if metadata is None:
     raise SystemExit("The installed package has no recorded direct source URL.")
 
 installed = json.loads(metadata)["url"]
 if installed != expected:
-    raise SystemExit(f"Expected {expected}, found {installed}.")
+    raise SystemExit("The installed source URL differs from the expected URL.")
 
-print(f"openai-chatkit {package.version} installed from {installed}")
+print(f"openai-chatkit {package.version} matches the expected source URL.")
 PY
 ```
 
@@ -117,12 +132,11 @@ PY
 
 1. Follow the live route or alias to each serving revision. Record the
    resolved artifact, such as the image digest.
-2. Run the verification snippet with the app's Python interpreter inside
-   that exact artifact. You can inspect a matching container image offline
-   without starting the service. Compare the installed version and recorded
-   source URL with the release you intended to deploy. If the package was
-   installed from a wheel or an index, look for the source commit in the
-   build provenance tied to the resolved artifact.
+2. For a direct GitHub install, run the verification snippet with the app's
+   Python interpreter inside that exact artifact. You can inspect a matching
+   container image offline without starting the service. For an index or
+   locally copied wheel, the metadata may omit the original URL. Verify
+   the digest and source commit against the build record for that artifact.
 3. Record the revision, artifact digest, package version, and source commit
    together. A lockfile records the intended build input. An image tag can
    move. The resolved artifact and its installed metadata establish what is

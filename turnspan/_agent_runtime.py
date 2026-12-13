@@ -21,6 +21,7 @@ from ._agent_output import _CHAT_COMPLETIONS_PLACEHOLDER_ID
 from ._agent_stream import (
     _CONTINUATION_ITEMS,
     _DEFAULT_RESPONSE_STREAM_CONVERTER,
+    sdk_call,
     stream_agent_response,
 )
 from ._openai_continuation import (
@@ -28,11 +29,13 @@ from ._openai_continuation import (
     _apply_browser_output,
     prepare_client_tool_run,
 )
-from ._responses_policy import ResponsesPolicy
+from ._request import failure_stage
+from ._responses_policy import ResponsesPolicy, validate_reviewed_text
 from .agent_input import InputConverter
 from .agents import AgentContext, ResponseStreamConverter
-from .errors import InvalidOperationError
-from .events import ThreadItemDoneEvent
+from .diagnostics import Stage
+from .errors import ConfigurationError, InvalidOperationError
+from .events import ThreadItemAddedEvent, ThreadItemDoneEvent
 from .memory import HistoryBoundary, ModelHistory
 from .models import AssistantMessageItem
 from .store import ThreadStore
@@ -72,15 +75,16 @@ class _AgentRuntime[TContext]:
 
     def __post_init__(self) -> None:
         if self.delivery not in ("streaming", "reviewed_text"):
-            raise ValueError("Unknown delivery policy.")
+            raise ConfigurationError("Unknown delivery policy.")
         if self.memory not in ("local", "responses"):
-            raise ValueError("Unknown model memory policy.")
+            raise ConfigurationError("Unknown model memory policy.")
         if self.max_exchanges is not None and self.max_exchanges < 1:
-            raise ValueError("max_exchanges must be positive.")
+            raise ConfigurationError("max_exchanges must be positive.")
         if self.client_tool_continuation not in ("local", "responses"):
-            raise ValueError("Unknown client tool continuation policy.")
+            raise ConfigurationError("Unknown client tool continuation policy.")
         if self.memory == "responses" and self.max_exchanges is not None:
-            raise ValueError("A local exchange limit requires local memory.")
+            raise ConfigurationError("A local exchange limit requires local memory.")
+        self.validate_delivery(self.delivery)
         if self.memory == "responses" or self.client_tool_continuation == "responses":
             config = self.run_config or RunConfig()
             policy = ResponsesPolicy(config)
@@ -92,6 +96,26 @@ class _AgentRuntime[TContext]:
                 "run_config",
                 replace(config, model_settings=replace(settings, store=True)),
             )
+
+    def validate_delivery(
+        self, delivery: Literal["streaming", "reviewed_text"]
+    ) -> None:
+        if delivery == "reviewed_text":
+            if (
+                self.memory == "responses"
+                or self.client_tool_continuation == "responses"
+            ):
+                raise ConfigurationError(
+                    "Reviewed text delivery requires local memory and local client tool continuation."
+                )
+            validate_reviewed_text(self.agent, self.run_config)
+
+    def converter(self, context: TContext) -> InputConverter:
+        return (
+            self.input_converter(context)
+            if self.input_converter is not None
+            else InputConverter()
+        )
 
     async def _new_run_input(
         self, store: ThreadStore[TContext], turn: Turn[TContext]
@@ -123,32 +147,32 @@ class _AgentRuntime[TContext]:
         else:
             if isinstance(trigger, ActionPromptTurn):
                 new_items = [{"role": "user", "content": trigger.text}]
+            elif isinstance(trigger, RetryTurn):
+                new_items = trigger.model_input
             else:
-                if isinstance(trigger, (UserMessageTurn, RetryTurn)):
+                if isinstance(trigger, UserMessageTurn):
                     item = trigger.message
                 elif isinstance(trigger, StructuredInputTurn):
                     item = trigger.item
                 else:
                     raise InvalidOperationError("Expected an agent input.")
-                converter = (
-                    self.input_converter(turn.context)
-                    if self.input_converter is not None
-                    else InputConverter()
-                )
-                new_items = await converter.convert(item)
+                with failure_stage(Stage.CONVERT_INPUT):
+                    new_items = await self.converter(turn.context).convert(item)
             if self.memory == "responses":
-                parent = await store.load_model_history(
-                    turn.thread.id, turn.id, turn.context, max_exchanges=0
-                )
+                with failure_stage(Stage.LOAD_MODEL_HISTORY):
+                    parent = await store.load_model_history(
+                        turn.thread.id, turn.id, turn.context, max_exchanges=0
+                    )
                 if parent.response_id is not None:
                     return {
                         "input": new_items,
                         "previous_response_id": parent.response_id,
                     }, HistoryBoundary()
 
-        parent = await store.load_model_history(
-            turn.thread.id, turn.id, turn.context, max_exchanges=self.max_exchanges
-        )
+        with failure_stage(Stage.LOAD_MODEL_HISTORY):
+            parent = await store.load_model_history(
+                turn.thread.id, turn.id, turn.context, max_exchanges=self.max_exchanges
+            )
         previous = cast(list[ResponseInputItemParam], parent.items)
         return {"input": previous + new_items}, HistoryBoundary.for_input(previous)
 
@@ -178,30 +202,34 @@ class _AgentRuntime[TContext]:
                 raise InvalidOperationError(
                     "This approval predates native model history."
                 )
-            state = await restore_approval_checkpoint(
-                self.agent, context, checkpoint, turn.input.decisions
-            )
+            with failure_stage(Stage.VERIFY_CHECKPOINT):
+                state = await restore_approval_checkpoint(
+                    self.agent, context, checkpoint, turn.input.decisions
+                )
             boundary = checkpoint.history_boundary
-            result = Runner.run_streamed(
-                self.agent,
-                state,
-                run_config=self.run_config,
-                hooks=self._responses_policy,
-            )
+            with failure_stage(Stage.RUN_AGENT), sdk_call():
+                result = Runner.run_streamed(
+                    self.agent,
+                    state,
+                    run_config=self.run_config,
+                    hooks=self._responses_policy,
+                )
         else:
             if isinstance(turn.input, ClientToolTurn) and delivery != "streaming":
                 raise InvalidOperationError(
                     "Reviewed text delivery cannot continue a browser tool request."
                 )
             run_input, boundary = await self._new_run_input(store, turn)
-            result = Runner.run_streamed(
-                self.agent,
-                context=context,
-                run_config=self.run_config,
-                hooks=self._responses_policy,
-                **run_input,
-            )
+            with failure_stage(Stage.RUN_AGENT), sdk_call():
+                result = Runner.run_streamed(
+                    self.agent,
+                    context=context,
+                    run_config=self.run_config,
+                    hooks=self._responses_policy,
+                    **run_input,
+                )
 
+        @failure_stage(Stage.NORMALIZE_MODEL_EXCHANGE)
         def native_exchange() -> ModelHistory:
             normalized = _CONTINUATION_ITEMS.validate_python(
                 result.to_input_list(mode="normalized"), strict=True
@@ -225,15 +253,25 @@ class _AgentRuntime[TContext]:
                 turn_id=turn.id,
             )
         ) as events:
-            async for event in events:
-                if pending_reply is not None:
+            while True:
+                with failure_stage(Stage.RUN_AGENT):
+                    event = await anext(events, None)
+                if event is None:
+                    break
+                # Queued tool events can trail the final answer. Release an
+                # intermediate reply before the next assistant message or pause.
+                if pending_reply is not None and (
+                    isinstance(event, (ApprovalRequired, ClientToolRequest))
+                    or (
+                        isinstance(event, (ThreadItemAddedEvent, ThreadItemDoneEvent))
+                        and isinstance(event.item, AssistantMessageItem)
+                    )
+                ):
                     yield ThreadItemDoneEvent(item=pending_reply)
                     pending_reply = None
                 if isinstance(event, ThreadItemDoneEvent) and isinstance(
                     event.item, AssistantMessageItem
                 ):
-                    # Deltas have already streamed. Hold only the item's done
-                    # until we know whether another event or the SDK's end follows.
                     pending_reply = event.item
                     continue
                 if isinstance(event, ApprovalRequired):
@@ -261,6 +299,8 @@ class _AgentRuntime[TContext]:
                 finish_turn=not isinstance(turn.input, ActionPromptTurn),
             )
             return
-        await store.stage_model_exchange(
-            turn.thread.id, turn.id, native_exchange(), turn.context
-        )
+        exchange = native_exchange()
+        with failure_stage(Stage.STAGE_MODEL_EXCHANGE):
+            await store.stage_model_exchange(
+                turn.thread.id, turn.id, exchange, turn.context
+            )

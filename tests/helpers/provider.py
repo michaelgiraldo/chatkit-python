@@ -11,6 +11,7 @@ from openai import AsyncOpenAI
 def responses_stream(
     turn: int,
     *,
+    model: str = "gpt-6-luna",
     initial_phase: Literal["commentary", "final_answer"] | None = None,
     phase: Literal["commentary", "final_answer"] | None = None,
 ) -> str:
@@ -34,7 +35,7 @@ def responses_stream(
     response = {
         "id": f"resp_{turn}",
         "created_at": 1,
-        "model": "gpt-6-luna",
+        "model": model,
         "object": "response",
         "output": [item],
         "parallel_tool_calls": True,

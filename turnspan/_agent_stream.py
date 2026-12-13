@@ -2,15 +2,19 @@
 
 import asyncio
 from collections import defaultdict
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
-from contextlib import aclosing
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
+from contextlib import aclosing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
 from agents import (
     InputGuardrailTripwireTriggered,
+    MCPToolCancellationError,
     MessageOutputItem,
+    ModelBehaviorError,
+    ModelRefusalError,
+    ModelTimeoutError,
     OutputGuardrailTripwireTriggered,
     RawResponsesStreamEvent,
     RunResultStreaming,
@@ -18,6 +22,7 @@ from agents import (
     ToolCallOutputItem,
     ToolInputGuardrailTripwireTriggered,
     ToolOutputGuardrailTripwireTriggered,
+    ToolTimeoutError,
 )
 from openai.types.responses import ResponseFunctionToolCall
 from pydantic import (
@@ -34,6 +39,8 @@ from ._openai_continuation import (
     ResponsesContinuation,
     encode_continuation,
 )
+from ._recovery import PublicStreamFailure, ReportedFailure
+from ._request import failure_stage
 from ._stream import _close_stream
 from ._web_search import _WebSearchProgress
 from .agents import (
@@ -42,7 +49,8 @@ from .agents import (
     ResponseStreamConverter,
     _ClientToolRequest,
 )
-from .errors import BaseStreamError, ErrorCode, StreamError
+from .diagnostics import Stage
+from .errors import ConfigurationError, CustomStreamError, ErrorCode, StreamError
 from .events import (
     ThreadItemAddedEvent,
     ThreadItemDoneEvent,
@@ -166,14 +174,28 @@ def _capture_model_continuation(
     )
 
 
+@contextmanager
+def sdk_call() -> Iterator[None]:
+    """Use only explicit SDK signals. A plain timeout could be any callback."""
+    try:
+        yield
+    except ModelBehaviorError, ModelRefusalError, ModelTimeoutError:
+        with failure_stage(Stage.AGENT_MODEL):
+            raise
+    except ToolTimeoutError, MCPToolCancellationError:
+        with failure_stage(Stage.AGENT_TOOL):
+            raise
+
+
 async def _merge_generators[T1, T2](
     a: AsyncIterator[T1],
     b: AsyncIterator[T2],
     *,
-    on_abort: Callable[[], None] | None = None,
+    on_abort: Callable[[BaseException], None] | None = None,
 ) -> AsyncGenerator[T1 | T2]:
     async def read(source: AsyncIterator[T1 | T2]) -> T1 | T2:
-        return await anext(source)
+        with sdk_call():
+            return await anext(source)
 
     pending_tasks: dict[asyncio.Task[T1 | T2], AsyncIterator[T1 | T2]] = {
         asyncio.create_task(read(a), name="chatkit-agent-event"): a,
@@ -207,9 +229,9 @@ async def _merge_generators[T1, T2](
                 pending_tasks[
                     asyncio.create_task(read(source), name=task.get_name())
                 ] = source
-    except BaseException:
+    except BaseException as error:
         if on_abort is not None:
-            on_abort()
+            on_abort(error)
         raise
     finally:
         for task in pending_tasks:
@@ -272,7 +294,9 @@ def _reviewed_text_message(
 ) -> AssistantMessageItem | None:
     text = result.final_output
     if not result.is_complete or not isinstance(text, str):
-        raise ValueError("Reviewed text delivery requires a completed string output.")
+        raise ConfigurationError(
+            "Reviewed text delivery requires a completed string output."
+        )
     checks = result.output_guardrail_results
     if not checks or not all(
         check.agent is result.last_agent
@@ -280,7 +304,7 @@ def _reviewed_text_message(
         and not check.output.tripwire_triggered
         for check in checks
     ):
-        raise ValueError(
+        raise ConfigurationError(
             "Reviewed text delivery requires a passed output guardrail for the final text."
         )
 
@@ -337,10 +361,18 @@ async def stream_agent_response(
         An async iterator that yields thread stream events representing the run result.
     """
     queue_iterator = _AsyncQueueIterator(context._events)
-    model_events = aiter(result.stream_events())
     cancel_requested = False
 
-    def cancel_run() -> None:
+    def report_cleanup(
+        stage: Stage, error: BaseException, primary: BaseException
+    ) -> None:
+        # Intentional app messages have no diagnostic to link to.
+        parent = (
+            None if isinstance(primary, (CustomStreamError, StreamError)) else primary
+        )
+        log_failure(stage, error, turn_id=turn_id, parent=parent)
+
+    def cancel_run(primary: BaseException) -> None:
         nonlocal cancel_requested
         if cancel_requested or result.is_complete:
             return
@@ -348,13 +380,18 @@ async def stream_agent_response(
         try:
             result.cancel()
         except (Exception, asyncio.CancelledError) as error:
-            log_failure("cancel_agent_run", error, turn_id=turn_id)
+            report_cleanup(Stage.CANCEL_AGENT_RUN, error, primary)
 
-    merged_events = _merge_generators(model_events, queue_iterator, on_abort=cancel_run)
-    cleanup_streams: tuple[AsyncIterator, ...] = (merged_events, model_events)
+    cleanup_streams: tuple[AsyncIterator, ...] = ()
     reviewed_phases: dict[str, AssistantMessagePhase] = {}
     produced_items: set[str] = set()
     try:
+        with sdk_call():
+            model_events = aiter(result.stream_events())
+        merged_events = _merge_generators(
+            model_events, queue_iterator, on_abort=cancel_run
+        )
+        cleanup_streams = (merged_events, model_events)
         if delivery == "reviewed_text":
             # SDK guardrails check the final output, not every event emitted on the way.
             # Consume both sources without exposing or retaining their candidate events.
@@ -375,15 +412,17 @@ async def stream_agent_response(
         # The merge has drained. If the final close itself fails, propagate it
         # without closing the same producer a second time.
         cleanup_streams = ()
-        await _close_stream(model_events)
+        with failure_stage(Stage.CLOSE_AGENT_STREAM):
+            await _close_stream(model_events)
         # The SDK ends its iterator normally if its own run task was cancelled.
         # A cancelled browser read has already exited through the exception path.
         if result.run_loop_task is not None and result.run_loop_task.done():
             try:
-                result.run_loop_task.result()
+                with sdk_call():
+                    result.run_loop_task.result()
             except asyncio.CancelledError as error:
-                log_failure("run_agent", error, turn_id=turn_id)
-                raise StreamError(ErrorCode.STREAM_ERROR) from None
+                log_failure(Stage.RUN_AGENT, error, turn_id=turn_id)
+                raise ReportedFailure(error) from None
         if result.interruptions:
             if context._client_tool_request is not None:
                 raise ValueError("A paused run cannot also hand off a browser tool.")
@@ -394,7 +433,8 @@ async def stream_agent_response(
                 raise ValueError(
                     "Reviewed text delivery cannot issue a browser tool request."
                 )
-            message = _reviewed_text_message(context, result, reviewed_phases)
+            with failure_stage(Stage.VALIDATE_POLICY):
+                message = _reviewed_text_message(context, result, reviewed_phases)
             if message is not None:
                 yield ThreadItemDoneEvent(item=message)
             return
@@ -411,13 +451,13 @@ async def stream_agent_response(
                 model_continuation=_capture_model_continuation(request, result),
             )
     except BaseException as error:
-        cancel_run()
+        cancel_run(error)
         context._events.shutdown(immediate=True)
         for stream in cleanup_streams:
             try:
                 await _close_stream(stream)
             except (Exception, asyncio.CancelledError) as cleanup_error:
-                log_failure("close_agent_stream", cleanup_error, turn_id=turn_id)
+                report_cleanup(Stage.CLOSE_AGENT_STREAM, cleanup_error, error)
         if isinstance(
             error,
             (
@@ -428,11 +468,14 @@ async def stream_agent_response(
             ),
         ):
             raise _RejectedAgentOutput(error, produced_items) from error
-        if delivery == "reviewed_text" and isinstance(error, BaseStreamError):
-            # Error messages from checks and provider callbacks can contain the candidate.
-            raise StreamError(
-                ErrorCode.STREAM_ERROR, allow_retry=error.allow_retry
-            ) from None
+        if isinstance(error, (CustomStreamError, StreamError)):
+            # A guardrail or provider callback can include the unreviewed candidate.
+            public = (
+                StreamError(ErrorCode.STREAM_ERROR, allow_retry=error.allow_retry)
+                if delivery == "reviewed_text"
+                else error
+            )
+            raise PublicStreamFailure(public) from None
         raise
 
 

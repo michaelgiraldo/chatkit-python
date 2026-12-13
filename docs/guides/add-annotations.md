@@ -1,6 +1,8 @@
 # Add annotations in assistant messages
 
-ChatKit renders clickable inline citations when assistant text includes `annotations` and rolls every reference into a collapsed **Sources** list beneath each message. The agent can emit citations directly, and an application converter can attach display metadata.
+Use annotations to surface a source alongside assistant text. Turnspan
+converts citations during streaming. ChatKit displays them inline and in
+the message's **Sources** list.
 
 ## Use model-emitted citations
 
@@ -8,22 +10,26 @@ A Turnspan server configured with a native Responses agent converts
 `file_citation`, `container_file_citation`, and `url_citation` annotations
 into ChatKit `Annotation` objects and attaches them to streamed message content.
 
-Provide the model with citable evidence via tools to receive citation annotations, most commonly:
+Connect a tool that supplies sources the model can cite.
 
 - `FileSearchTool` for uploaded documents (emits `file_citation`)
 - `WebSearchTool` for live URLs (emits `url_citation`)
 
-Use the default streaming delivery to forward these annotations. The `reviewed_text` delivery mode publishes the final text without annotations.
+Use the default streaming delivery to forward these annotations. The
+`reviewed_text` delivery mode publishes the final text without annotations.
 
 ### Customize how citations are converted
 
-Sometimes the default rendering for model-emitted citations is not very helpful. For example, file citations may not include enough metadata for ChatKit to show a meaningful default title or description. You can pass a custom [`ResponseStreamConverter`](../api/turnspan/agents.md#response-conversion) and override:
+To add display metadata, subclass
+[`ResponseStreamConverter`](../api/turnspan/agents.md#response-conversion)
+and override the method for each citation type you need.
 
 - `file_citation_to_annotation`
 - `container_file_citation_to_annotation`
 - `url_citation_to_annotation`
 
-Here is a minimal example that enriches file citations with a more helpful title/description using an internal mapping:
+This example adds a title and description from an app-owned file lookup.
+Use metadata suitable for every caller who shares this converter.
 
 ```python
 from turnspan.agents import ResponseStreamConverter
@@ -35,9 +41,9 @@ class MyResponseStreamConverter(ResponseStreamConverter):
         super().__init__()
         self._file_lookup = file_lookup
 
-    async def file_citation_to_annotation(self, citation) -> Annotation | None:
-        info = self._file_lookup.get(citation.file_id, {})
-        filename = info.get("filename") or citation.filename
+    async def file_citation_to_annotation(self, file_citation) -> Annotation | None:
+        info = self._file_lookup.get(file_citation.file_id, {})
+        filename = info.get("filename") or file_citation.filename
         if not filename:
             return None
 
@@ -47,7 +53,7 @@ class MyResponseStreamConverter(ResponseStreamConverter):
                 title=info.get("title") or filename,
                 description=info.get("description"),
             ),
-            index=citation.index,
+            index=file_citation.index,
         )
 
 
@@ -70,19 +76,18 @@ from turnspan.server import Server
 server = Server(agent, store=store, stream_converter=converter)
 ```
 
-You can also return an `EntitySource` instead of a `FileSource` to control the inline label, handle clicks, and customize the popover preview. For more on entity annotations (including `interactive` click/preview hooks), see [Annotating with custom entities](#annotating-with-custom-entities) below.
-
-
 ## Annotating with custom entities
 
-You can attach `EntitySource` items as annotations to show entity references inline in assistant text and in the **Sources** list below the message.
+Return an annotation with an `EntitySource` to link a citation to an object
+in your app. Install `EntityCitations()` as the server's `stream_converter`
+to use the example below.
 
-Entity annotations support a few UI-focused fields:
-
-- `icon`: Controls the icon shown for the entity in the default inline/hover UI.
-- `label`: Customizes what's shown in the default entity hover header (when you are not rendering a custom preview).
-- `inline_label`: Shows a label inline instead of an icon.
-- `interactive=True`: Wires the annotation to client-side callbacks (`ChatKitOptions.entities.onClick` and `ChatKitOptions.entities.onRequestPreview`).
+| Field | What it controls |
+| --- | --- |
+| `icon` | The default inline and hover icon |
+| `label` | The default hover header |
+| `inline_label` | Text in place of the inline icon |
+| `interactive=True` | Click and preview callbacks |
 
 ```python
 from turnspan.agents import ResponseStreamConverter
@@ -90,9 +95,9 @@ from turnspan.models import Annotation, EntitySource
 
 
 class EntityCitations(ResponseStreamConverter):
-    async def file_citation_to_annotation(self, citation):
-        if citation.file_id != "file_123":
-            return await super().file_citation_to_annotation(citation)
+    async def file_citation_to_annotation(self, file_citation):
+        if file_citation.file_id != "file_123":
+            return await super().file_citation_to_annotation(file_citation)
         return Annotation(
             source=EntitySource(
                 id="product_123",
@@ -102,7 +107,7 @@ class EntityCitations(ResponseStreamConverter):
                 interactive=True,
                 data={"href": "/products/123"},
             ),
-            index=citation.index,
+            index=file_citation.index,
         )
 ```
 

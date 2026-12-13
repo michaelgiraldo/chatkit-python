@@ -1,16 +1,13 @@
 # Let users pick tools and models
 
-This guide shows how to expose a tool menu and model picker in the composer UI, read the user’s choices as inference options on the server, and select an authorized agent configuration for the request.
-
-At a high level:
-
-- `composer.tools` controls which tools appear in the composer tool menu (the plus button).
-- `composer.models` controls which models appear in the model picker in the composer below the text input.
-- The selected tool and model arrive as inference options on the submitted message.
+ChatKit's composer lets users request a tool or model. Turnspan saves those
+choices with the message. Your app must authorize and route them. Without
+app routing, the server runs its configured agent for every selection.
 
 ## Configure tools in the composer
 
-Configure the tools that should appear in the composer tool menu when you initialize ChatKit on the client:
+Set `composer.tools` to populate the tool menu. Each entry needs a stable
+ID so the server can recognize the selection.
 
 ```ts
 const chatkit = useChatKit({
@@ -35,8 +32,6 @@ const chatkit = useChatKit({
 });
 ```
 
-Each entry defines a user-facing label/shortLabel and a stable `id` you’ll use on the server to decide how to handle the turn.
-
 To add browser-handled slash commands to the composer, configure the
 top-level [`commands` option](https://openai.github.io/chatkit-js/api/openai/chatkit/type-aliases/chatkitoptions/#commands).
 Its `onSearch` and `onSelect` callbacks run in the frontend.
@@ -44,8 +39,10 @@ Its `onSearch` and `onSelect` callbacks run in the frontend.
 ## Configure the model picker in the composer
 
 Choose the model IDs your app supports and mark one as the default. This
-example offers GPT-6 Luna and GPT-6.2 Sol.
-[OpenAI model selection](https://developers.openai.com/api/docs/guides/model-selection)
+example offers GPT-6 Luna for focused tasks, GPT-6.2 Sol for everyday work
+and GPT-6.3 Astra for complex reasoning. Use the
+[model selection guide](https://developers.openai.com/api/docs/guides/model-selection)
+to choose options for your workload.
 
 ```ts
 const chatkit = useChatKit({
@@ -61,19 +58,25 @@ const chatkit = useChatKit({
         id: "gpt-6.2-sol",
         label: "GPT-6.2 Sol",
       },
+      {
+        id: "gpt-6.3-astra",
+        label: "GPT-6.3 Astra",
+      },
     ],
   },
 });
 ```
 
-The selected model id flows through to your server so you can route requests to the right underlying model or configuration.
-
 ## Apply model and tool choices in your app
 
-Read the selected model from `inference_options.model` and the selected
-tool from `inference_options.tool_choice.id` when each is present. Validate
-both against the models and tools the authenticated user may use. An app can keep a server per approved agent configuration,
-sharing the same scoped store, and select it after parsing an incoming request.
-Persist the selected configuration with the thread when a later retry or approval
-must use the same tools. Configure each agent's model, tool list and handoffs
-using the Agents SDK. Turnspan's default server runs its configured agent.
+1. For `threads.create` and `threads.add_user_message`, read
+   `request.params.input.inference_options` on the [parsed request](../api/turnspan/protocol.md).
+   Both `model` and `tool_choice` can be absent. Read `tool_choice.id` only
+   when a tool was selected.
+2. Check the requested model and tool together against the caller's allowed
+   configurations. Choose an authorized default for omitted choices.
+3. Route the request to a server with the corresponding Agents SDK agent,
+   model, tools, and handoffs. These servers can share a scoped store.
+4. Record the configuration for the originating message or turn. A retry,
+   review, or browser tool callback may arrive after a restart without a new
+   composer selection. Recheck permissions before using the saved choice.

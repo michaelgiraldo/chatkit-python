@@ -25,6 +25,7 @@ from playwright.async_api import Page, async_playwright, expect  # pyright: igno
 from docs.examples.demo_app import DemoContext, create_example_app
 from docs.examples.loopback_server import serve_loopback
 from turnspan.agents import AgentContext
+from turnspan.diagnostics import Diagnostic
 from turnspan.server import Server
 from turnspan.sqlite import SQLiteThreadStore
 from turnspan.turns import TurnOutcome, TurnState
@@ -340,12 +341,62 @@ async def _delete_thread(
     await expect(row).to_have_count(0)
 
 
+async def check_browser_error(database: Path, page: Page) -> None:
+    """A visitor can give support the same reference the observer received."""
+    reports: list[Diagnostic] = []
+
+    async def unavailable(_):
+        raise TimeoutError("synthetic private provider input")
+
+    model = ScriptedModel([ModelStep(responder=unavailable)])
+    server = Server[DemoContext](
+        Agent(name="Test", model=model),
+        store=SQLiteThreadStore[DemoContext](database),
+        on_diagnostic=reports.append,
+        run_config=RunConfig(tracing_disabled=True),
+    )
+    app = create_example_app(lambda _: server, lambda _: DemoContext())
+
+    @app.get("/")
+    async def index() -> HTMLResponse:
+        return HTMLResponse(_PAGE)
+
+    async with serve_loopback(app) as url:
+        await page.goto(url)
+        frame = page.frame_locator('iframe[name="chatkit"]')
+        composer = frame.get_by_role("textbox", name="Message the AI")
+        await composer.fill("Show the recovery instruction")
+        async with page.expect_response(
+            lambda response: (
+                response.url == f"{url}/chatkit"
+                and response.request.method == "POST"
+                and response.request.post_data_json.get("type") == "threads.create"
+            )
+        ) as pending:
+            await composer.press("Enter")
+        response = await pending.value
+        await response.finished()
+        (report,) = reports
+        reference = response.headers["x-request-id"]
+        assert reference == report.request_id and report.stage == "run_agent"
+        await expect(frame.get_by_text(f"Reference {reference}")).to_be_visible(
+            timeout=10000
+        )
+        await expect(
+            frame.get_by_text("synthetic private provider input")
+        ).to_have_count(0)
+        assert len(model.calls) == 1
+
+
 async def main() -> None:
     with TemporaryDirectory(prefix="turnspan-browser-native-") as directory:
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch()
             try:
                 context = await browser.new_context()
+                await check_browser_error(
+                    Path(directory) / "failure.db", await context.new_page()
+                )
                 await check_browser(
                     Path(directory) / "turnspan.db", await context.new_page()
                 )
@@ -356,5 +407,5 @@ async def main() -> None:
 if __name__ == "__main__":
     asyncio.run(main())
     print(
-        "ChatKit native browser journey passed across restarts, competing turns, and deletion."
+        "ChatKit browser passed error correlation, restarts, competing turns, and deletion."
     )

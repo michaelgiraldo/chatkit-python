@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Annotated, Literal, Protocol
 
+from openai.types.responses import ResponseInputItemParam
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .actions import IncomingAction
@@ -126,6 +127,20 @@ class ClientToolRequest:
     model_continuation: ClientToolContinuation | None = field(default=None, repr=False)
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class ToolReview:
+    """Private input for an application's pending tool call formatter.
+
+    The SDK supplies arguments as text when available. Treat them as
+    untrusted and potentially sensitive. Only display an approved summary.
+    """
+
+    agent_name: str
+    tool_name: str | None
+    tool_namespace: str | None
+    arguments: str | None
+
+
 class ApprovalCheckpoint(BaseModel):
     """Server-side record for a paused Agents SDK run."""
 
@@ -229,9 +244,10 @@ class ApprovalTurn:
 
 @dataclass(frozen=True, slots=True)
 class RetryTurn:
-    """A retry from an existing user message after removing later items."""
+    """A retry with input already resolved for this caller before admission."""
 
     message: UserMessageItem
+    model_input: list[ResponseInputItemParam] = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)

@@ -32,8 +32,17 @@ DEFAULT_CONTEXT = RequestContext(user_id="test_user")
 class EventServer[TContext](Server[TContext]):
     """Inject transport events to test the browser adapter independently of inference."""
 
-    def __init__(self, store: ThreadStore[TContext], *, responder=None, **options):
-        super().__init__(Agent(name="Transport fixture"), store=store, **options)
+    def __init__(
+        self,
+        store: ThreadStore[TContext],
+        *,
+        responder=None,
+        agent: Agent | None = None,
+        **options,
+    ):
+        super().__init__(
+            agent or Agent(name="Transport fixture"), store=store, **options
+        )
         self._test_responder = responder
 
     def _run_agent(self, turn: Turn[TContext]) -> AsyncIterator[_RunEvent]:

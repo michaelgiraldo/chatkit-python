@@ -1,21 +1,44 @@
 # Verify and publish a release
 
+The working tree, the committed candidate and the published release can
+differ. Check which one you are testing.
+
+| Source | What it determines | Local check |
+| --- | --- | --- |
+| Working tree | Candidate code, lockfile, examples and API docs | `make check` and `make candidate-check` |
+| Committed `HEAD` | Source of the wheel and generated release notes for a rehearsal | `make release-check` |
+| `stable-release.toml` | Published wheel, install command and manual | `make stable-docs` |
+
 ## Prepare the candidate locally
 
 Review [new upstream changes](upstream.md#review-new-upstream-changes).
-Bump the fork suffix in `pyproject.toml`, run `uv lock`, and add a changelog
-section in [the changelog](../release.md) for the exact version. For a breaking
-release, link from that section to the app's migration guide. The release tool
-uses the section to generate the GitHub release notes and pins its local links
-to the verified commit.
+Run `make dependency-check` with the version of uv used in CI. It checks
+direct minimums against `uv.lock`, previews compatible upgrades, shows newer
+direct releases and checks for known vulnerabilities without changing the lockfile.
 
-1. Run `make check` for formatting, lint, type checks, tests, and docs.
+Review the changelog and test the candidate before adopting an upgrade.
+Set each direct dependency's minimum in `pyproject.toml` to the tested
+version. Update every declaration, including extras and development
+groups, and regenerate `uv.lock` in the same commit. Keep the upper bound
+unless you have tested the next series. Review the Python minimum separately.
+
+Bump the `+turnspan.N` suffix in `pyproject.toml` and run `uv lock`.
+Add one [changelog section](../release.md) with the exact package version.
+Follow the existing level-two heading format. Use level-three headings
+within the release and link to the migration guide for breaking changes.
+The release tool stops at the next level-two heading and pins relative
+links to the verified commit.
+
+1. Run `make check` for formatting, lint, type checks, tests and docs.
+   Run `make stable-docs` separately to check the existing public manual.
 2. Run `make candidate-check` to exercise a wheel built from the working
-   tree on Python 3.14 and 3.15.
+   tree on Python 3.14 and 3.15. PR and main CI run the same check.
 3. Install Chromium with `make browser-install` and commit the candidate.
-   Run `make release-check` to build from that commit and exercise the official
-   ChatKit browser. Set `RELEASE_OUTPUT_DIR` to a new directory to keep the
-   local wheel, manifest, and notes.
+   Run `make release-check` to build from that commit and exercise the ChatKit
+   web component in Chromium. Set `RELEASE_OUTPUT_DIR` to a new directory to
+   keep the local wheel, manifest and notes. Uncommitted edits are excluded.
+4. Read the generated notes. Check the install command, migration link and
+   test matrix. Repeat the rehearsal after any fixes.
 
 Python 3.14 is the library minimum. Hosted CI and release verification ask
 `actions/setup-python` for the latest available patch in each tested Python
@@ -23,16 +46,38 @@ series and tell `uv` to use those interpreters. For a local rehearsal, check
 the Python versions printed in the wheel verification table. They reflect
 the interpreters `uv` found on your machine.
 
-When changing the Agents SDK range, test the supported minimum and the newest
-supported release. CI exercises the lockfile and the declared SDK minimums.
-Use `make sdk-check AGENTS_VERSION=VERSION` for the integration tests or add
-`FULL=1` for the complete suite.
+CI runs `make sdk-min-check` on both Python versions. It checks each direct
+requirement against the lockfile independently, even when multiple extras
+use the same package. It then tests the runtime minimums with all extras
+together and treats deprecation warnings as errors.
+
+Use `make sdk-check AGENTS_VERSION=VERSION` to test a candidate SDK against
+streaming, handoffs, model history, retries and approvals. Add `FULL=1`
+for the complete suite.
+
+### Verify SQLite upgrades
+
+Candidate and release checks download the published Turnspan 15 wheel and
+verify its SHA-256 before installation. On each Python version, a separate
+process uses that wheel to create a disposable schema 2 database. The
+candidate opens it and checks schema 3, database integrity and user
+isolation. It retries an earlier message with private tool history and
+resumes pending and accepted approvals in both delivery modes.
+
+Keep the schema 2 writer and digest pinned in `scripts/check-release.py`
+when updating `stable-release.toml`. A future schema change needs a new
+upgrade case. Rehearse each app's [database upgrade](../migrations/15-to-16.md#upgrade-a-sqlite-database)
+on a backup before deploying.
 
 ## Verify the merged commit
 
-Open a PR to `main`, wait for CI, and merge it. When CI passes on the
-resulting commit on `main`, run **Verify Turnspan release** using its full
-40-character SHA in place of `COMMIT_SHA`.
+Open a PR to `main`, wait for CI and merge it. Record the resulting commit
+on `main`. The workflow checks that this commit is reachable from `main` and
+that its most recent push or manually triggered CI run on `main` passed.
+A passing PR run alone cannot satisfy that check.
+
+Run **Verify Turnspan release** using the merged commit's full 40-character
+lowercase SHA in place of `COMMIT_SHA`.
 
 ```sh
 gh workflow run turnspan-release.yml --repo michaelgiraldo/chatkit-python \
@@ -41,14 +86,19 @@ gh workflow run turnspan-release.yml --repo michaelgiraldo/chatkit-python \
 
 The workflow builds one wheel from the verified commit and tests it on both
 Python versions. Checks include imports, app routes, attachments, browser
-tools, saved approvals, and restart and retry in the official browser. If the
-release tag already points to a different commit, bump the version first.
+tools, saved approvals and recovery after a restart. The Turnspan 16
+consumer also installs the `opentelemetry` extra to test span events and
+simulates failures in storage, agent execution and HTTP delivery. The
+public FastAPI and SQLite install command stays the same. The Chromium tests
+also match the error reference shown to a visitor with the response header
+and application report. If the release tag already points to a different
+commit, prepare a new version and verify its merged commit.
 
 ## Publish the verified wheel
 
-After verification passes, use its GitHub Actions run ID in place of
-`RUN_ID`. Download the bundle into a fresh directory, then verify it against
-the same SHA. The manifest records the source commit, passing CI run, wheel
+Publish the bundle from the successful GitHub Actions verification run.
+Use its run ID in place of `RUN_ID`. Download the bundle into a fresh
+directory, then verify it against the same SHA. The manifest records the source commit, passing CI run, wheel
 digest, and SDK versions used by each Python consumer.
 
 ```sh
@@ -73,7 +123,9 @@ Review the GitHub draft and publish it when ready.
 
 ## Update the stable install links
 
-After publication, open a separate PR. Use the manifest's package version
+After publication, the latest release link can lead to a newer wheel than
+the manual describes. Open a separate PR to advance the stable record.
+Use the manifest's package version
 (without the tag's leading `v`) in place of `PACKAGE_VERSION`.
 
 ```sh
@@ -83,9 +135,11 @@ make stable-install-check EXPECTED_SHA=COMMIT_SHA
 
 Both commands check the public tag and wheel digest. Commit the updated
 `stable-release.toml`. Run `make stable-docs` to build the public manual
-into `build/stable-docs/` from the pinned commit. The manual generates its
-install command from the stable record, while the README links to the
-latest GitHub release.
+into `build/stable-docs/`. The guides, examples and API reference come
+from the pinned commit. The build shares the current README introduction,
+generates the install command from the stable record and adds the matching
+checkout instructions to the quickstart. Keep the shared introduction
+accurate for the published version.
 
 Follow the generated quickstart and install command. Check that the server
 reference matches the installed wheel and that the changelog links to the

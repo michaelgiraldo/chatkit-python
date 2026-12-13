@@ -6,16 +6,29 @@ already implements the contract.
 
 ## Store threads, turns, and model history
 
-Implement `ThreadStore` to persist threads, turn state, and transcript
-items. Add `claim_pending_item` for forms, `claim_client_tool` for browser
-callbacks, `truncate_after` for retries, and `delete_thread` for thread
-deletion when the app uses those features. Override `generate_thread_id`
-and `generate_item_id` if you need external or deterministic identifiers.
+Subclass `ThreadStore` to persist threads, turn state, transcript items and
+private model exchanges. Override `generate_thread_id` and `generate_item_id`
+if you need external or deterministic identifiers. Import the exceptions
+below from [`turnspan.errors`](../api/turnspan/errors.md).
+
+| To support | Add to the base store |
+| --- | --- |
+| [Forms and retries](#claim-forms-and-retry-messages) | `claim_pending_item` for forms, `load_retry_target` and `begin_retry` for retries |
+| [File uploads](#bind-attachments-to-messages) | `AttachmentRecordStore` |
+| [Browser tools](#implement-the-client-tool-lifecycle) | `ClientToolThreadStore` |
+| [Human approvals](#store-pending-tool-approvals) | `ApprovalThreadStore` |
+| Widget edits | `load_widget_for_action` and `replace_widget_if_current` |
+| Thread deletion | `delete_thread` |
 
 Keep private model exchanges outside the transcript. Use `load_model_history`
-to read the authorized predecessor of a running turn. Stage new exchanges
-privately with `stage_model_exchange` and discard them on failure,
-cancellation, or supersession. [Model memory](../concepts/model-memory.md)
+to read the authorized predecessor of a running turn. Return whole committed
+exchanges in order from the latest history reset, honoring `max_exchanges`.
+A store request for zero exchanges returns only the last stored Responses ID.
+See [model memory](../concepts/model-memory.md).
+
+Keep exchanges passed to `stage_model_exchange` private until the turn
+finishes successfully. Discard staged data on failure, cancellation, or
+supersession.
 
 Use `patch_thread` to update saved fields. Yield the result of
 `Server.update_thread` when a connected client should see an edit. For
@@ -43,6 +56,12 @@ network calls outside the transaction. Pass `turn.id` to app-managed store
 writes that belong to the response. A transient event already in flight can
 still reach the browser while a newer turn takes ownership.
 
+Raise `turnspan.errors.TurnSupersededError` when `start_turn`,
+`require_current_turn`, or a turn-scoped write finds that another turn
+owns the thread. This tells an open stream to stop. Use its base class
+`ConflictError` for other conflicts, such as a second attempt to start
+the current turn. A late `finish_turn` returns the saved disposition.
+
 Implement `commit_model_reply` as one write transaction. Check the running
 owner, insert the final assistant item, and commit the native model exchange.
 With `finish_turn=True`, settle the turn in that same transaction. A widget
@@ -60,7 +79,8 @@ Use [`finish_turn_state`](../api/turnspan/turns.md)
 to calculate a terminal transition after reading the saved state and current
 ownership inside the store transaction. The helper leaves superseded turns
 alone. Closing an ordinary accepted stream before it starts marks it
-abandoned. A saved approval successor can be opened again while accepted.
+abandoned. Accepted successors for approvals, forms and browser tools can
+be opened again if a delivery attempt closes before the turn starts.
 
 ## Claim forms and retry messages
 
@@ -70,24 +90,45 @@ continues and the form stays pending. To implement this behavior, save the
 issuing turn ID with the form. Compare it with the active turn inside the
 transaction that claims the form. A form issued by the active turn can be
 answered immediately. Once the newer reply finishes, an older pending form
-can be submitted again. Save the original submission and successor ID in the
-same transaction. An identical submission returns the same successor. A
-different submission for that form raises a conflict.
+can be submitted again.
 
-For a retry, `truncate_after` returns the retained `UserMessageItem`.
-Restore the model predecessor recorded at admission. Before returning, atomically make later items disappear from pagination and direct
-`load_item` reads using the same stable order as `load_thread_items`. For
-stores with a bounded transaction size, commit the visibility change in one
-operation and reclaim inactive records separately under your retention
-policy. Test retrying a history larger than a single write batch.
+`claim_pending_item` receives keyword arguments `submission` and
+`next_turn_id`. Store the original `StructuredInputSubmission`, the
+answered or skipped item, and the accepted successor together. Return
+the successor ID. On replay, the server may already have read the
+answered item. Check for an existing receipt before requiring pending
+status. An identical submission returns the original ID, even after the
+successor finishes. Raise `ConflictError` for a different submission.
+Compare the full input because two submissions can produce the same
+displayed answer to a single-choice question.
+
+Retries use two store operations so application I/O runs outside the write
+transaction.
+
+1. `load_retry_target(thread_id, item_id, context)` returns a
+   `RetryTarget(message, revision)` from one scoped read. Check the user
+   message and its attachments. The opaque revision must change if the selected
+   message, file references, current owner or branch changes.
+2. Turnspan converts the input once under the current caller. An unsupported
+   attachment or a failed tag lookup leaves the thread intact if the
+   converter raises an exception. Returning a substitute accepts that input.
+3. `begin_retry(thread_id, turn_id, context, *, target)` checks the revision,
+   user and attachment bindings again in the write transaction. Reject stale
+   input with `ConflictError`. Otherwise restore the recorded model predecessor,
+   hide later items from pages and direct reads, cancel the old callback,
+   supersede the old owner and accept the new turn together.
+
+A successful retry replaces the later branch even if the model subsequently
+fails. Stores with bounded transactions can commit the visibility change
+first and reclaim inactive records separately. Test a retry beyond one batch.
 
 ## Bind attachments to messages
 
 To support uploads, pass an `AttachmentService` backed by an
-`AttachmentFileStore`. Implement `AttachmentRecordStore` on your conversation
-store and bind verified files in the transaction that accepts the message.
+`AttachmentFileStore`. Inherit from `AttachmentRecordStore` on the
+conversation store and bind verified files in the transaction that accepts the message.
 Supply the service's `prepare_upload` callback for two-phase uploads.
-[Attachment setup](accept-rich-user-input.md#configure-an-upload-strategy)
+[Attachment setup](upload-files.md#configure-an-upload-strategy)
 
 ## Implement the client tool lifecycle
 
@@ -118,7 +159,7 @@ model-history access and retention rules to that record.
   through the authorized store. From the invocation, use its
   `continuation_turn_id` with `load_turn_state` to tell whether the
   accepted callback's agent ran.
-- In `truncate_after`, cancel the pending call as part of the retry.
+- In `begin_retry`, cancel the pending call as part of the retry.
   In `delete_thread_item`, cancel the pending call if its item is deleted.
   Keep lifecycle records after retry or item deletion so
   `load_client_tool_status` can still report their state. In
@@ -137,17 +178,43 @@ Test concurrent claims and verify that cancellation and completion remain
 effective after reopening durable storage. Treat the returned tool output
 as client input before using it in any application decision.
 
+## Store pending tool approvals
+
+Implement `ApprovalThreadStore.load_pending_checkpoint(thread_id, turn_id, context)`
+to return the exact private `ApprovalCheckpoint` saved by `pause_for_approval`.
+Check the owner, thread, current turn and waiting state in the same read.
+Raise `NotFoundError` for an inaccessible thread and `ConflictError` when the
+approval is no longer pending. The inherited `load_pending_approval` returns
+just the review IDs.
+
+Keep checkpoint payloads in trusted server storage. Use
+[`Server.pending_reviews`](tool-approvals.md)
+to format calls for an authorized reviewer. Recheck ownership and the
+pending state inside `claim_approval` before accepting a new decision.
+
+Require one boolean per review ID. Save the decisions, receipt and accepted
+successor together. Return the original successor and its current state for
+an identical replay. Raise `ConflictError` for changed decisions. After a
+restart, `load_accepted_approval` reads the private input for the current
+accepted successor. Only `start_turn` grants permission to execute it.
+
 ## Use one ordering for history and retries
 
-Normalize `created_at` to UTC and order by `(created_at, id)`. Use the
-same order for history pages, cursor lookups, and retry truncation. Test
-with two items that share a timestamp and with a retry at a page boundary.
+Assign each item a stable position when the store first accepts it. Record
+the model predecessor for a user message in the same transaction. Use that
+position for history pages, cursor lookups and retry truncation. Edits keep
+their position. Keep `created_at` for display.
+
+A slow input check can let a later message finish first. Test that ordering
+and a retry at a page boundary, including messages with identical timestamps.
 
 ## Check your app's store
 
 Run `check_thread_store` for every thread store, including text-only apps. It
 checks user isolation, turn ownership, native model history, and concurrent
-patches. It follows history cursors in both directions through interleaved
+patches. It reloads a message accepted by `begin_turn` and the completed
+reply. For forms, it checks competing answers, successor IDs, replay,
+and changed submissions. It follows history cursors in both directions through interleaved
 visible items and app and SDK context notes. Each visible item
 must appear exactly once, and a browser cursor must never expose a private
 item ID. Set `check_structured_input=False`, `check_retry=False`, or
@@ -165,14 +232,14 @@ connections. It verifies owner isolation, replay of identical decisions, and
 that two workers cannot start the same approved continuation.
 
 Run these checks against a disposable database. The example uses two SQLite
-connections. Substitute your own adapter to check its implementation. Each
+store instances. Substitute your own adapter to check its implementation. Each
 check creates a synthetic thread.
-When `check_thread_deletion=False`, dispose of the database to remove it.
+With `check_thread_deletion=False`, remove the test database after the checks.
 
-If your request context holds mutable state, pass a `context_factory` to the
-thread, browser tool, and approval checks. It receives the visitor's template
-and returns a new context with the same user and tenant identity. Two submissions from one visitor then have
-separate request state. Operations within a single simulated turn share their
+If your request context holds mutable state, pass a `context_factory` to
+each check. It receives the visitor's template and returns a new context
+with the same user and tenant identity. Two submissions from one visitor
+then have separate request state. Operations within a single simulated turn share their
 context. Omitting the factory reuses the supplied contexts.
 
 ```python
@@ -212,7 +279,9 @@ async def test_app_store(tmp_path):
         store, user, other_context=other, peer=peer, context_factory=new_request
     )
     # Include these checks for stores that support widget edits or browser tools.
-    await check_widget_store(store, user, other_context=other, peer=peer)
+    await check_widget_store(
+        store, user, other_context=other, peer=peer, context_factory=new_request
+    )
     await check_client_tool_store(
         store, user, other_context=other, peer=peer, context_factory=new_request
     )

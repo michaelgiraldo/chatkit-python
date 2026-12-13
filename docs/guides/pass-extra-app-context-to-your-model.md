@@ -1,18 +1,21 @@
 # Pass extra app context to your model
 
-Sometimes the model needs information that is not part of the thread: the current route, user plan, selected document, feature flags, or host-app state. This guide shows several patterns for passing that extra context into your inference pipeline.
+Turnspan passes your authenticated request context to the agent's tools.
+The model sees only the values your app sends through instructions, tool
+results, or converted model input.
 
-At a high level:
-
-- Send app/user context from the client to your ChatKit server on every request.
-- Fetch context on demand with tools (including client tools).
-- Provide trusted, request-specific guidance through the agent’s dynamic instructions.
+| Information | Where to get it |
+| --- | --- |
+| Organization and membership | [Resolve the caller's session](#send-app-context-with-each-request) on the server |
+| Workspace data | [Authorize a server lookup](#server-tools-that-fetch-app-context) when the model asks |
+| Current selection | [Ask the browser](#client-tools-for-browserapp-only-state) through a client tool |
 
 ## Send app context with each request
 
 ### Attach headers from `useChatKit`
 
-Use a custom `fetch` (or equivalent) when configuring `useChatKit` to attach app/user context via headers to every request:
+Use a custom `fetch` to send the selected organization as a request header.
+The selection is a hint. The server checks membership on each request.
 
 ```tsx
 const chatkit = useChatKit({
@@ -62,11 +65,9 @@ through `AgentContext`.
 
 ## Fetch context on demand with tools
 
-Sometimes you only need extra context for certain requests—fetch it on demand with tools instead of sending it for every turn.
-
 ### Server tools that fetch app context
 
-Define a server tool that looks up app state (for example, the user’s current workspace or preferences) and returns a JSON payload to the model:
+A server tool can supply current workspace data to the model on demand.
 
 ```python
 from agents import RunContextWrapper, function_tool
@@ -76,18 +77,19 @@ from turnspan.agents import AgentContext
 
 @function_tool(description_override="Fetch the user's workspace context.")
 async def get_workspace_context(ctx: RunContextWrapper[AgentContext]):
-    workspace = await load_workspace(ctx.context.request_context.org_id)
+    workspace = await load_workspace(ctx.context.request_context)
     return {
         "workspace_id": workspace.id,
         "features": workspace.feature_flags,
     }
 ```
 
-Include this tool in your agent so the model can call it when it needs that information.
+Implement `load_workspace` to check access for this caller and return only
+model-safe workspace fields. Include the tool in your agent's tool list.
 
 ### Client tools for browser/app-only state
 
-When the context only exists on the client (selection, viewport, local app state), use a client tool:
+Use a client tool when only the browser knows the current selection.
 
 ```python
 from agents import function_tool
@@ -104,7 +106,7 @@ async def get_canvas_selection(ctx: ToolContext[AgentContext]) -> None:
     )
 ```
 
-On the client, implement the callback:
+Return the saved item ID and selection from the browser callback.
 
 ```ts
 const chatkit = useChatKit({

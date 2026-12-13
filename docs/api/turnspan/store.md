@@ -7,6 +7,10 @@ turn state. `ThreadPatch` updates selected metadata fields. Use the
 [custom store guide](../../guides/custom-store.md) to implement paging,
 ownership checks, and transactions.
 
+For retries, `load_retry_target` returns a `RetryTarget` containing the
+selected user message and an opaque revision. After input conversion,
+`begin_retry` verifies that revision before changing the conversation.
+
 ## Browser tool callbacks
 
 `ClientToolThreadStore` saves the pending browser item and its private
@@ -16,7 +20,11 @@ continuation on a retry of the same result.
 ## Approval storage
 
 `ApprovalThreadStore` saves the private agent checkpoint and its pending
-review IDs. When the app accepts a decision, the store records a successor
-turn that can reopen the approved run.
+review IDs. Implement `load_pending_checkpoint` for authorized server reads.
+Use [`Server.pending_reviews`](server.md#approvals) to prepare display text.
+When the app accepts a decision, the store records a successor
+turn that can resume the paused run with the recorded decisions. An identical
+submission returns the original receipt with the successor’s current state.
+See [tool approvals](../../guides/tool-approvals.md).
 
 ::: turnspan.store

@@ -1,22 +1,19 @@
 # Keep your app in sync with ChatKit
 
-Use ChatKit’s client events to mirror runtime state into your host app so you can restore threads, gate your own UI, and safely call imperative helpers.
-
-At a high level:
-
-- Track the active `threadId` so you can restore the same thread after navigation or reloads.
-- Track loading and responding state to disable your own controls while ChatKit is busy.
+Track the active thread and disable your app's controls while ChatKit is
+loading or responding. The [React example](#wire-it-all-together-in-usechatkit)
+combines the events into a single check for toolbar commands.
 
 ## Track the active thread
 
-Use `onThreadChange` to mirror ChatKit’s active thread into your own app state or router. Persist the `threadId` wherever you keep session state (for example, URL params, Redux, or local storage) so you can restore it later.
+Use `onThreadChange` to mirror the active thread into your app state or
+router. Save the ID under the current session and clear it on sign-out.
+Resolve access again on the server when the user reopens the thread.
 
 ## Track loading and responding state
 
-ChatKit exposes lifecycle events for thread loading and response streaming. Use them to:
-
-- Disable custom toolbars, buttons, or navigation while a response is in flight.
-- Avoid calling imperative helpers while ChatKit is already doing work.
+Listen for thread loading and response events to disable your toolbar while
+ChatKit is busy.
 
 Use `onHistoryOpen` and `onHistoryClose` in React to mirror the history panel
 into host navigation. With the web component, listen for
@@ -96,7 +93,5 @@ promises. Wait for `onReady`, use your mirrored loading and response state, and
 handle rejected promises in the host app. Disable your command controls
 while ChatKit is busy and show loading feedback based on its lifecycle events.
 
-## Hook in your own UI state
-
-Once you have `threadId`, `isLoading`, and `isResponding` mirrored into your app, use them to drive your own UI; for example, disabling controls while ChatKit is busy or restoring the last active thread after navigation or reloads.
-
+See [Draft and send messages](let-your-app-draft-and-send-messages.md) for
+examples of buttons that use these checks.

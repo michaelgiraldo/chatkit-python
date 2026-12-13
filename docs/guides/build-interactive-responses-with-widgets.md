@@ -1,19 +1,22 @@
 # Build interactive responses with widgets
 
-Use widgets to turn assistant responses into rich, interactive UIs. Design widgets visually, hydrate them with data on the server, stream them into the conversation, and wire actions and forms so users can click, edit, and submit without writing long free-text prompts.
+Choose a starting point for the widget and a handler for the interaction.
 
-This guide covers:
-
-- Designing and loading widget templates
-- Displaying widgets from registered actions and agent tools
-- Handling widget actions on the server and client
-- Building editable forms with widgets
+- [Build a widget in Python](#build-widgets-in-python) with the base package
+  or [load an exported template](#build-widgets-with-widgettemplate) with the
+  `templates` extra.
+- [Show a widget from an action](#show-a-widget-from-an-action) or
+  [stream one from an agent tool](#stream-widgets-from-tools).
+- [Handle a click](#handle-widget-actions) or
+  [collect form values](#create-custom-forms-with-widgets).
 
 ## Design widgets in ChatKit Studio
 
-Use <https://widgets.chatkit.studio> to visually design cards, lists, forms, charts, and other widget components. Populate the **Data** panel with sample values to preview how the widget renders with real inputs.
-
-When the layout and bindings look correct, click **Export** to download the generated `.widget` file. Commit this file alongside the server code that builds and renders the widget.
+Design a widget in [ChatKit Studio](https://widgets.chatkit.studio). Populate
+the **Data** panel with synthetic values to preview the layout. Click
+**Export** to download the `.widget` file. Review the export for private
+sample data before committing it. Load only trusted templates because
+Turnspan executes their Jinja expressions.
 
 ## Build widgets with `WidgetTemplate`
 
@@ -45,7 +48,9 @@ def build_message_widget(user_name: str, message: str):
 ```
 
 `WidgetTemplate.build` accepts plain dicts or Pydantic models and returns a
-`WidgetRoot`. Use it for `Basic` entity preview templates as well.
+`WidgetRoot`. It renders the version `1.0` template and validates the output
+tree. Validate the input data in your app. Use the same method for `Basic`
+entity preview templates.
 
 ## Build widgets in Python
 
@@ -83,7 +88,9 @@ async def show_message(turn):
 
 ## Stream widgets from tools
 
-Call `ctx.context.stream_widget` from an Agents SDK function tool to show a widget during ordinary streaming delivery. The server handles delivery and cancellation.
+Call `ctx.context.stream_widget` from an Agents SDK function tool during
+streaming delivery. Return a separate tool result if the model needs the
+displayed values in [model memory](../concepts/model-memory.md).
 
 ```python
 from agents import RunContextWrapper, function_tool
@@ -98,7 +105,9 @@ async def sample_widget(ctx: RunContextWrapper[AgentContext]):
 
 ## Stream widget updates while text streams
 
-The examples above return a fully completed static widget. You can also stream an updating widget by yielding new versions of the widget from a generator function. The ChatKit framework will send updates for the parts of the widget that have changed.
+To update a widget as text arrives, yield successive snapshots from an
+async generator. Turnspan [compares each pair](../api/turnspan/widget_stream.md)
+and streams the differences.
 
 A `Text` or `Markdown` component with a unique `id` can stream appended text.
 Layout and property changes replace the widget client-side.
@@ -143,7 +152,8 @@ async def draft_message_to_harry(ctx: RunContextWrapper[AgentContext]):
     await ctx.context.stream_widget(widget_generator())
 ```
 
-The inner generator collects the streamed text events and rebuilds the widget with the latest message so the UI updates incrementally.
+The inner generator collects the streamed text events and rebuilds the widget
+with the latest message so the UI updates incrementally.
 
 ## Handle widget actions
 
@@ -151,7 +161,8 @@ Actions let widget interactions trigger server or client logic without posting a
 
 ### Define actions in your widget
 
-Configure actions as part of the widget definition while you design it in <https://widgets.chatkit.studio>. Add an action to any action-capable component such as `Button.onClickAction`; explore supported components on the components page.
+Set `onClickAction` on a button in ChatKit Studio. The `type` identifies the
+handler. The optional `payload` carries arguments.
 
 ```jsx
 <Button
@@ -172,7 +183,7 @@ action to the handler registered for its name in `stream_actions`. Set
 Use the client for immediate UI work or a follow-up `sendCustomAction` after
 local logic completes.
 
-Example widget definition with a client action handler:
+The following button sends its action to the browser.
 
 ```jsx
 <Button
@@ -209,7 +220,7 @@ async def send_message(turn: Turn[RequestContext]) -> AsyncIterator[ActionResult
         text := payload.get("text"), str
     ):
         raise CustomStreamError("Expected a text message.")
-    await send_to_chat(text)
+    await send_to_chat(text, turn.context)
 
     yield ShowWidget(build_message_widget(user_name="Support", message=text))
 
@@ -217,7 +228,13 @@ async def send_message(turn: Turn[RequestContext]) -> AsyncIterator[ActionResult
 server = Server(agent, store=store, stream_actions={"send_message": send_message})
 ```
 
-Treat action payloads as untrusted input from the client.
+Provide `send_to_chat` in your app. Authorize the destination using
+`turn.context` and guard against duplicate submissions. A failure to save
+the resulting widget can occur after the message was sent. Only put
+visitor-safe instructions in [`CustomStreamError`](../api/turnspan/errors.md#choose-what-visitors-can-see).
+
+For a single edit or preview that keeps the current response running, use a
+[synchronous action](../concepts/actions.md#sync-server-handled-actions).
 
 ### Handle actions on the client
 
@@ -261,6 +278,7 @@ Use `loadingBehavior` to control how actions trigger different loading states in
   label="Send message"
   onClickAction={{
     type: "send_message",
+    payload: { text: "Ping support" },
     loadingBehavior: "container",
   }}
 />
@@ -273,7 +291,7 @@ Use `loadingBehavior` to control how actions trigger different loading states in
 | `container` | The action triggers loading state on the entire widget container. This causes the widget to fade out slightly and become inert. |
 | `none`      | No loading state                                                                                                               |
 
-Generally, we recommend using `auto`, which is the default. `auto` triggers loading states based on where the action is bound, for example:
+The default `auto` behavior depends on the action's location.
 
 - `Button.onClickAction` → `self`
 - `Select.onChangeAction` → `none`
@@ -281,7 +299,12 @@ Generally, we recommend using `auto`, which is the default. `auto` triggers load
 
 ## Create custom forms with widgets
 
-Wrap widgets that collect user input in a `Form` to have their values automatically injected into every action triggered inside that form. The form values arrive in the action payload, keyed by each field’s `name`.
+Use a widget `Form` when an action handler needs the submitted fields.
+For a question whose answer should resume the agent, use [structured
+input](accept-rich-user-input.md#structured-input-ask-for-specific-answers).
+
+A widget `Form` includes the current field values in actions triggered
+inside it. The handler reads them by field `name` in the action payload.
 
 - `<Select name="title" />` → `action.payload["title"]`
 - `<Select name="todo.title" />` → `action.payload["todo"]["title"]`
@@ -317,7 +340,7 @@ the action payload. Update the todo for the authenticated user, then yield
 from collections.abc import AsyncIterator
 
 from turnspan.errors import CustomStreamError
-from turnspan.turns import ReplaceWidget, ActionResult, Turn, WidgetActionTurn
+from turnspan.turns import ActionResult, ReplaceWidget, Turn, WidgetActionTurn
 
 
 async def update_todo_action(
@@ -344,11 +367,14 @@ async def update_todo_action(
     yield ReplaceWidget(sender, build_todo_widget(todo))
 ```
 
-`build_todo_widget` should return a built `WidgetRoot`.
+`build_todo_widget` can return a builder or a `WidgetRoot`. Turnspan checks
+the sender's saved revision when applying the replacement. The app owns
+concurrency checks for the separate todo write.
 
 ### Validation
 
-`Form` uses basic native form validation; it enforces `required` and `pattern` on configured fields and blocks submission when any field is invalid.
+`Form` uses native form validation. It checks `required` and `pattern` on
+configured fields and blocks submission when a field is invalid.
 
 For custom validation or inline errors, open an application form from a
 client-side action and submit its result with `sendCustomAction`. Validate the
@@ -356,10 +382,9 @@ submitted payload on the server.
 
 ### Treating `Card` as a `Form`
 
-You can pass `asForm=True` to `Card` and it will behave as a `Form`, running validation and passing collected fields to the Card’s `confirm` action.
+You can pass `asForm=True` to `Card` and it will behave as a `Form`, running
+validation and passing collected fields to the Card’s `confirm` action.
 
 ### Payload key collisions
 
 Give form fields names distinct from keys already in the action payload.
-
-

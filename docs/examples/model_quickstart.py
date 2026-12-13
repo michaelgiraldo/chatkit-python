@@ -1,5 +1,6 @@
 """Run the ChatKit demo with streamed model responses."""
 
+import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
@@ -22,9 +23,12 @@ _MODEL_INSTRUCTIONS = (
 def create_app(
     *,
     client: AsyncOpenAI | None = None,
-    model: str = "gpt-6.2-sol",
+    model: str | None = None,
     database: str | Path = "chatkit-model.db",
 ) -> FastAPI:
+    # Only the server operator selects the model for this demo.
+    model_id = model or os.getenv("TURNSPAN_DEMO_MODEL") or "gpt-6.2-sol"
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         async with AsyncOpenAI() if client is None else nullcontext(client) as provider:
@@ -32,7 +36,7 @@ def create_app(
             agent = Agent[AgentContext[DemoContext]](
                 name="assistant",
                 instructions="You are a helpful assistant.",
-                model=OpenAIResponsesModel(model, provider),
+                model=OpenAIResponsesModel(model_id, provider),
             )
             app.state.server = Server(
                 agent, store=store, run_config=RunConfig(tracing_disabled=True)

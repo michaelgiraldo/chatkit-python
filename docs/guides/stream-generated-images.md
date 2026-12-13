@@ -1,13 +1,9 @@
 # Stream generated images
 
-Stream generated images to the client while your agent is running, and persist them in a storage-friendly format.
-
-This guide covers:
-
-- Adding an image generation tool to your agent
-- Keeping base64 image data out of the browser transcript by storing an image URL
-- Continuing an image conversation with native model history
-- Streaming partial images (progressive previews)
+Use streaming delivery to show a generated image as the agent runs.
+For production, [store the image privately](#avoid-storing-raw-base64-in-browser-items)
+and keep a stable display URL in the transcript. To show previews as the image
+renders, [enable partial images](#stream-partial-images-progressive-previews).
 
 ## Add an image generation tool to your agent
 
@@ -46,7 +42,8 @@ By default, `ResponseStreamConverter.base64_image_to_url` creates a PNG data
 URL. The examples select PNG to match that behavior. If you choose a different
 output format, have your converter use the matching MIME type.
 
-That's convenient for demos, but it can bloat your persisted thread items. In production, you'll usually want to:
+A data URL stores the image bytes in every copy of the item. For production,
+keep the bytes separate from the displayed URL.
 
 - Store the bytes privately under a stable object key and retain a reference
   to that key from the generated image ID.
@@ -60,10 +57,9 @@ issued during generation can expire while the thread is still available.
 
 ### Override `ResponseStreamConverter.base64_image_to_url`
 
-Subclass `ResponseStreamConverter` and override `base64_image_to_url`. This method is called for both:
-
-- Final images
-- Partial images (when `partial_images` streaming is enabled)
+Turnspan calls this method for every preview and the final image. Give
+preview objects a short retention period so they expire even if the visitor
+stops generation before the final image arrives.
 
 ```python
 import base64
@@ -122,7 +118,8 @@ You can stream partial images so users see progressive previews as the image is 
 
 ### Enable partial images in the tool config
 
-Set `partial_images` in the tool config:
+Replace the image tool in the agent's `tools` list with this configuration.
+Use the same model and output format as the initial example.
 
 ```python
 from agents.tool import ImageGenerationTool
@@ -130,6 +127,7 @@ from agents.tool import ImageGenerationTool
 image_tool = ImageGenerationTool(
     tool_config={
         "type": "image_generation",
+        "model": "gpt-image-2.6-flare",
         "output_format": "png",
         "partial_images": 3,
     },
@@ -138,9 +136,13 @@ image_tool = ImageGenerationTool(
 
 ### Show progress for partial images
 
-Pass the same `partial_images` value to `ResponseStreamConverter` (or your subclass). ChatKit uses it to compute a `progress` value (between 0 and 1) for each partial image update.
+Pass the same `partial_images` value to the converter. Turnspan uses it to
+calculate `progress` between 0 and 1 for each preview. The example below
+uses the default PNG data URLs. If you store images privately, use
+`MyResponseStreamConverter(partial_images=3)` in its place.
 
-Configure the converter when constructing your server. Turnspan closes the
+The [image server example](../examples/stream_image_previews.py) configures
+the converter when constructing the server. Turnspan closes the
 model stream if a visitor presses Stop or disconnects.
 
 <!-- fmt: off -->
@@ -151,7 +153,7 @@ model stream if a visitor presses Stop or disconnects.
 
 <!-- fmt: on -->
 
-During the run, ChatKit will emit:
+During the run, Turnspan sends the following events to ChatKit.
 
 - `ThreadItemAddedEvent` for the initial `GeneratedImageItem`
 - `ThreadItemUpdatedEvent` with `GeneratedImageUpdated(image=..., progress=...)` for each partial image

@@ -26,6 +26,8 @@ from pydantic import (
     SkipValidation,
 )
 
+from ._request import storage_stage
+from .diagnostics import Stage
 from .events import (
     ClientEffectEvent,
     ProgressUpdateEvent,
@@ -106,11 +108,12 @@ class AgentContext[TContext](BaseModel):
         self, type: StoreItemType, thread: ThreadMetadata | None = None
     ) -> str:
         """Generate a new store-backed id for the given item type."""
-        if type == "thread":
-            return self.store.generate_thread_id(self.request_context)
-        return self.store.generate_item_id(
-            type, thread or self.thread, self.request_context
-        )
+        with storage_stage(Stage.GENERATE_ID):
+            if type == "thread":
+                return self.store.generate_thread_id(self.request_context)
+            return self.store.generate_item_id(
+                type, thread or self.thread, self.request_context
+            )
 
     def request_client_tool(
         self,

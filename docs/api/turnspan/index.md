@@ -2,7 +2,7 @@
 
 Import `Server` from `turnspan` and give it an Agents SDK agent and a
 conversation store. The app supplies an authenticated request context for
-each call. Turnspan 15 includes the Agents SDK in the base package.
+each call. The base package includes the Agents SDK.
 Run `make serve-docs` from this checkout to see the rendered Python
 signatures alongside these module guides.
 [Server constructor](server.md#server)
@@ -19,13 +19,18 @@ signatures alongside these module guides.
 A custom transport that receives a [`StreamingResult`](server.md#streaming-results)
 owns the iterator. Use it as an async context manager so early exits close
 the stream. Its `final_state` reports the persisted outcome when available.
-See [custom HTTP delivery](../../guides/prepare-your-app-for-production.md#own-custom-http-delivery),
-[stream events](events.md), and [SDK errors](errors.md).
+See [custom HTTP delivery](../../guides/http-delivery.md#own-custom-http-delivery),
+[stream events](events.md), [SDK errors](errors.md), and
+[structured diagnostics](diagnostics.md).
+
+Use `on_diagnostic` for individual failures and `on_request_finished` for the
+final request outcome. The [logging and tracing guide](observability.md)
+shows how to write JSON logs or attach events to an OpenTelemetry span.
 
 ## Storage and models
 
 - [`SQLiteThreadStore`](sqlite.md) provides
-  owner-scoped storage for threads, model history, attachments, callbacks,
+  owner-scoped storage for threads, model history, attachment records, callbacks,
   and approvals. Install the `sqlite` extra and pass the authenticated
   owner's ID in `context.user_id`.
 - A custom [`ThreadStore`](store.md#thread-storage) persists the
@@ -34,19 +39,21 @@ See [custom HTTP delivery](../../guides/prepare-your-app-for-production.md#own-c
   adds browser tool callbacks. [Store checks](store_checks.md) exercise each
   supported contract against your implementation.
 - For tool approvals, [`ApprovalThreadStore`](store.md#approval-storage)
-  saves the checkpoint and review IDs. After authorizing the reviewer, pass
-  decisions keyed by those IDs to [`Server.resume_approval`](server.md#approvals)
+  saves the checkpoint and review IDs. After authorizing the reviewer, use
+  [`Server.pending_reviews`](server.md#approvals) to describe each call. Pass
+  decisions keyed by review ID to [`Server.resume_approval`](server.md#approvals)
   when your endpoint records the decision and opens the stream together.
   If your app records the decision separately, use
   [`Server.approve`](server.md#approvals) and then
   [`Server.continue_approval`](server.md#approvals)
-  with the accepted successor's turn ID. [Approval guide](../../guides/respond-to-user-message.md#pause-for-tool-approval)
+  with the accepted successor's turn ID. [Approval guide](../../guides/tool-approvals.md)
 - [`turnspan.models`](models.md) defines threads, items, and attachments.
   [`InputConverter`](agent_input.md) maps
   new user content and form answers to model input. The [model memory guide](../../concepts/model-memory.md)
   explains which previous exchanges the next run receives.
-- The [attachments API](attachments.md) covers file verification, upload
-  preparation, and binding an attachment to a message.
+- Use the [upload guide](../../guides/upload-files.md) to choose a file transfer
+  strategy. The [attachments API](attachments.md) covers verification, upload
+  preparation and binding a file to a message.
 
 ## Widgets and actions
 
@@ -60,5 +67,6 @@ See [custom HTTP delivery](../../guides/prepare-your-app-for-production.md#own-c
   app handler. A streaming handler receives a [`Turn`](turns.md)
   with the request context and a [`WidgetActionTurn`](turns.md).
   It can yield `TextReply`, `ShowWidget`, `ReplaceWidget`, `ShowForm`, or
-  `RunAgent`. A synchronous handler returns a saved replacement, a temporary
-  preview, or `None`. [Widget actions](../../concepts/actions.md#widget-actions)
+  `RunAgent`. An `async def` handler in `sync_actions` returns a single
+  result, either `ReplaceWidget`, `PreviewWidget` or `None`.
+  [Widget actions](../../concepts/actions.md#widget-actions)

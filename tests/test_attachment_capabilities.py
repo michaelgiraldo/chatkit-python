@@ -6,11 +6,13 @@ from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from openai.types.responses import ResponseUserInputContentParam
 from pydantic import AnyUrl
 
 from tests._types import RequestContext
 from tests.helpers.mock_store import SQLiteStore, seed_thread
 from tests.helpers.server import DEFAULT_CONTEXT, EventServer
+from turnspan.agent_input import InputConverter
 from turnspan.attachments import (
     AttachmentFileStore,
     AttachmentService,
@@ -21,8 +23,10 @@ from turnspan.attachments import (
     UploadRequest,
 )
 from turnspan.errors import (
+    ConflictError,
     CustomStreamError,
     InvalidOperationError,
+    NotFoundError,
     UnsupportedOperationError,
 )
 from turnspan.events import (
@@ -57,10 +61,6 @@ from turnspan.requests import (
     ThreadsRetryAfterItemReq,
 )
 from turnspan.server import StreamingResult
-from turnspan.store import (
-    ConflictError,
-    NotFoundError,
-)
 from turnspan.turns import Turn, TurnState
 
 
@@ -529,8 +529,16 @@ async def test_prepare_user_message_persists_resolved_changes(
         prepared_messages.append(item)
         return item
 
+    class Converter(InputConverter):
+        async def attachment_to_message_content(
+            self, attachment: Attachment
+        ) -> ResponseUserInputContentParam:
+            assert attachment.metadata == {"verified": True}
+            return {"type": "input_text", "text": "verified file"}
+
     server = AttachmentTestServer(
         store,
+        input_converter=lambda context: Converter(),
         attachments=UploadGateway().service(),
         prepare_user_message=prepare_user_message,
     )
@@ -589,7 +597,7 @@ async def test_prepare_user_message_rejects_before_writes(
         thread: ThreadMetadata, item: UserMessageItem, context: RequestContext
     ) -> UserMessageItem:
         if rejection == "invalid":
-            raise InvalidOperationError("The file cannot be used.")
+            raise InvalidOperationError.public("The file cannot be used.")
         if rejection == "stream":
             raise CustomStreamError("The file cannot be used.")
         raise RuntimeError("Synthetic moderation service failure")

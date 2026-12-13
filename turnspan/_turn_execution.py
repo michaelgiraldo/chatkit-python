@@ -4,9 +4,12 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import TYPE_CHECKING
 
+from ._recovery import recovery_event
+from ._request import current_request, failure_stage
 from ._stream import _closing_stream
 from ._turn_events import deliver_turn_events
-from .errors import ErrorCode
+from .diagnostics import Stage
+from .errors import ConflictError, NotFoundError, TurnSupersededError
 from .events import (
     ErrorEvent,
     ThreadItemRemovedEvent,
@@ -14,7 +17,7 @@ from .events import (
     ThreadStreamEvent,
 )
 from .logger import log_failure
-from .store import ConflictError, NotFoundError, ThreadStore, TurnSupersededError
+from .store import ThreadStore
 from .turns import (
     ApprovalTurn,
     ClientToolTurn,
@@ -42,7 +45,7 @@ async def finish_turn[TContext](
         # Deleting a thread also removes its turn records.
         return None
     except Exception as error:
-        log_failure("finish_turn", error, turn_id=turn_id)
+        log_failure(Stage.FINISH_TURN, error, turn_id=turn_id)
         raise
 
 
@@ -63,21 +66,23 @@ async def run_turn[TContext](
     except TurnSupersededError, NotFoundError:
         await read_state()
         return
-    except ConflictError:
+    except ConflictError as error:
         if isinstance(turn.input, (ApprovalTurn, ClientToolTurn, StructuredInputTurn)):
             # Only a claimed or settled receipt explains a duplicate start.
             # An accepted receipt still needs execution; surface its start error.
             if await read_state() is not TurnState.ACCEPTED:
                 return
+        log_failure(Stage.START_TURN, error, turn_id=turn_id)
         raise
     except Exception as error:
-        log_failure("start_turn", error, turn_id=turn_id)
+        log_failure(Stage.START_TURN, error, turn_id=turn_id)
         raise
 
     propagating_error = False
     try:
         for event in initial_events or ():
-            await server.store.require_current_turn(thread.id, turn_id, context)
+            with failure_stage(Stage.CHECK_TURN_OWNERSHIP):
+                await server.store.require_current_turn(thread.id, turn_id, context)
             yield event
         async with _closing_stream(
             deliver_turn_events(
@@ -96,7 +101,9 @@ async def run_turn[TContext](
                     yield event
             except _RejectedAgentOutput as rejection:
                 outcome = TurnOutcome.FAILED
-                log_failure("agent_guardrail", rejection.reason, turn_id=turn_id)
+                report = log_failure(
+                    Stage.AGENT_GUARDRAIL, rejection.reason, turn_id=turn_id
+                )
                 if rejection.item_ids:
                     try:
                         await server.store.delete_thread_items(
@@ -105,15 +112,22 @@ async def run_turn[TContext](
                     except NotFoundError, TurnSupersededError:
                         raise
                     except Exception as error:
-                        log_failure("retract_agent_output", error, turn_id=turn_id)
+                        log_failure(
+                            Stage.RETRACT_AGENT_OUTPUT,
+                            error,
+                            turn_id=turn_id,
+                            parent=rejection.reason,
+                        )
                     else:
                         for item_id in rejection.item_ids:
-                            await server.store.require_current_turn(
-                                thread.id, turn_id, context
-                            )
+                            with failure_stage(Stage.CHECK_TURN_OWNERSHIP):
+                                await server.store.require_current_turn(
+                                    thread.id, turn_id, context
+                                )
                             yield ThreadItemRemovedEvent(item_id=item_id)
-                await server.store.require_current_turn(thread.id, turn_id, context)
-                yield ErrorEvent(code=ErrorCode.STREAM_ERROR, allow_retry=True)
+                with failure_stage(Stage.CHECK_TURN_OWNERSHIP):
+                    await server.store.require_current_turn(thread.id, turn_id, context)
+                yield recovery_event(report)
     except TurnSupersededError, NotFoundError:
         outcome = TurnOutcome.SUPERSEDED
     except asyncio.CancelledError, GeneratorExit:
@@ -124,8 +138,10 @@ async def run_turn[TContext](
         raise
     except Exception as error:
         propagating_error = True
-        log_failure("run_turn", error, turn_id=turn_id)
         outcome = TurnOutcome.FAILED
+        report = log_failure(Stage.RUN_TURN, error, turn_id=turn_id)
+        if request := current_request():
+            request.mark_terminal(report)
         raise
     finally:
         try:
@@ -148,5 +164,15 @@ async def run_turn[TContext](
             if server._on_turn_finished is not None:
                 try:
                     await server._on_turn_finished(turn, outcome)
+                except asyncio.CancelledError as error:
+                    # A cancelled observer is distinct from cancellation of the request.
+                    task = asyncio.current_task()
+                    if task is not None and task.cancelling():
+                        raise
+                    log_failure(
+                        Stage.ON_TURN_FINISHED, error, turn_id=turn_id, state=state
+                    )
                 except Exception as error:
-                    log_failure("on_turn_finished", error, turn_id=turn_id)
+                    log_failure(
+                        Stage.ON_TURN_FINISHED, error, turn_id=turn_id, state=state
+                    )

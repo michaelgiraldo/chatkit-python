@@ -6,9 +6,16 @@ from typing import TYPE_CHECKING
 
 from ._browser_output import browser_event
 from ._client_tools import _ClientToolHandoffs
+from ._lifecycle import reconcile
 from ._pending_items import track_pending_item
+from ._recovery import PublicStreamFailure, recovery_event
+from ._request import failure_stage
 from ._stream import _closing_stream
-from .errors import CustomStreamError, ErrorCode, StreamError
+from .diagnostics import Stage
+from .errors import (
+    NotFoundError,
+    TurnSupersededError,
+)
 from .events import (
     ErrorEvent,
     StreamOptions,
@@ -24,7 +31,7 @@ from .events import (
 )
 from .logger import log_failure
 from .models import ClientToolCallItem, ThreadItem, ThreadMetadata
-from .store import NotFoundError, TurnSupersededError, _require_approval_store
+from .store import _require_approval_store
 from .turns import (
     ApprovalRequired,
     ClientToolRequest,
@@ -42,12 +49,6 @@ if TYPE_CHECKING:
 _TRANSIENT_OWNERSHIP_CHECK_INTERVAL = 0.25
 
 
-def stream_error_event(error: CustomStreamError | StreamError) -> ErrorEvent:
-    if isinstance(error, CustomStreamError):
-        return ErrorEvent(message=error.message, allow_retry=error.allow_retry)
-    return ErrorEvent(code=error.code, allow_retry=error.allow_retry)
-
-
 async def deliver_turn_events[TContext](
     server: Server[TContext],
     thread: ThreadMetadata,
@@ -58,7 +59,8 @@ async def deliver_turn_events[TContext](
     form_update: ThreadItemReplacedEvent | None = None,
 ) -> AsyncIterator[ThreadStreamEvent]:
     # Send initial stream options
-    await server.store.require_current_turn(thread.id, turn_id, context)
+    with failure_stage(Stage.CHECK_TURN_OWNERSHIP):
+        await server.store.require_current_turn(thread.id, turn_id, context)
     yield StreamOptionsEvent(
         stream_options=StreamOptions(allow_cancel=server._allow_cancel)
     )
@@ -72,21 +74,23 @@ async def deliver_turn_events[TContext](
     approval: ApprovalRequired | None = None
     loop = asyncio.get_running_loop()
 
-    operation = "check_turn_ownership"
+    operation = Stage.CHECK_TURN_OWNERSHIP
     try:
         if form_update is not None:
-            await server.store.require_current_turn(thread.id, turn_id, context)
+            with failure_stage(Stage.CHECK_TURN_OWNERSHIP):
+                await server.store.require_current_turn(thread.id, turn_id, context)
             yield form_update
-        await server.store.require_current_turn(thread.id, turn_id, context)
+        with failure_stage(Stage.CHECK_TURN_OWNERSHIP):
+            await server.store.require_current_turn(thread.id, turn_id, context)
         next_check = loop.time() + _TRANSIENT_OWNERSHIP_CHECK_INTERVAL
-        operation = "read_turn_event"
+        operation = Stage.READ_TURN_EVENT
         async with _closing_stream(aiter(stream())) as events:
             while True:
-                operation = "read_turn_event"
+                operation = Stage.READ_TURN_EVENT
                 event = await anext(events, None)
                 if event is None:
                     break
-                operation = "apply_turn_event"
+                operation = Stage.APPLY_TURN_EVENT
                 match event:
                     case (
                         ThreadItemAddedEvent(item=ClientToolCallItem())
@@ -102,7 +106,7 @@ async def deliver_turn_events[TContext](
                     case ClientToolRequest() as request:
                         if stream_failed:
                             continue
-                        operation = "register_client_tool_call"
+                        operation = Stage.REGISTER_CLIENT_TOOL_CALL
                         await handoffs.register(request)
                         event = ThreadItemDoneEvent(item=request.item)
                     case _SavedWidget(item=item):
@@ -113,7 +117,7 @@ async def deliver_turn_events[TContext](
                     ):
                         if stream_failed:
                             continue
-                        operation = "commit_model_reply"
+                        operation = Stage.COMMIT_MODEL_REPLY
                         await server.store.commit_model_reply(
                             thread.id,
                             turn_id,
@@ -125,13 +129,13 @@ async def deliver_turn_events[TContext](
                         pending_items.pop(item.id, None)
                         event = ThreadItemDoneEvent(item=item)
                     case ThreadItemDoneEvent():
-                        operation = "add_thread_item"
+                        operation = Stage.ADD_THREAD_ITEM
                         await server.store.add_thread_item(
                             thread.id, event.item, context=context, turn_id=turn_id
                         )
                         pending_items.pop(event.item.id, None)
                     case ThreadItemRemovedEvent():
-                        operation = "delete_thread_item"
+                        operation = Stage.DELETE_THREAD_ITEM
                         await server.store.delete_thread_item(
                             thread.id,
                             event.item_id,
@@ -141,19 +145,19 @@ async def deliver_turn_events[TContext](
                         pending_items.pop(event.item_id, None)
                         handoffs.forget(event.item_id)
                     case ThreadItemReplacedEvent():
-                        operation = "save_item"
+                        operation = Stage.SAVE_ITEM
                         await server.store.save_item(
                             thread.id, event.item, context=context, turn_id=turn_id
                         )
                         pending_items.pop(event.item.id, None)
                     case PersistWorkflow(item=item, replace=True):
-                        operation = "save_item"
+                        operation = Stage.SAVE_ITEM
                         await server.store.save_item(
                             thread.id, item, context=context, turn_id=turn_id
                         )
                         continue
                     case PersistWorkflow(item=item):
-                        operation = "add_thread_item"
+                        operation = Stage.ADD_THREAD_ITEM
                         await server.store.add_thread_item(
                             thread.id, item, context=context, turn_id=turn_id
                         )
@@ -178,10 +182,10 @@ async def deliver_turn_events[TContext](
                     )
                     or loop.time() >= next_check
                 ):
-                    operation = "check_turn_ownership"
+                    operation = Stage.CHECK_TURN_OWNERSHIP
                     await server.store.require_current_turn(thread.id, turn_id, context)
                     next_check = loop.time() + _TRANSIENT_OWNERSHIP_CHECK_INTERVAL
-                operation = "browser_event"
+                operation = Stage.BROWSER_EVENT
                 visible = browser_event(event, hidden_item_ids)
                 if visible is not None:
                     yield visible
@@ -189,6 +193,7 @@ async def deliver_turn_events[TContext](
         # Close the event producer before committing WAITING, so no producer work
         # from this turn remains after a reviewer can claim its checkpoint.
         if approval is not None:
+            operation = Stage.PAUSE_FOR_APPROVAL
             try:
                 store = _require_approval_store(server.store)
                 await store.pause_for_approval(
@@ -198,14 +203,11 @@ async def deliver_turn_events[TContext](
                 raise
             except NotFoundError:
                 raise TurnSupersededError("The approval turn is unavailable") from None
-            except Exception as exc:
-                # Storage errors may contain private run state.
-                log_failure("pause_for_approval", exc, turn_id=turn_id)
-                raise StreamError(ErrorCode.STREAM_ERROR) from None
 
     except asyncio.CancelledError, GeneratorExit:
         try:
-            await server.store.require_current_turn(thread.id, turn_id, context)
+            with failure_stage(Stage.CHECK_TURN_OWNERSHIP):
+                await server.store.require_current_turn(thread.id, turn_id, context)
             # A checkpoint or completed model reply may have committed during cancellation.
             if not stream_failed and (
                 await server.store.load_turn_state(thread.id, turn_id, context)
@@ -218,23 +220,27 @@ async def deliver_turn_events[TContext](
         except NotFoundError, TurnSupersededError:
             pass
         except Exception as error:
-            log_failure("save_cancelled_turn", error, turn_id=turn_id)
+            log_failure(Stage.SAVE_CANCELLED_TURN, error, turn_id=turn_id)
         raise
     except _RejectedAgentOutput:
         await handoffs.cancel()
         raise
     except TurnSupersededError:
         raise
-    except (CustomStreamError, StreamError) as error:
-        await handoffs.cancel()
-        await server.store.require_current_turn(thread.id, turn_id, context)
-        yield stream_error_event(error)
     except Exception as error:
-        # Provider and store exceptions can include private model input or output.
-        log_failure(operation, error, turn_id=turn_id)
+        # The producer also reads private store state. Only explicit application
+        # boundaries can turn an exception into a visitor-facing event.
+        if isinstance(error, PublicStreamFailure):
+            failure = error.event
+        else:
+            if operation in (Stage.COMMIT_MODEL_REPLY, Stage.PAUSE_FOR_APPROVAL):
+                report = await reconcile(
+                    server.store, thread.id, turn_id, context, operation, error
+                )
+            else:
+                report = log_failure(operation, error, turn_id=turn_id)
+            failure = recovery_event(report)
         await handoffs.cancel()
-        await server.store.require_current_turn(thread.id, turn_id, context)
-        yield ErrorEvent(
-            code=ErrorCode.STREAM_ERROR,
-            allow_retry=True,
-        )
+        with failure_stage(Stage.CHECK_TURN_OWNERSHIP):
+            await server.store.require_current_turn(thread.id, turn_id, context)
+        yield failure

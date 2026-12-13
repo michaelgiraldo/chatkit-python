@@ -18,7 +18,12 @@ from tests.helpers.server import (
 from tests.helpers.storage_contract import make_thread, tool_invocation
 from tests.helpers.turn_server import RecordingServer
 from turnspan.actions import Action, IncomingAction
-from turnspan.errors import ErrorCode, StreamError, UnsupportedOperationError
+from turnspan.errors import (
+    ErrorCode,
+    NotFoundError,
+    StreamError,
+    UnsupportedOperationError,
+)
 from turnspan.events import (
     ErrorEvent,
     ProgressUpdateEvent,
@@ -59,7 +64,6 @@ from turnspan.requests import (
     ThreadsCustomActionReq,
     ThreadsSyncCustomActionReq,
 )
-from turnspan.store import NotFoundError
 from turnspan.turns import (
     ClientToolRequest,
     ClientToolTurn,

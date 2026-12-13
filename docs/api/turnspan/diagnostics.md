@@ -1,0 +1,69 @@
+# Diagnostics
+
+Use two synchronous callbacks on [`Server`](server.md) to observe a request.
+Both receive immutable records. Either callback can be used on its own.
+
+| Callback | Record | When it runs |
+| --- | --- | --- |
+| `on_diagnostic` | `Diagnostic` (`operation.failed`) | Once per reported failure. Several failures can occur during the same request. |
+| `on_request_finished` | `RequestOutcome` (`request.finished`) | Once when the outer request finishes, including a rejection, cancellation or disconnect. Consume or close a Python stream to finish the request. |
+
+An expected rejection can finish without a failure record. A diagnostic can
+also describe a problem that leaves the request successful, such as a failed
+observer after the reply was saved. For application work after a running
+turn settles, use the separate async [`on_turn_finished` hook](../../guides/respond-to-user-message.md#observe-the-turn-outcome).
+
+## Read a record
+
+Call `record.to_dict()` for JSON-compatible values. The same values appear
+as `turnspan_` fields on Python log records, such as `turnspan_stage` and
+`turnspan_exception_type`. The `turnspan_event` attribute holds the record
+itself. The [JSON formatter](observability.md) uses unprefixed field names.
+
+| Shared field | Meaning |
+| --- | --- |
+| `schema_version`, `event` | Version `1` and the record type. Use both when decoding. |
+| `request_id` | One server-generated reference for the request. A diagnostic outside a request can lack this value. |
+| `operation` | Outer operation such as `thread.create` or `attachment.delete`. A request that fails before dispatch can have `request`. |
+| `turn_id` | Turn identifier when known. A proposed ID during admission can exist even if the store never accepted the turn. |
+| `state` | Store-confirmed state at that point, or `None` when unavailable. |
+| `outcome` | What Turnspan could establish at that point. An unconfirmed write can later prove successful. |
+| `elapsed_ms` | Monotonic milliseconds since the request began, when available. |
+| `failure_id` | Identifies one failure. On a completion record it points to the terminal failure, if any. |
+
+| Failure field | Meaning |
+| --- | --- |
+| `parent_failure_id` | Links a secondary problem, such as failed cleanup, to the originating failure when available. |
+| `stage` | Specific step, such as `finalize_deletion` within `attachment.delete`. |
+| `code`, `exception_type` | Machine-readable [failure category](errors.md) and exception class name. Exception text and tracebacks stay out of these fields. |
+| `severity` | `warning` or `error`. |
+| `recovery` | Recommended next step. See [how to investigate](../../guides/troubleshoot.md#investigate-by-operation). |
+| `retry_safe` | Always `False` in version 1. An app can separately authorize a visitor retry through a [public error](errors.md#choose-what-visitors-can-see). |
+
+## Interpret completion
+
+`RequestOutcome` adds `http_status` and `delivery`. A direct Python call has
+no HTTP status. The FastAPI adapter records the prepared JSON status or
+the stream status once headers have been sent. An HTTP 200 stream can
+carry an error.
+
+| Delivery | What Turnspan observed |
+| --- | --- |
+| `returned` | The Python call returned or its stream reached the end. |
+| `prepared` | The adapter prepared a non-streaming response for the HTTP server. |
+| `sent` | The adapter completed the stream send. Only the client can confirm what it displayed. |
+| `disconnected`, `cancelled`, `failed` | Delivery ended early. Check `state` before repeating any work. |
+
+A diagnostic can show `running` before settlement records `failed`. A
+disconnect can leave a `completed` turn. Read `state` alongside `outcome`
+and `delivery`, then verify external tool receipts separately.
+
+Use `current_request_id()` inside a callback, `StreamingResult.request_id`
+from Python or the FastAPI response's `X-Request-ID` header. A repeated
+approval can have a new request ID and the same successor turn ID.
+
+[Investigate a failed turn](../../guides/troubleshoot.md) ·
+[Connect an application observer](../../guides/troubleshoot.md#connect-an-application-observer) ·
+[Configure logging and tracing](observability.md)
+
+::: turnspan.diagnostics

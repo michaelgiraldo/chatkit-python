@@ -1,7 +1,11 @@
 # Typed server operations
 
-Pass these commands to `Server.execute` when calling Turnspan directly
-from Python. Streaming operations open a turn, and immediate operations
-return a single result.
+Pass a typed operation and the caller's context to `await server.execute(...)`.
+For example, `ReadThread` returns a single reply. `AddUserMessage` returns a
+[`StreamingResult`](server.md#streaming-results). Consume the stream in an
+async context manager and check its `final_state` after closing it. A rejected
+message can produce an error event before Turnspan assigns a turn ID.
+
+For incoming ChatKit JSON, use the [browser protocol](protocol.md).
 
 ::: turnspan.operations

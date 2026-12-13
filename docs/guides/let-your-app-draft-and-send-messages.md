@@ -1,11 +1,9 @@
 # Let your app draft and send messages
 
-Use ChatKit’s commands to let your app pre-fill the composer and send messages programmatically for quick replies, “ask again” buttons, or deep links from the rest of your UI.
-
-At a high level:
-
-- `setComposerValue` lets your app draft or edit the pending message.
-- `sendUserMessage` lets your app send a message without the user pressing Enter.
+- Use [`setComposerValue`](#draft-messages-with-setcomposervalue) to prepare
+  a draft the user can edit.
+- Use [`sendUserMessage`](#send-messages-with-sendusermessage) to submit
+  immediately. Set `newThread: true` to start a separate conversation.
 
 ## Get ChatKit commands from `useChatKit`
 
@@ -64,7 +62,7 @@ export function Inbox({
 
 ## Draft messages with `setComposerValue`
 
-Use `setComposerValue` to pre-fill or update the composer text from your own UI:
+The following controls can use `setComposerValue` to update a draft.
 
 - Quick-reply chips that insert a suggested reply.
 - “Ask again with more detail” buttons that tweak the last question.
@@ -107,7 +105,8 @@ This call updates the draft. The user can edit it before sending.
 
 ## Send messages with `sendUserMessage`
 
-Use `sendUserMessage` when your app needs to initiate a turn directly—for example, from a custom toolbar button or a widget action handled on the client.
+Use `sendUserMessage` when your app needs to initiate a turn directly—for
+example, from a custom toolbar button or a widget action handled on the client.
 
 ```tsx
 function ContactSupportButton({
@@ -134,4 +133,3 @@ function ContactSupportButton({
 ```
 
 You can also rely on the current active thread when calling `sendUserMessage` without `newThread: true`.
-

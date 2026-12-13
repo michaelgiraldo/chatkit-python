@@ -30,7 +30,11 @@ from tests.helpers.server import DEFAULT_CONTEXT
 from tests.helpers.turn_server import RecordingServer, create_thread
 from turnspan._agent_stream import stream_agent_response
 from turnspan.agents import AgentContext
-from turnspan.errors import CustomStreamError, ErrorCode, InvalidOperationError
+from turnspan.errors import (
+    ConflictError,
+    CustomStreamError,
+    InvalidOperationError,
+)
 from turnspan.events import (
     ErrorEvent,
     StreamOptionsEvent,
@@ -41,7 +45,7 @@ from turnspan.models import AssistantMessageItem, ThreadMetadata
 from turnspan.protocol import encode_message
 from turnspan.requests import ThreadGetByIdParams, ThreadsGetByIdReq
 from turnspan.server import Server
-from turnspan.store import ApprovalThreadStore, ConflictError, ThreadStore
+from turnspan.store import ApprovalThreadStore, ThreadStore
 from turnspan.turns import (
     ApprovalCheckpoint,
     ApprovalRequired,
@@ -131,7 +135,7 @@ async def test_approval_pause_saves_private_state_and_resumes_after_review(
                         emitted_checkpoints.append(event.checkpoint)
                     yield event
 
-        server = RecordingServer(tmp_path, respond)
+        server = RecordingServer(tmp_path, respond, agent=agent)
         events = await server.consume(create_thread())
         ((turn, outcome, _),) = server.finished
         assert outcome is TurnOutcome.WAITING
@@ -314,7 +318,8 @@ async def test_turn_fails_when_approval_checkpoint_cannot_be_saved(
     else:
         monkeypatch.setattr(server.store, "pause_for_approval", fail_pause)
     events = await server.consume(create_thread())
-    assert events[-1] == ErrorEvent(code=ErrorCode.STREAM_ERROR, allow_retry=True)
+    assert isinstance(events[-1], ErrorEvent) and not events[-1].allow_retry
+    assert events[-1].message and "Check" in events[-1].message
     ((_, outcome, _),) = server.finished
     assert outcome is TurnOutcome.FAILED
     assert all(b"private-checkpoint" not in encode_message(event) for event in events)
@@ -477,7 +482,7 @@ async def test_approval_store_errors_at_the_python_boundary(
         assert not failures
     else:
         (failure,) = failures
-        assert failure.turnspan_operation == stage
-        assert failure.turnspan_error_type == "OSError"
+        assert failure.turnspan_stage == stage
+        assert failure.turnspan_exception_type == "OSError"
         assert failure.exc_info is None
         assert "private decisions" not in failure.getMessage()

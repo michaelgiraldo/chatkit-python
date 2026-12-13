@@ -4,12 +4,12 @@ import json
 from pathlib import Path
 
 import pytest
-from agents import Agent, ModelSettings, RunConfig, handoff
+from agents import Agent, ModelSettings, RunConfig, function_tool, handoff
 from agents.testing import ScriptedModel, assistant_message, function_call
 
 from tests._types import RequestContext
 from tests.test_native_history import OWNER, allow_text, message, run
-from turnspan.models import UserMessageItem
+from turnspan.models import AssistantMessageItem, UserMessageItem
 from turnspan.operations import AddUserMessage, CreateThread, RetryResponse
 from turnspan.server import Server, StreamingResult
 from turnspan.sqlite import SQLiteThreadStore
@@ -133,11 +133,100 @@ async def test_provider_mode_checks_handoff_target_before_model_call(
         stream = await build().execute(CreateThread(input=message("Delegate")), OWNER)
         assert isinstance(stream, StreamingResult)
         await run(stream, TurnState.FAILED)
-        reason = (
-            "Output guardrails" if incompatible == "guardrail" else "response storage"
-        )
-        assert reason in caplog.text
+        (record,) = [r for r in caplog.records if r.name == "turnspan"]
+        assert vars(record)["turnspan_stage"] == "validate_policy"
+        assert vars(record)["turnspan_turn_id"] == stream.turn_id
     else:
         with pytest.raises(ValueError, match="guardrails|storage"):
             build()
     assert not target_model.calls
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    ["memory", "client_tool_continuation", "no_guardrail", "cycle", "disabled"],
+)
+def test_invalid_reviewed_delivery_fails_at_construction(tmp_path: Path, invalid: str):
+    calls = []
+
+    @function_tool
+    async def record() -> str:
+        """Record a synthetic action."""
+        calls.append("tool")
+        return "Recorded."
+
+    model = ScriptedModel([
+        [function_call("record", {}, call_id="record_1")],
+        [assistant_message("Candidate.")],
+    ])
+    agent = Agent(name="Parent", model=model, tools=[record])
+    if invalid == "cycle":
+        child = Agent(name="Child", model=model, handoffs=[agent])
+        agent.handoffs.append(child)
+    if invalid == "disabled":
+        agent.handoffs.append(
+            handoff(
+                Agent(name="Child", model=model, output_guardrails=[allow_text]),
+                is_enabled=False,
+            )
+        )
+    reason = (
+        "local"
+        if invalid in {"memory", "client_tool_continuation"}
+        else "output guardrail"
+    )
+    with pytest.raises(ValueError, match=reason):
+        Server(
+            agent,
+            store=SQLiteThreadStore[RequestContext](tmp_path / "review.db"),
+            run_config=RunConfig(tracing_disabled=True),
+            delivery="reviewed_text",
+            memory="responses" if invalid == "memory" else "local",
+            client_tool_continuation="responses"
+            if invalid == "client_tool_continuation"
+            else "local",
+        )
+    assert not model.calls and not calls
+
+
+@pytest.mark.parametrize("review", ["agent", "run_config", "dynamic", "missing"])
+async def test_reviewed_delivery_checks_the_final_agent(
+    tmp_path: Path, review: str, caplog: pytest.LogCaptureFixture
+):
+    child = Agent(
+        name="Child",
+        model=ScriptedModel([[assistant_message("Candidate.")]]),
+        output_guardrails=[allow_text] if review in {"agent", "dynamic"} else [],
+    )
+    parent = Agent(
+        name="Parent",
+        model=ScriptedModel([
+            [function_call("transfer_to_child", {}, call_id="delegate")]
+        ]),
+        handoffs=[handoff(child) if review in {"dynamic", "missing"} else child],
+    )
+    server = Server(
+        parent,
+        store=SQLiteThreadStore[RequestContext](tmp_path / "review.db"),
+        run_config=RunConfig(
+            tracing_disabled=True,
+            output_guardrails=[allow_text] if review == "run_config" else None,
+        ),
+        delivery="reviewed_text",
+    )
+    stream = await server.execute(CreateThread(input=message("Delegate")), OWNER)
+    assert isinstance(stream, StreamingResult)
+    if review == "missing":
+        # An opaque handoff can choose its target only at run time.
+        events = await run(stream, TurnState.FAILED)
+        assert "Candidate." not in str(events)
+        (record,) = [r for r in caplog.records if r.name == "turnspan"]
+        assert vars(record)["turnspan_stage"] == "validate_policy"
+        assert "Candidate." not in caplog.text
+    else:
+        events = await run(stream)
+        assert [
+            e.item.content[0].text
+            for e in events
+            if e.type == "thread.item.done" and isinstance(e.item, AssistantMessageItem)
+        ] == ["Candidate."]

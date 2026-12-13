@@ -25,6 +25,7 @@ from tests._types import RequestContext
 from tests.helpers.provider import client_tool_stream, mock_client, responses_stream
 from turnspan.agent_input import InputConverter
 from turnspan.agents import AgentContext
+from turnspan.errors import ConflictError
 from turnspan.events import ErrorEvent
 from turnspan.memory import ModelHistory
 from turnspan.models import (
@@ -45,7 +46,6 @@ from turnspan.operations import (
 )
 from turnspan.server import Server, StreamingResult
 from turnspan.sqlite import SQLiteThreadStore
-from turnspan.store import ConflictError
 from turnspan.turns import TurnOutcome, TurnState
 
 OWNER = RequestContext(user_id="owner")
@@ -254,6 +254,22 @@ async def test_approved_native_exchange_on_next_turn_after_two_restarts(
     store = SQLiteThreadStore[RequestContext](tmp_path / "db")
     (review,) = await store.load_pending_approval(thread, pause.turn_id, OWNER)
     receipt = await resumed.approve(thread, pause.turn_id, {review: True}, OWNER)
+    if delivery == "reviewed_text":
+        # A streaming worker may be unable to honor the saved review policy.
+        for memory in ("local", "responses"):
+            worker = Server(
+                Agent(name="Approved", model=ScriptedModel([]), tools=[lookup]),
+                store=store,
+                memory=memory,
+                run_config=RunConfig(tracing_disabled=True),
+            )
+            with pytest.raises(ValueError, match="Reviewed text delivery"):
+                await worker.continue_approval(thread, receipt.turn_id, OWNER)
+            assert (
+                await store.load_turn_state(thread, receipt.turn_id, OWNER)
+                == TurnState.ACCEPTED
+            )
+            assert not calls
     events = await run(await resumed.continue_approval(thread, receipt.turn_id, OWNER))
     assert calls == [True] and "PRIVATE_APPROVED_RESULT" not in str(events)
     model = ScriptedModel([[assistant_message("Follow-up")]])

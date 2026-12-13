@@ -8,13 +8,22 @@ from pathlib import Path
 from typing import Literal
 
 import pytest
-from agents import Agent, GuardrailFunctionOutput, RunConfig, output_guardrail
-from agents.testing import ModelStep, ScriptedModel, assistant_message
+from agents import (
+    Agent,
+    GuardrailFunctionOutput,
+    RunConfig,
+    function_tool,
+    output_guardrail,
+)
+from agents.testing import ModelStep, ScriptedModel, assistant_message, function_call
+from agents.tool_context import ToolContext
 
 from tests._types import RequestContext
 from tests.helpers.mock_store import seed_thread
 from tests.test_native_history import OWNER, allow_text, message, run
 from turnspan.actions import IncomingAction
+from turnspan.agents import AgentContext
+from turnspan.events import ClientEffectEvent, ProgressUpdateEvent
 from turnspan.models import AssistantMessageItem, ThreadMetadata
 from turnspan.operations import AddUserMessage, CreateThread, StreamWidgetAction
 from turnspan.server import Server, StreamingResult
@@ -72,6 +81,108 @@ async def test_close_on_final_done_preserves_native_history(
     await run(follow)
     private = json.dumps(model.calls[0].input)
     assert "Visible verdict." in private and "First question." in private
+
+
+@pytest.mark.parametrize(
+    "queued",
+    [ProgressUpdateEvent(text="Looking up"), ClientEffectEvent(name="refresh")],
+    ids=["progress", "effect"],
+)
+async def test_close_on_final_done_with_queued_tool_events(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    queued: ProgressUpdateEvent | ClientEffectEvent,
+):
+    # Force the SDK stream to win the race. The real tool queue then drains
+    # after the final response.output_item.done, independent of scheduling.
+    def model_first(model_events, context_events, *, on_abort):
+        return model_events
+
+    monkeypatch.setattr("turnspan._agent_stream._merge_generators", model_first)
+
+    @function_tool
+    async def lookup(tool: ToolContext[AgentContext]) -> str:
+        """Look up a synthetic fact."""
+        await tool.context.emit(queued)
+        return "private fact"
+
+    path = tmp_path / "queued.db"
+
+    def reopen(model: ScriptedModel):
+        return Server(
+            Agent(name="Agent", model=model, tools=[lookup]),
+            store=SQLiteThreadStore[RequestContext](path),
+            run_config=RunConfig(tracing_disabled=True),
+        )
+
+    model = ScriptedModel([
+        [
+            assistant_message("Checking."),
+            function_call("lookup", {}, call_id="lookup_1"),
+        ],
+        [assistant_message("Found it.")],
+    ])
+    server = reopen(model)
+    stream = await server.execute(CreateThread(input=message("Question.")), OWNER)
+    assert isinstance(stream, StreamingResult) and stream.thread_id and stream.turn_id
+    seen = []
+    async with stream:
+        async for event in stream:
+            if (
+                event.type == "thread.item.updated"
+                and event.update.type == "assistant_message.content_part.text_delta"
+            ):
+                seen.append(event.update.delta)
+            elif event == queued:
+                seen.append("queued")
+            elif event.type == "thread.item.done" and isinstance(
+                event.item, AssistantMessageItem
+            ):
+                state = await server.store.load_turn_state(
+                    stream.thread_id, stream.turn_id, OWNER
+                )
+                seen.append((event.item.content[0].text, state))
+                if event.item.content[0].text == "Found it.":
+                    break
+        else:
+            pytest.fail("Missing final assistant reply")
+
+    assert stream.final_state is TurnState.COMPLETED
+    assert seen == [
+        "Checking.",
+        ("Checking.", TurnState.RUNNING),
+        "Found it.",
+        "queued",
+        ("Found it.", TurnState.COMPLETED),
+    ]
+    restarted = reopen(next_model := ScriptedModel([[assistant_message("Next.")]]))
+    assert (
+        await restarted.store.load_turn_state(stream.thread_id, stream.turn_id, OWNER)
+        is TurnState.COMPLETED
+    )
+    saved = await restarted.store.load_thread_items(
+        stream.thread_id, None, 10, "asc", OWNER
+    )
+    assert [
+        item.content[0].text
+        for item in saved.data
+        if isinstance(item, AssistantMessageItem)
+    ] == ["Checking.", "Found it."]
+    assert "private fact" not in str(saved)
+    follow = await restarted.execute(
+        AddUserMessage(thread_id=stream.thread_id, input=message("Next?")), OWNER
+    )
+    assert isinstance(follow, StreamingResult)
+    await run(follow)
+    history = json.dumps(next_model.calls[0].input)
+    for value in (
+        "Question.",
+        "Checking.",
+        "function_call_output",
+        "private fact",
+        "Found it.",
+    ):
+        assert value in history
 
 
 async def test_next_turn_after_cancel_uses_only_completed_native_history(
@@ -202,7 +313,7 @@ async def test_atomic_reply_rolls_back_if_settling_fails(
     )
     (failure,) = [entry for entry in caplog.records if entry.name == "turnspan"]
     assert "IntegrityError" in failure.getMessage()
-    assert failure.__dict__["turnspan_operation"] == "commit_model_reply"
+    assert failure.__dict__["turnspan_stage"] == "commit_model_reply"
     assert failure.__dict__["turnspan_turn_id"] == stream.turn_id
     assert failure.exc_info is None
     assert "simulated store failure" not in caplog.text
@@ -288,7 +399,7 @@ async def test_provider_task_cancellation_marks_live_turn_failed(
     assert sum(event.type == "error" for event in events) == 1
     assert stream.final_state is TurnState.FAILED
     assert any(
-        getattr(record, "turnspan_operation", None) == "run_agent"
+        getattr(record, "turnspan_stage", None) == "run_agent"
         for record in caplog.records
     )
     assert "private provider detail" not in caplog.text

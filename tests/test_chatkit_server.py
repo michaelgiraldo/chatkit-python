@@ -11,7 +11,7 @@ from tests.helpers.server import (
     DEFAULT_CONTEXT,
     make_server,
 )
-from turnspan.errors import ErrorCode
+from turnspan.errors import NotFoundError
 from turnspan.events import (
     AssistantMessageContentPartTextDelta,
     ProgressUpdateEvent,
@@ -41,7 +41,6 @@ from turnspan.requests import (
     ThreadsCreateReq,
 )
 from turnspan.server import StreamingResult
-from turnspan.store import NotFoundError
 from turnspan.turns import (
     Turn,
 )
@@ -443,7 +442,7 @@ async def test_raising_in_responder_yields_error_event():
         # Yield an errro
         async for e in iter:
             if e.type == "error":
-                assert e.code == ErrorCode.STREAM_ERROR
+                assert not e.allow_retry and e.message and "Check" in e.message
                 break
         else:
             assert False, "Expected error event"

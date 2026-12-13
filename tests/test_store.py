@@ -20,7 +20,12 @@ from tests.helpers.storage_contract import (
     make_thread,
     tool_invocation,
 )
-from turnspan.errors import UnsupportedOperationError
+from turnspan.errors import (
+    ConflictError,
+    NotFoundError,
+    TurnSupersededError,
+    UnsupportedOperationError,
+)
 from turnspan.models import (
     AssistantMessageItem,
     ClientToolCallItem,
@@ -30,7 +35,7 @@ from turnspan.models import (
     UserMessageItem,
 )
 from turnspan.sqlite import SQLiteThreadStore
-from turnspan.store import ConflictError, NotFoundError, ThreadStore
+from turnspan.store import ThreadStore
 from turnspan.store_checks import check_client_tool_store, check_thread_store
 from turnspan.turns import ClientToolContinuation, TurnOutcome, TurnState
 
@@ -311,6 +316,103 @@ async def test_callback_replay_compares_scoped_json_results(tmp_path: Path):
         await submit({"x": [0, False], "y": "a"}, ALTERNATIVE_CONTEXT)
 
 
+@pytest.mark.parametrize("path", [":memory:", Path(":memory:"), ""])
+def test_sqlite_rejects_per_connection_databases(path: str | Path):
+    with pytest.raises(ValueError, match="database file"):
+        SQLiteThreadStore[RequestContext](path)
+
+
+async def test_core_store_check_requires_admitted_messages(tmp_path: Path):
+    class MissingMessageStore(SQLiteThreadStore[RequestContext]):
+        async def begin_turn(self, *args, **kwargs):
+            kwargs.pop("message", None)
+            await super().begin_turn(*args, **kwargs)
+
+    with pytest.raises(AssertionError, match="begin_turn"):
+        await check_thread_store(
+            MissingMessageStore(tmp_path / "messages.db"),
+            DEFAULT_CONTEXT,
+            other_context=ALTERNATIVE_CONTEXT,
+            check_structured_input=False,
+            check_retry=False,
+        )
+
+
+@pytest.mark.parametrize(
+    "operation", ["require_current_turn", "patch_thread", "start_turn"]
+)
+async def test_core_store_check_requires_precise_ownership_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+):
+    store = SQLiteThreadStore[RequestContext](tmp_path / "ownership.db")
+    original = getattr(store, operation)
+
+    async def general_conflict(*args, **kwargs):
+        try:
+            return await original(*args, **kwargs)
+        except TurnSupersededError as exc:
+            raise ConflictError("No longer current") from exc
+
+    monkeypatch.setattr(store, operation, general_conflict)
+    with pytest.raises(AssertionError, match="TurnSupersededError"):
+        await check_thread_store(
+            store, DEFAULT_CONTEXT, other_context=ALTERNATIVE_CONTEXT
+        )
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        ("missing_id", "successor"),
+        ("new_id_on_replay", "replay"),
+        ("changed_answer", "different answer"),
+        ("ignored_submission", "different submission"),
+    ],
+)
+async def test_core_store_check_requires_replayable_form_claims(
+    tmp_path: Path, fault: str, reason: str
+):
+    class BrokenFormStore(SQLiteThreadStore[RequestContext]):
+        async def claim_pending_item(
+            self,
+            thread_id,
+            expected,
+            replacement,
+            context,
+            *,
+            next_turn_id=None,
+            submission=None,
+        ):
+            if (
+                fault == "changed_answer"
+                and expected.status == "answered"
+                and expected != replacement
+            ):
+                return next_turn_id
+            successor = await super().claim_pending_item(
+                thread_id,
+                expected,
+                replacement,
+                context,
+                next_turn_id=next_turn_id,
+                submission=None if fault == "ignored_submission" else submission,
+            )
+            if fault == "missing_id":
+                return None
+            if fault == "new_id_on_replay":
+                return next_turn_id
+            return successor
+
+    path = tmp_path / "forms.db"
+    with pytest.raises(AssertionError, match=reason):
+        await check_thread_store(
+            BrokenFormStore(path),
+            DEFAULT_CONTEXT,
+            other_context=ALTERNATIVE_CONTEXT,
+            peer=BrokenFormStore(path),
+        )
+
+
 @pytest.mark.asyncio
 async def test_app_store_checks_work_with_independent_instances(tmp_path: Path):
     path = tmp_path / "contract.sqlite3"
@@ -430,11 +532,9 @@ async def test_core_store_check_skips_unsupported_operations(
 ):
     class TextStore(SQLiteThreadStore[RequestContext]):
         claim_pending_item = ThreadStore.claim_pending_item
-        truncate_after = (
-            SQLiteThreadStore.truncate_after
-            if supports_retry
-            else ThreadStore.truncate_after
-        )
+        if not supports_retry:
+            load_retry_target = ThreadStore.load_retry_target
+            begin_retry = ThreadStore.begin_retry
         delete_thread = ThreadStore.delete_thread
 
     path = tmp_path / "text-operations.sqlite3"
@@ -459,7 +559,8 @@ async def test_client_tool_store_check_works_without_retry_or_thread_deletion(
     tmp_path: Path,
 ):
     class CallbackStore(SQLiteThreadStore[RequestContext]):
-        truncate_after = ThreadStore.truncate_after
+        load_retry_target = ThreadStore.load_retry_target
+        begin_retry = ThreadStore.begin_retry
         delete_thread = ThreadStore.delete_thread
 
     path = tmp_path / "callback-operations.sqlite3"
@@ -639,7 +740,7 @@ async def test_reopening_an_answered_form_requires_an_explicit_owner(form_store)
 
 
 @pytest.mark.asyncio
-async def test_file_backed_example_reopens_with_stable_timestamp_order(tmp_path: Path):
+async def test_reopen_pages_tied_timestamps_by_admission_order(tmp_path: Path):
     path = tmp_path / "turns.sqlite3"
     thread = make_thread()
     store = SQLiteThreadStore[RequestContext](path)
@@ -660,11 +761,11 @@ async def test_file_backed_example_reopens_with_stable_timestamp_order(tmp_path:
     reopened = SQLiteThreadStore[RequestContext](path)
     assert await reopened.load_thread(thread.id, DEFAULT_CONTEXT) == thread
     page = await reopened.load_thread_items(thread.id, None, 1, "asc", DEFAULT_CONTEXT)
-    assert [item.id for item in page.data] == ["a"]
+    assert [item.id for item in page.data] == ["b"]
     second_page = await reopened.load_thread_items(
         thread.id, page.after, 1, "asc", DEFAULT_CONTEXT
     )
-    assert [item.id for item in second_page.data] == ["b"]
+    assert [item.id for item in second_page.data] == ["a"]
 
 
 @pytest.mark.asyncio
@@ -881,8 +982,8 @@ async def test_worker_failure_while_cancelling_preserves_cancellation(
     with pytest.raises(asyncio.CancelledError):
         await task
     (record,) = [r for r in caplog.records if r.name == "turnspan"]
-    assert record.turnspan_operation == "settle_cancelled_sqlite_work"
-    assert record.turnspan_error_type == "OperationalError"
+    assert record.turnspan_stage == "settle_cancelled_sqlite_work"
+    assert record.turnspan_exception_type == "OperationalError"
     assert record.exc_info is None
     assert "private database details" not in caplog.text
 

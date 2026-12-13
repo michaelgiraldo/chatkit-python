@@ -1,6 +1,8 @@
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Literal
+from unittest.mock import AsyncMock, Mock
 
 import httpx2
 import pytest
@@ -19,19 +21,21 @@ from agents.testing import ScriptedModel, assistant_message, function_call
 from tests._types import RequestContext
 from tests.helpers.provider import client_tool_stream, mock_client, responses_stream
 from turnspan.agents import AgentContext
-from turnspan.errors import InvalidOperationError
+from turnspan.errors import ConflictError, InvalidOperationError, NotFoundError
 from turnspan.events import ThreadItemDoneEvent, ThreadItemUpdatedEvent
 from turnspan.models import (
     AssistantMessageItem,
     InferenceOptions,
+    Thread,
     UserMessageInput,
     UserMessageTextContent,
 )
-from turnspan.operations import CreateThread
+from turnspan.operations import CreateThread, ReadThread
+from turnspan.protocol import encode_message
 from turnspan.server import Server, StreamingResult
 from turnspan.sqlite import SQLiteThreadStore
-from turnspan.store import ApprovalThreadStore, ConflictError
-from turnspan.turns import TurnState
+from turnspan.store import ApprovalThreadStore
+from turnspan.turns import ToolReview, TurnState
 
 
 @pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
@@ -257,19 +261,23 @@ async def test_nested_review_separates_reused_provider_call_ids(
     assert executed == []
 
     restarted = reopen(resuming=True)
-    store = restarted.store
-    assert isinstance(store, ApprovalThreadStore)
-    left, right = await store.load_pending_approval(
-        original.thread_id, original.turn_id, requester
+    reviews = await restarted.pending_reviews(
+        original.thread_id,
+        original.turn_id,
+        requester,
+        summarize=lambda call: call.agent_name,
     )
-    assert left != right
-    assert left.startswith("review_") and right.startswith("review_")
+    assert sorted(reviews.values()) == ["left", "right"]
+    assert all(key.startswith("review_") for key in reviews)
     with pytest.raises(InvalidOperationError, match="one boolean decision"):
         await restarted.approve(
             original.thread_id, original.turn_id, {"shared": True}, requester
         )
     continuation = await restarted.resume_approval(
-        original.thread_id, original.turn_id, {left: True, right: False}, requester
+        original.thread_id,
+        original.turn_id,
+        {key: branch == "left" for key, branch in reviews.items()},
+        requester,
     )
     events = [event async for event in continuation]
     assert continuation.final_state is TurnState.COMPLETED
@@ -281,3 +289,142 @@ async def test_nested_review_separates_reused_provider_call_ids(
     ]
     assert reply.content[0].text == "Both reviews processed"
     assert executed == ["left"]
+
+
+@pytest.fixture
+async def paused_labels(tmp_path: Path):
+    database = tmp_path / "labels.sqlite3"
+    owner = RequestContext(user_id="owner")
+    executed: list[str] = []
+
+    @function_tool(needs_approval=True)
+    async def label(value: str, note: str) -> str:
+        """Apply one label."""
+        executed.append(value)
+        return note
+
+    def reopen(model: ScriptedModel) -> Server[RequestContext]:
+        return Server(
+            Agent(name="Labels", tools=[label], model=model),
+            store=SQLiteThreadStore[RequestContext](database),
+            run_config=RunConfig(tracing_disabled=True),
+        )
+
+    first = ScriptedModel([
+        [
+            function_call(
+                "label",
+                {"value": value, "note": "private-tool-note"},
+                call_id=f"provider-{value}",
+            )
+            for value in ("alpha", "beta")
+        ]
+    ])
+    paused = await reopen(first).execute(
+        CreateThread(
+            input=UserMessageInput(
+                content=[UserMessageTextContent(text="Label both")],
+                attachments=[],
+                inference_options=InferenceOptions(),
+            )
+        ),
+        owner,
+    )
+    assert isinstance(paused, StreamingResult)
+    events = [event async for event in paused]
+    assert paused.final_state is TurnState.WAITING
+    assert paused.thread_id and paused.turn_id
+    second = ScriptedModel([[assistant_message("Finished")]])
+    scope = (paused.thread_id, paused.turn_id, owner)
+    return reopen(second), scope, executed, second, events
+
+
+async def test_pending_reviews_bind_same_tool_calls_after_restart(
+    paused_labels, caplog: pytest.LogCaptureFixture
+):
+    server, scope, executed, model, events = paused_labels
+    thread, parent, owner = scope
+
+    def summarize(call: ToolReview) -> str:
+        assert call.agent_name == "Labels" and call.tool_name == "label"
+        assert "private-tool-note" not in repr(call)
+        assert call.arguments
+        value = json.loads(call.arguments)["value"]
+        return {"alpha": "Apply label A", "beta": "Apply label B"}[value]
+
+    reviews = await server.pending_reviews(*scope, summarize=summarize)
+    assert set(reviews.values()) == {"Apply label A", "Apply label B"}
+    assert set(reviews) == set(await server.store.load_pending_approval(*scope))
+    assert await server.pending_reviews(*scope, summarize=summarize) == reviews
+    assert executed == [] and not model.calls
+    decisions = {
+        review_id: summary == "Apply label B"
+        for review_id, summary in reversed(reviews.items())
+    }
+    resumed = await server.resume_approval(thread, parent, decisions, owner)
+    events.extend([event async for event in resumed])
+    assert resumed.final_state is TurnState.COMPLETED
+    assert executed == ["beta"]
+    transcript = await server.execute(ReadThread(thread_id=thread), owner)
+    assert isinstance(transcript, Thread)
+    browser = b"".join(encode_message(item) for item in [*events, transcript])
+    for private in [
+        "private-tool-note",
+        "provider-alpha",
+        "provider-beta",
+        *reviews,
+        *reviews.values(),
+    ]:
+        assert private.encode() not in browser and private not in caplog.text
+    with pytest.raises(ConflictError):
+        await server.pending_reviews(*scope, summarize=summarize)
+
+
+async def test_pending_reviews_require_owner_current_turn_and_bound_ids(
+    paused_labels, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    server, scope, executed, model, _ = paused_labels
+    thread, parent, owner = scope
+    summarize = Mock(return_value="unused")
+    with pytest.raises(NotFoundError):
+        await server.pending_reviews(
+            thread, parent, RequestContext(user_id="other"), summarize=summarize
+        )
+    with pytest.raises(ConflictError):
+        await server.pending_reviews(thread, "other-turn", owner, summarize=summarize)
+
+    checkpoint = await server.store.load_pending_checkpoint(*scope)
+    mismatched = checkpoint.model_copy(
+        update={"pending_review_ids": checkpoint.pending_review_ids[::-1]}
+    )
+    monkeypatch.setattr(
+        server.store, "load_pending_checkpoint", AsyncMock(return_value=mismatched)
+    )
+    with pytest.raises(ValueError, match="does not match its pending reviews"):
+        await server.pending_reviews(*scope, summarize=summarize)
+    summarize.assert_not_called()
+    assert any(
+        getattr(r, "turnspan_stage", None) == "verify_checkpoint"
+        for r in caplog.records
+    )
+    assert executed == [] and not model.calls
+
+
+async def test_failed_review_formatter_leaves_pending_calls_private(
+    paused_labels, caplog: pytest.LogCaptureFixture
+):
+    server, scope, executed, model, _ = paused_labels
+
+    def fail(call: ToolReview) -> str:
+        raise RuntimeError(call.arguments)
+
+    for summarize in [fail, lambda call: " ", lambda call: call]:
+        with pytest.raises(InvalidOperationError) as error:
+            await server.pending_reviews(*scope, summarize=summarize)
+        assert "private-tool-note" not in str(error.value)
+    assert "private-tool-note" not in caplog.text
+    assert [
+        vars(r)["turnspan_stage"] for r in caplog.records if r.name == "turnspan"
+    ] == ["format_review"] * 3
+    assert await server.store.load_turn_state(*scope) is TurnState.WAITING
+    assert executed == [] and not model.calls

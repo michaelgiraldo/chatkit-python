@@ -7,7 +7,6 @@ import pytest
 
 from tests._types import RequestContext
 from tests.helpers.server import DEFAULT_CONTEXT, make_server
-from turnspan.errors import ErrorCode
 from turnspan.events import (
     AssistantMessageContentPartAdded,
     AssistantMessageContentPartAnnotationAdded,
@@ -283,9 +282,8 @@ async def test_stream_can_be_read_across_tasks(responder_fails):
             assert first == ProgressUpdateEvent(text="First")
             second = await asyncio.create_task(anext(stream))
             if responder_fails:
-                assert second == ErrorEvent(
-                    code=ErrorCode.STREAM_ERROR, allow_retry=True
-                )
+                assert isinstance(second, ErrorEvent) and not second.allow_retry
+                assert second.message and "Check" in second.message
             else:
                 assert second == ProgressUpdateEvent(text="Second")
 
@@ -349,8 +347,8 @@ async def test_stream_context_preserves_primary_failure_and_reports_close(
     if interrupted:
         assert caught.value is primary
         (failure,) = [r for r in caplog.records if r.name == "turnspan"]
-        assert failure.turnspan_operation == "close_interrupted_stream"
-        assert failure.turnspan_error_type == "OSError"
+        assert failure.turnspan_stage == "close_interrupted_stream"
+        assert failure.turnspan_exception_type == "OSError"
         assert failure.turnspan_turn_id == result.turn_id
         assert failure.exc_info is None
         assert "private" not in caplog.text

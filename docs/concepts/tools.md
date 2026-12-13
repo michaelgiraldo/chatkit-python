@@ -1,52 +1,47 @@
 # Tools
 
-Tools let the assistant call into your application logic during a turn—for example to search data, run a workflow, or fetch the user’s current context—then feed the results back into the model.
+An agent can call a tool to get information or take an action. Choose where
+to run it according to who can access the data and whether the model needs
+the result.
 
-At a high level:
-
-- **Server tools** run on your backend. The inference pipeline returns their
-  results to the model. A tool can also emit progress or widgets for the browser.
-- **Client tools** run in the browser or host app. ChatKit surfaces the call as a streamed thread item. The tool’s output becomes input for a new agent run.
+| Task | Use | What happens next |
+| --- | --- | --- |
+| Look up an order in your database | Server tool | The SDK can use the result in the same run. |
+| Read the current selection in a document | Client tool | The browser sends the result to a new turn. |
+| Open a dialog without waiting for a result | [Client effect](../guides/update-client-during-response.md#trigger-client-side-effects-without-blocking) | The browser handles the event while the run continues. |
 
 ## Server tools
 
-Register a Python function tool on your Agents SDK agent. The SDK runs it
-and feeds its result back to the model. Turnspan projects the run's public
-events into the ChatKit thread and saves the completed exchange in model
-history.
+Register a Python function tool on your Agents SDK agent. Check access using
+the authenticated request context in [`AgentContext`](../api/turnspan/agents.md#agent-context).
+Turnspan saves the completed exchange, including private tool calls and
+results, in [model history](model-memory.md). With streaming delivery, a
+tool can also send progress or widgets to the browser.
 
-Use server tools to:
-
-- Look up data in your own APIs or databases.
-- Kick off long-running jobs while streaming progress updates.
-- Update your own domain state (tickets, orders, files, etc.) in response to a turn.
-
-From the model’s perspective, tools are structured, named capabilities it can invoke instead of guessing from free text.
+If a tool requires human authorization, [pause for tool approval](../guides/tool-approvals.md)
+before execution. Reviewing the final answer cannot undo an external action.
 
 ## Client tools
 
-Some operations can only run on the client—for example:
+Use streaming delivery for callbacks. A run can request one browser tool
+and can also execute server tools. A run waiting for human approval cannot
+also hand off a browser tool.
 
-- Reading the current selection in a canvas or document.
-- Reading selected local application state your backend cannot access directly.
-- Calling into the host app (for example, a design tool or IDE) via its own APIs.
+1. Configure the agent's `StopAtTools` with the Python tool name. In the
+   tool, call `ctx.context.request_client_tool(ctx, name=..., arguments=...)`.
+2. Turnspan uses a `ClientToolThreadStore` to save the pending
+   `ClientToolCallItem` and its private invocation together, then streams
+   the browser item.
+3. ChatKit calls your `onClientTool` handler with the tool name and
+   `params: {item_id, input}`. Return `{item_id, output}` with the same ID.
+4. The server claims that pending call in the authorized thread. It saves
+   the output and continues the agent with the result matched to the
+   original model call, including the other tool results from that exchange.
 
-Client tools let the model request that kind of data in a streamed response.
-
-- On the server, you configure the Agents SDK to end the current run at the client tool with `StopAtTools`. Turnspan accepts one browser invocation per run and preserves the outputs of server tools executed in the same response.
-- An agent tool calls `ctx.context.request_client_tool(...)`. Turnspan uses a
-  `ClientToolThreadStore` to save the pending `ClientToolCallItem` and private
-  invocation together, then streams the browser item.
-- ChatKit calls your `onClientTool` handler with the tool name and
-  `params: {item_id, input}`. Return `{item_id, output}` with the same item ID.
-- The server claims the exact pending call in the authorized thread, saves the output, and resumes the agent with the result matched to the original native function call. Turnspan also restores any sibling tool results from that exchange.
-
-A callback can start one continuation. Resending the same item ID and JSON
-output after a lost response uses the original continuation. A different
-output conflicts. When the visitor sends a new message or retries the turn,
-the store cancels a still-pending call and rejects its late callback.
-[Client tool lifecycle](../guides/update-client-during-response.md#know-when-a-callback-can-complete)
-
-Use client tools when the model needs fresh, local context it cannot safely obtain from server-side state alone.
+After a lost response, resending the same item ID and JSON output uses the
+original continuation. Different output conflicts. When the store accepts a
+new message or retry, it cancels a still-pending call and rejects its late
+callback.
 
 [Client tool example](../guides/update-client-during-response.md#call-client-tools-mid-inference)
+· [Callback lifecycle](../guides/update-client-during-response.md#know-when-a-callback-can-complete)

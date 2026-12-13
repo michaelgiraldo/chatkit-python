@@ -1,4 +1,6 @@
-"""Validate provider-managed history before an agent sends a model request."""
+"""Check delivery and provider-managed history before an agent sends a model request."""
+
+from collections.abc import Iterator
 
 from agents import (
     Agent,
@@ -9,8 +11,41 @@ from agents import (
     TResponseInputItem,
 )
 
-from .errors import ErrorCode, StreamError
-from .logger import logger
+from ._request import failure_stage
+from .diagnostics import Stage
+from .errors import ConfigurationError
+
+
+def _declared_agents(root: Agent) -> Iterator[Agent]:
+    """Walk static handoffs once, without running application callbacks."""
+    pending = [root]
+    seen: set[int] = set()
+    while pending:
+        agent = pending.pop()
+        if id(agent) in seen:
+            continue
+        seen.add(id(agent))
+        yield agent
+        pending.extend(target for target in agent.handoffs if isinstance(target, Agent))
+
+
+def validate_reviewed_text(root: Agent, config: RunConfig | None) -> None:
+    """Reject runs that cannot possibly review the final output."""
+    if config and config.output_guardrails:
+        return
+    for agent in _declared_agents(root):
+        if agent.output_guardrails:
+            return
+        # A handoff callback may choose a guarded target at run time.
+        # The SDK must still confirm a passed check on the actual final text.
+        if any(
+            not isinstance(target, Agent) and target.is_enabled is not False
+            for target in agent.handoffs
+        ):
+            return
+    raise ConfigurationError(
+        "Reviewed text delivery requires an output guardrail on a final agent or in RunConfig."
+    )
 
 
 class ResponsesPolicy(RunHooks):
@@ -20,24 +55,19 @@ class ResponsesPolicy(RunHooks):
     def validate(self, root: Agent) -> None:
         """Inspect declared agents without invoking dynamic handoff callbacks."""
         if self.config.handoff_input_filter or self.config.nest_handoff_history:
-            raise ValueError("Filtered or nested handoffs require local model history.")
+            raise ConfigurationError(
+                "Filtered or nested handoffs require local model history."
+            )
         if (
             self.config.run_handoff_input_guardrails
             and self.config.call_model_input_filter
         ):
-            raise ValueError("Filtered handoff guardrails require local model history.")
-        pending = [root]
-        seen = set()
-        while pending:
-            agent = pending.pop()
-            if id(agent) in seen:
-                continue
-            seen.add(id(agent))
-            if reason := self._incompatible_setting(agent):
-                raise ValueError(reason)
-            pending.extend(
-                target for target in agent.handoffs if isinstance(target, Agent)
+            raise ConfigurationError(
+                "Filtered handoff guardrails require local model history."
             )
+        for agent in _declared_agents(root):
+            if reason := self._incompatible_setting(agent):
+                raise ConfigurationError(reason)
 
     def _incompatible_setting(self, agent: Agent) -> str | None:
         if agent.output_guardrails or self.config.output_guardrails:
@@ -68,5 +98,5 @@ class ResponsesPolicy(RunHooks):
         # A custom handoff chooses its target at runtime. Check it before its
         # first model request, even on a thread with no provider parent yet.
         if reason := self._incompatible_setting(agent):
-            logger.error("%s", reason)
-            raise StreamError(ErrorCode.STREAM_ERROR)
+            with failure_stage(Stage.VALIDATE_POLICY):
+                raise ConfigurationError(reason)

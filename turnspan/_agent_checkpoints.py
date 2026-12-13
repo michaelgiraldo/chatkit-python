@@ -1,7 +1,7 @@
 """Save and restore Agents SDK run state for pending tool approvals."""
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from hashlib import sha256
 from typing import Literal
 from uuid import uuid4
@@ -16,7 +16,10 @@ from agents import (
 from agents import __version__ as _AGENTS_SDK_VERSION
 from pydantic import BaseModel
 
-from .turns import ApprovalCheckpoint
+from ._request import failure_stage
+from .diagnostics import Stage
+from .errors import ApprovalError, InvalidOperationError
+from .turns import ApprovalCheckpoint, ToolReview
 
 
 def _bind_review_ids(
@@ -27,7 +30,7 @@ def _bind_review_ids(
         or len(approvals) != len(review_ids)
         or len(set(review_ids)) != len(review_ids)
     ):
-        raise ValueError("The checkpoint does not match its pending reviews.")
+        raise ApprovalError("The checkpoint does not match its pending reviews.")
 
     identities: list[str] = []
     try:
@@ -51,10 +54,12 @@ def _bind_review_ids(
                 )
             )
     except TypeError, ValueError:
-        raise ValueError("Cannot bind a pending tool approval safely.") from None
+        raise ApprovalError("Cannot bind a pending tool approval safely.") from None
 
     if len(set(identities)) != len(identities):
-        raise ValueError("The SDK returned indistinguishable pending tool approvals.")
+        raise ApprovalError(
+            "The SDK returned indistinguishable pending tool approvals."
+        )
 
     # Bind the public IDs to the ordered SDK entries without exposing tool data.
     entries = list(zip(review_ids, identities, strict=True))
@@ -77,6 +82,56 @@ def create_approval_checkpoint(
     )
 
 
+async def _restore_bound_approvals[TContext](
+    agent: Agent[TContext],
+    checkpoint: ApprovalCheckpoint,
+    *,
+    context: TContext | None = None,
+) -> tuple[RunState, dict[str, ToolApprovalItem]]:
+    review_ids = checkpoint.pending_review_ids
+    state = await RunState.from_string(
+        agent,
+        checkpoint.payload,
+        context_override=RunContextWrapper(context=context),
+    )
+    approvals = state.get_interruptions()
+    if _bind_review_ids(approvals, review_ids) != checkpoint.review_binding:
+        raise ApprovalError("The checkpoint does not match its pending reviews.")
+    return state, dict(zip(review_ids, approvals, strict=True))
+
+
+async def summarize_pending_reviews[TContext](
+    agent: Agent[TContext],
+    checkpoint: ApprovalCheckpoint,
+    summarize: Callable[[ToolReview], str],
+) -> dict[str, str]:
+    # A read needs no live request context and never runs the agent.
+    with failure_stage(Stage.VERIFY_CHECKPOINT):
+        _, approvals = await _restore_bound_approvals(agent, checkpoint)
+    summaries: dict[str, str] = {}
+    with failure_stage(Stage.FORMAT_REVIEW):
+        for review_id, approval in approvals.items():
+            call = ToolReview(
+                agent_name=approval.agent.name,
+                tool_name=approval.name,
+                tool_namespace=approval.tool_namespace,
+                arguments=approval.arguments,
+            )
+            try:
+                summary = summarize(call)
+            except Exception:
+                # Formatter failures can contain unredacted arguments.
+                raise InvalidOperationError(
+                    "Could not summarize a pending tool call."
+                ) from None
+            if type(summary) is not str or not summary.strip():
+                raise InvalidOperationError(
+                    "Return nonempty text for each pending tool call."
+                )
+            summaries[review_id] = summary
+    return summaries
+
+
 async def restore_approval_checkpoint[TContext](
     agent: Agent[TContext],
     context: TContext,
@@ -87,18 +142,12 @@ async def restore_approval_checkpoint[TContext](
     if decisions.keys() != set(review_ids) or any(
         type(decision) is not bool for decision in decisions.values()
     ):
-        raise ValueError("Provide one boolean decision for each pending review ID.")
+        raise ApprovalError("Provide one boolean decision for each pending review ID.")
 
-    state = await RunState.from_string(
-        agent,
-        checkpoint.payload,
-        context_override=RunContextWrapper(context=context),
+    state, approvals = await _restore_bound_approvals(
+        agent, checkpoint, context=context
     )
-    approvals = state.get_interruptions()
-    if _bind_review_ids(approvals, review_ids) != checkpoint.review_binding:
-        raise ValueError("The checkpoint does not match its pending reviews.")
-
-    for approval, review_id in zip(approvals, review_ids, strict=True):
+    for review_id, approval in approvals.items():
         if decisions[review_id]:
             state.approve(approval)
         else:

@@ -1,4 +1,4 @@
-"""Run the opt-in Python 3.14t compatibility check with the default GIL policy."""
+"""Run the opt-in free-threaded compatibility check with the default GIL policy."""
 
 import importlib
 import platform
@@ -19,6 +19,7 @@ def pytest_sessionstart() -> None:
         "turnspan.server",
         "turnspan.fastapi",
         "turnspan.agents",
+        "turnspan.observability",
         "turnspan.sqlite",
         "turnspan.templates",
     ):
@@ -27,10 +28,10 @@ def pytest_sessionstart() -> None:
 
 
 def main() -> None:
-    if sys.version_info[:2] != (3, 14) or not sysconfig.get_config_var(
+    if sys.version_info[:2] not in {(3, 14), (3, 15)} or not sysconfig.get_config_var(
         "Py_GIL_DISABLED"
     ):
-        raise SystemExit("Run this canary on free-threaded CPython 3.14.")
+        raise SystemExit("Run this canary on free-threaded CPython 3.14 or 3.15.")
     if sys.flags.gil is not None:
         raise SystemExit("Run this canary without setting PYTHON_GIL or -X gil.")
 

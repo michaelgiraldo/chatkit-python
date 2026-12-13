@@ -4,7 +4,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
-from .errors import InvalidOperationError, UnsupportedOperationError
+from .errors import (
+    ConflictError,
+    InvalidOperationError,
+    NotFoundError,
+    UnsupportedOperationError,
+)
 from .memory import ModelHistory
 from .models import (
     AssistantMessageItem,
@@ -60,16 +65,12 @@ def default_generate_id(item_type: StoreItemType) -> str:
 HIDDEN_ITEM_TYPES = ("hidden_context_item", "sdk_hidden_context")
 
 
-class NotFoundError(Exception):
-    pass
+@dataclass(frozen=True, slots=True, repr=False)
+class RetryTarget:
+    """One caller-scoped message and the store revision used for a retry."""
 
-
-class ConflictError(Exception):
-    """The stored state no longer permits the requested operation."""
-
-
-class TurnSupersededError(ConflictError):
-    """Another turn owns the thread, or the thread no longer exists."""
+    message: UserMessageItem
+    revision: str
 
 
 type PendingTurnItem = ClientToolCallItem | StructuredInputItem
@@ -150,7 +151,13 @@ def validate_client_tool_registration(
 
 
 class ThreadStore[TContext = Any](ABC):
-    """Persist threads and their items, with access scoped by the request context."""
+    """Persist threads and their items, with access scoped by the request context.
+
+    When a turn loses ownership, raise `TurnSupersededError` from ownership
+    checks and turn-scoped writes. This lets an in-flight stream stop cleanly.
+    Use `ConflictError` for other conflicts such as a duplicate start.
+    `finish_turn` returns the recorded disposition even after supersession.
+    """
 
     def generate_thread_id(self, context: TContext) -> str:
         """Return a new identifier for a thread. Override this method to customize thread ID generation."""
@@ -255,14 +262,18 @@ class ThreadStore[TContext = Any](ABC):
 
     @abstractmethod
     async def start_turn(self, thread_id: str, turn_id: str, context: TContext) -> None:
-        """Atomically move the current accepted turn to running, once."""
+        """Atomically move the current accepted turn to running, once.
+
+        Raise `TurnSupersededError` for a stale owner and `ConflictError`
+        for a current turn that has already started.
+        """
         pass
 
     @abstractmethod
     async def require_current_turn(
         self, thread_id: str, turn_id: str, context: TContext
     ) -> None:
-        """Raise `ConflictError` when this turn no longer owns the thread."""
+        """Raise `TurnSupersededError` when this turn no longer owns the thread."""
         pass
 
     @abstractmethod
@@ -313,9 +324,11 @@ class ThreadStore[TContext = Any](ABC):
         *,
         include_hidden: bool = True,
     ) -> Page[ThreadItem]:
-        """Load up to `limit` items in creation order, starting after `after`.
+        """Load up to `limit` items in admission order, starting after `after`.
 
-        Use a stable order for items with the same timestamp. Accept `"asc"`
+        Assign an immutable position when the item is first inserted. Record
+        the model predecessor in that same transaction for user messages.
+        Use this order for retries too. Accept `"asc"`
         for oldest first and `"desc"` for newest first. If more items exist,
         set `has_more=True` and return a cursor in `Page.after` for the next page.
         When `include_hidden=False`, exclude `HIDDEN_ITEM_TYPES` and pending
@@ -393,33 +406,39 @@ class ThreadStore[TContext = Any](ABC):
         Record which turn issued a form. If a different turn is ACCEPTED or
         RUNNING, reject the claim in the same transaction and leave the form
         pending. A form with no recorded owner can be claimed when the thread
-        is idle. Accept a supplied successor turn in the same transaction.
+        is idle. Save the original `submission` and accept the supplied
+        `next_turn_id` in the same transaction. Return that ID on success.
+
+        An identical replay returns the saved successor, even if `expected`
+        is already answered or skipped. Raise `ConflictError` on a different
+        submission, including changes that yield the same displayed answer.
+        Return `None` only for a claim without a successor.
         """
         raise UnsupportedOperationError("Pending input is unavailable.")
 
-    async def truncate_after(
-        self,
-        thread_id: str,
-        item_id: str,
-        context: TContext,
-        *,
-        next_turn_id: str | None = None,
-    ) -> UserMessageItem:
-        """Atomically truncate the active history after a stored user message.
+    async def load_retry_target(
+        self, thread_id: str, item_id: str, context: TContext
+    ) -> RetryTarget:
+        """Read the selected user message without changing the thread.
 
-        Use the stable order of `load_thread_items` and return the retained
-        user message. Later items must disappear from pagination and direct
-        reads before returning. Atomically cancel any pending client tool
-        callback and retain its status. A store can commit a visibility
-        boundary and reclaim the inactive records separately.
-        Fence the previous owner and restore the original private model parent
-        in the same transaction. Before accepting `next_turn_id`, require every
-        attachment on the selected message to remain ready and bound to this
-        thread under the caller. A rejected retry must leave the branch intact.
+        Check the caller and any bound attachments. Capture an opaque revision
+        covering the selected message, attachment versions and current branch.
+        Raise NotFoundError for unavailable data and ConflictError for a
+        non-message target. Stores without retries may omit both operations.
+        """
+        raise UnsupportedOperationError("Retry is unavailable.")
 
-        Raise `NotFoundError` for an unavailable target and `ConflictError`
-        when the target is not a user message.
-        Stores with no retry support can leave this operation unsupported.
+    async def begin_retry(
+        self, thread_id: str, turn_id: str, context: TContext, *, target: RetryTarget
+    ) -> None:
+        """Accept a retry only if the caller and revision still match.
+
+        Recheck the scoped message, attachment bindings and branch in the write
+        transaction. Reject stale targets with ConflictError and inaccessible
+        records with NotFoundError, leaving the thread unchanged. On success,
+        atomically fence the old turn, cancel pending callbacks, restore the
+        selected message's model parent, hide every later item and accept the
+        new turn. Preserve the selected message and cancelled callback status.
         """
         raise UnsupportedOperationError("Retry is unavailable.")
 
@@ -603,15 +622,22 @@ class ApprovalThreadStore[TContext = Any](ThreadStore[TContext]):
         pass
 
     @abstractmethod
-    async def load_pending_approval(
+    async def load_pending_checkpoint(
         self, thread_id: str, turn_id: str, context: TContext
-    ) -> tuple[str, ...]:
-        """Read the pending review IDs of the current waiting turn in scope.
+    ) -> ApprovalCheckpoint:
+        """Read the private checkpoint of the current waiting turn in scope.
 
         Raise `NotFoundError` for an unavailable thread and `ConflictError` if
         the expected approval is unavailable. Keep the SDK payload private.
         """
         pass
+
+    async def load_pending_approval(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> tuple[str, ...]:
+        """Read just the review IDs of the current waiting turn in scope."""
+        checkpoint = await self.load_pending_checkpoint(thread_id, turn_id, context)
+        return checkpoint.pending_review_ids
 
     @abstractmethod
     async def claim_approval(

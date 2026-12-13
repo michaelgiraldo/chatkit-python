@@ -3,14 +3,10 @@
 import asyncio
 
 from ._tasks import settle_task, wait_for_task
-from .errors import UnsupportedOperationError
+from .diagnostics import Stage
+from .errors import NotFoundError, TurnSupersededError, UnsupportedOperationError
 from .logger import log_failure
-from .store import (
-    ClientToolThreadStore,
-    NotFoundError,
-    ThreadStore,
-    TurnSupersededError,
-)
+from .store import ClientToolThreadStore, ThreadStore
 from .turns import ClientToolInvocation, ClientToolRequest
 
 
@@ -66,7 +62,9 @@ class _ClientToolHandoffs[TContext]:
             except NotFoundError, TurnSupersededError:
                 pass
             except Exception as error:
-                log_failure("register_client_tool_call", error, turn_id=self._turn_id)
+                log_failure(
+                    Stage.REGISTER_CLIENT_TOOL_CALL, error, turn_id=self._turn_id
+                )
             raise
 
     def forget(self, item_id: str) -> None:
@@ -87,6 +85,6 @@ class _ClientToolHandoffs[TContext]:
             except Exception as error:
                 # Turn finalization also cancels callbacks. Preserve the browser
                 # error or disconnect that initiated this best-effort cleanup.
-                log_failure("cancel_client_tool_call", error, turn_id=self._turn_id)
+                log_failure(Stage.CANCEL_CLIENT_TOOL_CALL, error, turn_id=self._turn_id)
             else:
                 self._issued.discard(item_id)
