@@ -7,9 +7,10 @@ web component. Supply the authenticated context on each call. The
 [server integration guide](../../guides/respond-to-user-message.md) shows
 the full route setup.
 
-Use a synchronous `on_diagnostic` callback for [failure details](diagnostics.md)
-and an async `on_turn_finished` callback for the settled outcome. A request
-can fail before there is a turn, and a turn can report multiple failures.
+Use the synchronous [diagnostic callbacks](diagnostics.md) to observe each
+failure (`on_diagnostic`) and the final request outcome (`on_request_finished`).
+Use the async `on_turn_finished` hook for work that requires a settled turn.
+A request can fail before there is a turn, and a turn can report multiple failures.
 
 ## Operations
 

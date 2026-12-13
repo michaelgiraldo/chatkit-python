@@ -23,9 +23,9 @@ See [custom HTTP delivery](../../guides/http-delivery.md#own-custom-http-deliver
 [stream events](events.md), [SDK errors](errors.md), and
 [structured diagnostics](diagnostics.md).
 
-For application reporting, register `Server(on_diagnostic=...)` or configure
-the `turnspan` logger through Python's `logging` module. The helpers in
-`turnspan.logger` implement reporting inside the server.
+Use `on_diagnostic` for individual failures and `on_request_finished` for the
+final request outcome. The [logging and tracing guide](observability.md)
+shows how to write JSON logs or attach events to an OpenTelemetry span.
 
 ## Storage and models
 

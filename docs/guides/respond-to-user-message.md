@@ -136,6 +136,11 @@ the outcome and skips the callback. Monitor the `finish_turn` diagnostic for
 this case. A failure inside the callback is logged as `on_turn_finished` after
 settlement. [Production diagnostics](prepare-your-app-for-production.md#monitor-your-chatkit-endpoint)
 
+For monitoring, register the synchronous [`on_request_finished` callback](../api/turnspan/diagnostics.md)
+as well. It covers requests without a running turn, such as a rejected
+message or a thread lookup. Its delivery fields help distinguish a saved
+answer from one that reached the HTTP server.
+
 ### Pause for tool approval
 
 For a server tool that needs human authorization, pause before the tool

@@ -72,7 +72,10 @@ gh workflow run turnspan-release.yml --repo michaelgiraldo/chatkit-python \
 
 The workflow builds one wheel from the verified commit and tests it on both
 Python versions. Checks include imports, app routes, attachments, browser
-tools, saved approvals and recovery after a restart. The Chromium tests
+tools, saved approvals and recovery after a restart. The Turnspan 16
+consumer also installs the `opentelemetry` extra to test span events and
+simulates failures in storage, agent execution and HTTP delivery. The
+public FastAPI and SQLite install command stays the same. The Chromium tests
 also match the error reference shown to a visitor with the response header
 and application report. If the release tag already points to a different
 commit, prepare a new version and verify its merged commit.

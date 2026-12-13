@@ -49,9 +49,16 @@ for the cutover steps, moved exception imports and Python API changes.
   redacted HTTP 500 for unexpected failures before streaming. Use
   `Server(on_diagnostic=...)` or the structured log fields to
   [investigate a failed turn](guides/troubleshoot.md).
-- Preserve the original outcome when a logger or diagnostic observer fails.
-  When an acknowledgment is lost, check the stored state of a reply or
-  paused approval.
+- Separate the outer operation from the failing step in
+  [versioned diagnostics](api/turnspan/diagnostics.md). Update log queries
+  for [renamed fields](migrations/15-to-16.md#migrate-log-queries). Use
+  `on_request_finished` to distinguish what was saved from what was sent.
+- Link cleanup failures to the original failure and include the request
+  reference in plain logs. Use the [JSON formatter or optional OpenTelemetry
+  adapter](api/turnspan/observability.md) for structured reporting.
+- Check the stored state after an ambiguous admission, retry, callback,
+  approval or model reply write. Keep retry disabled when the result is
+  uncertain. A failed logger or observer leaves the original outcome intact.
 - Keep store failures private even when a store raises `CustomStreamError`
   or `StreamError`. Check the saved message before resubmitting a request
   that failed during admission.
@@ -75,7 +82,8 @@ for the cutover steps, moved exception imports and Python API changes.
   release verification. Retry a message with private tool history and
   resume pending and accepted approvals after a restart.
 - Exercise overlapping turns, retry races and store contracts against the
-  installed wheel on Python 3.14 and 3.15. Check in Chromium that the
+  installed wheel on Python 3.14 and 3.15. Simulate lost acknowledgments,
+  SDK timeouts, tracing failures and interrupted delivery. Check in Chromium that the
   visible failure reference matches the HTTP header and application report.
 - Update the repository lockfile to OpenAI Python `3.68.0`, FastAPI
   `0.168.0`, idna `3.22` and sse-starlette `3.7.2`. The Agents SDK stays

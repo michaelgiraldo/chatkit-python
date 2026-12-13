@@ -18,6 +18,7 @@ to [turn execution](turnspan/_turn_execution.py) and [event delivery](turnspan/_
 | Symptom | Start here | Reproduce with |
 | --- | --- | --- |
 | HTTP status, stream error or request ID is wrong | [FastAPI](turnspan/fastapi.py), [request scope](turnspan/_request.py) | [Errors](tests/test_error_contract.py), [request isolation](tests/test_request_context.py) |
+| A reference or completion is missing | [Lifecycle](turnspan/_lifecycle.py), [diagnostics](turnspan/diagnostics.py) | [Diagnostic contract](tests/test_diagnostic_contract.py), [admission](tests/test_admission_diagnostics.py), [logging and tracing](tests/test_observability.py) |
 | A failure report masks the original outcome | [Reporting](turnspan/logger.py), [recovery](turnspan/_recovery.py) | [Reporting isolation](tests/test_reporting_isolation.py), [recovery policy](tests/test_recovery_policy.py) |
 | Stop or disconnect loses part of a reply | [Partial items](turnspan/_pending_items.py), [stream tasks](turnspan/_turn_stream.py) | [Lifecycle](tests/test_stream_lifecycle.py), [Uvicorn disconnect](tests/test_http_disconnect.py) |
 | An event arrives before its write finishes | [Turn execution](turnspan/_turn_execution.py), [event delivery](turnspan/_turn_events.py) | [Final reply](tests/test_native_completion.py), [reviewed delivery](tests/test_reviewed_delivery.py) |

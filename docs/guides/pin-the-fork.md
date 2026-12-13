@@ -17,6 +17,7 @@ part of the app.
 | --- | --- |
 | `fastapi` | Your web app uses FastAPI and you want Turnspan’s adapter to handle ChatKit requests and stream replies. With another web framework, wire the [ChatKit protocol into your own route](http-delivery.md#own-custom-http-delivery). |
 | `sqlite` | You want the included store to save conversations in a local SQLite file. If your app owns storage, use the [custom-store guide](custom-store.md). |
+| `opentelemetry` | You want to [add Turnspan events to your app's recording span](../api/turnspan/observability.md#attach-events-to-an-existing-span). Plain text and JSON logging work with the base package. |
 | `templates` | You load exported `.widget` files and fill in their layout with your app’s data. You can also [build cards and forms directly in Python](build-interactive-responses-with-widgets.md#build-widgets-in-python) using the base package. |
 
 Choose `openai-chatkit[fastapi,sqlite]` for a FastAPI app with a local

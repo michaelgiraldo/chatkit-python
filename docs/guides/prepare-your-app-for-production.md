@@ -80,16 +80,18 @@ chatkit.addEventListener("chatkit.error", () => {
 
 Preserve the server-generated `X-Request-ID` header and the structured
 [diagnostic fields](../api/turnspan/diagnostics.md) from the `turnspan`
-logger. Match the header to `turnspan_request_id`. Configure a synchronous
+logger. Match the header to `turnspan_request_id` on Python log records or
+`request_id` in [JSON logs](../api/turnspan/observability.md). A synchronous
 [application observer](troubleshoot.md#connect-an-application-observer)
-to send the same metadata to a queue. Keep exceptions, tracebacks and raw
-requests out of telemetry. Audit the app server and provider tracing
-separately.
+can also enqueue these events. Keep exceptions, tracebacks and raw requests
+out of telemetry. Audit the app server and provider tracing separately.
 
-Count expected HTTP rejections with endpoint metrics. A visitor pressing Stop
-or starting a newer turn can cancel or supersede work. Track these outcomes
-separately from failures. An error in the `on_turn_finished` callback leaves
-the previously saved outcome in place.
+Count requests with `request.finished`. Group by operation, outcome and
+delivery. Count `operation.failed` separately by stage and code. A single
+request can report several failures, including an observer failure after
+a successful save. Track rejections, cancellations and superseded turns
+separately from unexpected failures. Count authentication and policy failures
+that happen before dispatch in your app's own endpoint metrics.
 
 For HTTP 422 and streaming messages, use the [public error
 contract](../api/turnspan/errors.md#choose-what-visitors-can-see). An encoder

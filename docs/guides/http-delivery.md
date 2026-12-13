@@ -47,6 +47,11 @@ into HTTP responses and closes active streams on disconnect. It adds
 `X-Request-ID` to its own responses. The app handles failures in middleware
 and dependencies, including the 401 above.
 
+Use [`on_request_finished`](../api/turnspan/diagnostics.md#interpret-completion)
+to track delivery. An immediate response is recorded when prepared. Streaming
+requests finish after the adapter sends or closes the stream. A disconnect
+can happen after the reply was saved.
+
 ## Apply app request policy before processing
 
 Replace the route above if the app needs to inspect a command first. Supply
@@ -77,6 +82,11 @@ async def chatkit_endpoint(request: Request, user_id: UserId) -> Response:
 Pass the original parsed ChatKit request to `process_operation`. Continue
 checking access in the store, file service and tools when they read or
 modify data.
+
+This route handles parsing and policy checks before `process_operation`
+starts. Count rejections from those steps in your app. Calling
+`invalid_request_response` alone creates a response with a reference but
+has no server callbacks to notify.
 
 ## Own custom HTTP delivery
 

@@ -52,6 +52,7 @@ nav = [
       { "icons" = "api/turnspan/icons.md" },
       { "models" = "api/turnspan/models.md" },
       { "memory" = "api/turnspan/memory.md" },
+      { "observability" = "api/turnspan/observability.md" },
       { "operations" = "api/turnspan/operations.md" },
       { "protocol" = "api/turnspan/protocol.md" },
       { "requests" = "api/turnspan/requests.md" },
