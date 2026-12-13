@@ -18,7 +18,7 @@ Releases = "https://github.com/michaelgiraldo/chatkit-python/releases"
 [project.optional-dependencies]
 fastapi = [
   "anyio>=4.16.0,<5",
-  "fastapi>=0.165.0,<1",
+  "fastapi>=0.165.2,<1",
   "starlette>=1.10.0,<2",
 ]
 opentelemetry = [
