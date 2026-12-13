@@ -60,3 +60,13 @@ def test_manual_uses_candidate_or_release_source(
         assert "stable-install.md" in index
         assert f"git clone --branch v{version}" in quickstart
         assert introduction == "Current introduction"
+
+
+def test_shared_intro_works_without_checkout_assets():
+    """The stable manual imports this section into an older release tree."""
+    readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+    _, intro = readme.split("<!-- --8<-- [start:intro] -->")
+    intro, _ = intro.split("<!-- --8<-- [end:intro] -->")
+    assert "Turnspan" in intro and "ChatKit" in intro
+    assert "![" not in intro and "<img" not in intro
+    assert "docs/" not in intro
