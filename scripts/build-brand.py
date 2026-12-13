@@ -36,17 +36,17 @@ def render_assets() -> dict[str, str]:
     place(lockup, "symbol.svg", "translate(0 -7) scale(3.56)")
     place(lockup, "wordmark.svg", "translate(152)")
 
-    caption = "A self-hosted Python server for ChatKit."
+    caption = "Self-hosted Python server for ChatKit"
     card = drawing("1280 640", f"Turnspan · {caption}")
     ET.SubElement(card, "rect", width="1280", height="640", fill="#163eee")
     place(
-        card, "symbol.svg", "translate(708 -72) scale(25.5)", fill="#fff", opacity=".28"
+        card, "symbol.svg", "translate(708 -72) scale(25.5)", fill="#fff", opacity=".24"
     )
-    place(card, "symbol.svg", "translate(84 215) scale(3.48)", fill="#fff")
-    place(card, "wordmark.svg", "translate(233 222) scale(.97855)", fill="#fff")
-    label = ET.SubElement(card, "text", x="85", y="415", fill="#fff")
+    # Fit the 594-unit wordmark to 810px, leaving room for the split T.
+    place(card, "wordmark.svg", f"translate(85 194) scale({810 / 594})", fill="#fff")
+    label = ET.SubElement(card, "text", x="84", y="433", fill="#fff")
     label.set("font-family", "Helvetica Neue, Arial, sans-serif")
-    label.set("font-size", "38")
+    label.set("font-size", "48")
     label.text = caption
 
     outputs = {}
