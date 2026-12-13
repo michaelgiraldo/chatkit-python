@@ -1,6 +1,6 @@
 <a name="turnspan-for-chatkit"></a>
 
-# <img src="docs/assets/brand/favicon.svg" width="30" height="30" alt=""> Turnspan
+# <img src="docs/assets/brand/favicon.svg" width="24" height="24" alt=""> Turnspan
 
 <!-- --8<-- [start:intro] -->
 Turnspan is a self-hosted Python server for apps built with
