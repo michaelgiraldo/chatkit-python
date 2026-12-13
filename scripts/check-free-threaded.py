@@ -19,6 +19,7 @@ def pytest_sessionstart() -> None:
         "turnspan.server",
         "turnspan.fastapi",
         "turnspan.agents",
+        "turnspan.observability",
         "turnspan.sqlite",
         "turnspan.templates",
     ):

@@ -9,6 +9,7 @@ from pathlib import Path
 
 SDK_TESTS = [
     "tests/test_agent_approvals.py",
+    "tests/test_agent_failure_attribution.py",
     "tests/test_agent_input.py",
     "tests/test_agent_output.py",
     "tests/test_agent_stream_lifecycle.py",

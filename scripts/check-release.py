@@ -51,7 +51,7 @@ from urllib.parse import unquote
 
 import pytest
 
-expected_python, expected_version, expected_url, migration_db, smoke_modules, *tests = sys.argv[1:]
+expected_python, expected_version, expected_url, extras, migration_db, smoke_modules, *tests = sys.argv[1:]
 python = platform.python_version()
 if not python.startswith(f"{expected_python}."):
     raise SystemExit(f"Expected Python {expected_python}, found {python}")
@@ -65,6 +65,23 @@ if package.version != expected_version or not same_source:
     raise SystemExit(
         f"Unexpected Turnspan install: {package.version} from {direct_url.get('url')}"
     )
+if "opentelemetry" in extras.split(","):
+    # Other packages can pull in the tracing API. Verify the wheel's own
+    # contract instead of inferring optionality from an import succeeding.
+    from packaging.requirements import Requirement
+
+    telemetry = [
+        requirement for requirement in map(Requirement, package.requires or ())
+        if requirement.name == "opentelemetry-api"
+    ]
+    if (
+        "opentelemetry" not in package.metadata.get_all("Provides-Extra", [])
+        or len(telemetry) != 1
+        or telemetry[0].marker is None
+        or telemetry[0].marker.evaluate({"extra": ""})
+        or not telemetry[0].marker.evaluate({"extra": "opentelemetry"})
+    ):
+        raise SystemExit("The wheel must expose opentelemetry-api as an optional extra.")
 if migration_db:
     subprocess.run([sys.executable, "-m", "tests.migrate_sqlite", "read", migration_db], check=True)
     print(f"Turnspan 15 SQLite migration passed on Python {python}", flush=True)
@@ -127,6 +144,7 @@ def check_consumer(
     if (consumer / INSTALLED_APP_SMOKE).is_file():
         smoke_modules.append(".".join(INSTALLED_APP_SMOKE.with_suffix("").parts))
     tests = SMOKE_TESTS
+    extras = app_extras(source)
     if (source / "turnspan/sqlite.py").is_file() or (
         source / "chatkit/sqlite.py"
     ).is_file():
@@ -148,7 +166,9 @@ def check_consumer(
             "tests/test_widget_revisions.py",
             "tests/test_server_actions.py",
         )
-        if previous_wheel is not None:
+        if int(version.rsplit(".", 1)[1]) >= 16:
+            # Exercise tracing without adding it to the public install command.
+            extras += ",opentelemetry"
             tests = (
                 *tests,
                 "tests/test_turn_order.py",
@@ -161,6 +181,10 @@ def check_consumer(
                 "tests/test_request_context.py",
                 "tests/test_failure_stages.py",
                 "tests/test_recovery_policy.py",
+                "tests/test_admission_diagnostics.py",
+                "tests/test_agent_failure_attribution.py",
+                "tests/test_diagnostic_contract.py",
+                "tests/test_observability.py",
             )
     env = {
         name: os.environ[name]
@@ -175,7 +199,7 @@ def check_consumer(
         PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
     )
     dependencies = [
-        f"openai-chatkit[{app_extras(source)}] @ {url}",
+        f"openai-chatkit[{extras}] @ {url}",
         f"uvicorn=={locked['uvicorn']}",
         f"httpx2=={locked['httpx2']}",
         f"pytest=={locked['pytest']}",
@@ -229,6 +253,7 @@ def check_consumer(
             python,
             version,
             url,
+            extras,
             migration_db,
             ",".join(smoke_modules),
             *tests,
