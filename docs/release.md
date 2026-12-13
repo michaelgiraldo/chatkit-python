@@ -17,8 +17,9 @@ investigate failures. The ChatKit web component needs no changes.
 **Opening an existing SQLite database upgrades it to schema 3.** Rehearse
 on a copy before stopping old workers and upgrading the live database.
 Custom stores that support retries or approvals need new methods.
-Upgrade OpenAI Python to `3.67.0` or later in the 3.x series for the new
-Responses input types.
+Upgrade OpenAI Python to `3.68.0` or later in the 3.x series. Apps using
+the `fastapi` extra also need `fastapi>=0.168.0,<1`. Python 3.14 remains
+the minimum.
 See [Migrate from Turnspan 15 to 16](migrations/15-to-16.md)
 for the cutover steps, moved exception imports and Python API changes.
 
@@ -88,8 +89,8 @@ for the cutover steps, moved exception imports and Python API changes.
 - Update the repository lockfile to OpenAI Python `3.68.0`, FastAPI
   `0.168.0`, idna `3.22` and sse-starlette `3.7.2`. The Agents SDK stays
   at `0.27.0`.
-- Require `fastapi>=0.165.2,<1` in the `fastapi` extra for compatibility
-  with OpenTelemetry 1.46.
+- Raise the demo minimums to HTTPX2 `2.18.1` and Uvicorn `0.56.0`, and
+  the documentation minimum to Zensical `0.1.6`.
 - Test the minimum versions of the core dependencies and all extras
   together on Python 3.14 and 3.15.
 - Run browser checks with Playwright `1.66.0` and Chromium `160.0.8195.19`.
