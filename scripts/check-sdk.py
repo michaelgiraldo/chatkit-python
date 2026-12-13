@@ -76,48 +76,73 @@ def prepare_environment(pins: list[str], *, full: bool) -> None:
     os.execvp("uv", command)
 
 
-def declared_minimums() -> list[str]:
+def checked_minimums() -> list[str]:
+    """Check every direct declaration and return only the runtime pins for pytest."""
     from packaging.requirements import Requirement
-    from packaging.specifiers import SpecifierSet
     from packaging.utils import canonicalize_name
     from packaging.version import Version
 
     with Path("pyproject.toml").open("rb") as manifest:
-        project = tomllib.load(manifest)["project"]
-    # Several extras can require the same package, e.g. FastAPI and SQLite use AnyIO.
-    constraints: dict[str, SpecifierSet] = {}
-    for group in [project["dependencies"], *project["optional-dependencies"].values()]:
-        for dependency in group:
+        config = tomllib.load(manifest)
+    with Path("uv.lock").open("rb") as lock:
+        packages = tomllib.load(lock)["package"]
+    locked: dict[str, set[Version]] = {}
+    for package in packages:
+        if "version" in package:
+            name = canonicalize_name(package["name"])
+            locked.setdefault(name, set()).add(Version(package["version"]))
+
+    errors: list[str] = []
+
+    def check(section: str, dependencies: list[str | dict[str, str]]) -> dict[str, str]:
+        pins: dict[str, str] = {}
+        for dependency in dependencies:
+            # Each included group is checked under its own name.
+            if isinstance(dependency, dict):
+                if "include-group" not in dependency:
+                    errors.append(f"{section}: unexpected entry {dependency}")
+                continue
             requirement = Requirement(dependency)
             if requirement.marker is not None and not requirement.marker.evaluate():
                 continue
             name = canonicalize_name(requirement.name)
-            constraints[name] = (
-                constraints.get(name, SpecifierSet()) & requirement.specifier
-            )
+            versions = locked.get(name, set())
+            if len(versions) != 1:
+                errors.append(
+                    f"{section}: expected one locked version for {name}, found {len(versions)}"
+                )
+                continue
+            (version,) = versions
+            if version not in requirement.specifier or not any(
+                bound.operator in {">=", "==", "~="}
+                and "*" not in bound.version
+                and Version(bound.version) == version
+                for bound in requirement.specifier
+            ):
+                errors.append(
+                    f"{section}: {dependency} must declare {version} as its minimum"
+                )
+            pins[name] = f"{name}=={version}"
+        return pins
 
-    minimums: list[str] = []
-    for name, specifier in constraints.items():
-        minimum = max(
-            (
-                Version(bound.version)
-                for bound in specifier
-                if bound.operator in {">=", "==", "~="} and "*" not in bound.version
-            ),
-            default=None,
-        )
-        if minimum is None or minimum not in specifier:
-            sys.exit(
-                f"Declare a supported inclusive minimum for {name} in the runtime dependencies."
-            )
-        minimums.append(f"{name}=={minimum}")
-    return minimums
+    project = config["project"]
+    runtime = check("project.dependencies", project["dependencies"])
+    for extra, requirements in project.get("optional-dependencies", {}).items():
+        runtime.update(check(f"project.optional-dependencies.{extra}", requirements))
+    for group, requirements in config.get("dependency-groups", {}).items():
+        check(f"dependency-groups.{group}", requirements)
+    if errors:
+        sys.exit("Align pyproject.toml with uv.lock:\n" + "\n".join(errors))
+    return list(runtime.values())
 
 
 if __name__ == "__main__":
     match sys.argv[1:]:
+        case ["--check-floors"]:
+            checked_minimums()
+            print("Direct dependency minimums match uv.lock.")
         case ["--minimum"]:
-            prepare_environment(declared_minimums(), full=True)
+            prepare_environment(checked_minimums(), full=True)
         case ["--run-tests", *pins]:
             run_tests(pins, full=False)
         case ["--run-full", *pins]:

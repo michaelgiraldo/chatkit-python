@@ -12,10 +12,15 @@ differ. Check which one you are testing.
 ## Prepare the candidate locally
 
 Review [new upstream changes](upstream.md#review-new-upstream-changes).
-Run `make dependency-check` with the version of uv used in CI. It previews
-compatible upgrades, shows newer direct releases even when a pin excludes
-them and checks the locked packages for known vulnerabilities. It leaves
-`uv.lock` unchanged. Review the release notes before updating a pin.
+Run `make dependency-check` with the version of uv used in CI. It checks
+direct minimums against `uv.lock`, previews compatible upgrades, shows newer
+direct releases and checks for known vulnerabilities without changing the lockfile.
+
+Review the changelog and test the candidate before adopting an upgrade.
+Set each direct dependency's minimum in `pyproject.toml` to the tested
+version. Update every declaration, including extras and development
+groups, and regenerate `uv.lock` in the same commit. Keep the upper bound
+unless you have tested the next series. Review the Python minimum separately.
 
 Bump the `+turnspan.N` suffix in `pyproject.toml` and run `uv lock`.
 Add one [changelog section](../release.md) with the exact package version.
@@ -41,10 +46,10 @@ series and tell `uv` to use those interpreters. For a local rehearsal, check
 the Python versions printed in the wheel verification table. They reflect
 the interpreters `uv` found on your machine.
 
-CI exercises the lockfile and runs `make sdk-min-check` on both Python
-versions. The latter tests the declared minimums of the direct runtime
-dependencies and all extras together. It treats deprecation warnings as
-errors, including those raised during import.
+CI runs `make sdk-min-check` on both Python versions. It checks each direct
+requirement against the lockfile independently, even when multiple extras
+use the same package. It then tests the runtime minimums with all extras
+together and treats deprecation warnings as errors.
 
 Use `make sdk-check AGENTS_VERSION=VERSION` to test a candidate SDK against
 streaming, handoffs, model history, retries and approvals. Add `FULL=1`

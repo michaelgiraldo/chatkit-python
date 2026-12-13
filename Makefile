@@ -33,6 +33,7 @@ test:
 	$(UV_RUN) pytest $(TESTS)
 
 dependency-check:
+	$(UV) run $(UV_LOCK_ARGS) --isolated --only-dev python scripts/check-sdk.py --check-floors
 	$(UV) lock --upgrade --dry-run --refresh --default-index https://pypi.org/simple
 	$(UV) tree $(UV_LOCK_ARGS) --universal --all-groups --outdated --depth 1
 	$(UV) audit $(UV_LOCK_ARGS)

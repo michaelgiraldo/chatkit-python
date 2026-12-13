@@ -58,7 +58,7 @@ jobs:
       - name: Test
         run: make test
 
-      - name: Test minimum runtime dependencies and extras
+      - name: Check dependency minimums against uv.lock and test all extras
         run: make sdk-min-check
 
       - name: Build and check checkout docs
@@ -105,7 +105,7 @@ jobs:
       - name: Test
         run: make test TURNSPAN_PYTHON=3.15
 
-      - name: Test minimum runtime dependencies and extras
+      - name: Check dependency minimums against uv.lock and test all extras
         run: make sdk-min-check TURNSPAN_PYTHON=3.15
 
   deploy-docs:

@@ -51,8 +51,8 @@ lint, types, tests, the strict manual build and local links.
 | --- | --- |
 | One regression | `make test TESTS='tests/test_fastapi.py -k missing_thread'` |
 | Full suite on Python 3.15 | `make test TURNSPAN_PYTHON=3.15` |
-| Python package updates and known vulnerabilities | `make dependency-check` |
-| Minimum direct runtime versions, including all extras | `make sdk-min-check` |
+| Direct minimums against `uv.lock`, available updates and known vulnerabilities | `make dependency-check` |
+| Check direct minimums and run the full suite with all runtime extras | `make sdk-min-check` |
 | A specific SDK pair | `make sdk-check OPENAI_VERSION=3.68.0 AGENTS_VERSION=0.27.0` |
 | Imports, types and extras in a working-tree wheel | `make wheel-check` |
 | Wheel checks, installed app and [Turnspan 15 database upgrade](tests/migrate_sqlite.py) on Python 3.14 and 3.15 | `make candidate-check` |
