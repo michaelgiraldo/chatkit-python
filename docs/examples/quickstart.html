@@ -4,12 +4,29 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Turnspan demo</title>
-    <link rel="icon" href="data:,">
+    <!-- This example also runs outside the manual, without a static file server. -->
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect fill='%23163eee' width='16' height='16' rx='3'/%3E%3Cpath fill='white' d='M2 2h12l-1.5 3H10v1L6 8V5H2zm4 8 4-2v6H6z'/%3E%3C/svg%3E">
     <style>
       :root {
         font-family: system-ui, sans-serif;
-        color: #171d22;
-        background: #f5f7f9;
+        color: #10192e;
+        background: #fafaf8;
+        --accent: #163eee;
+        --label: #495267;
+        --tint: #e9edff;
+        --edge: #d5daea;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          color-scheme: dark;
+          color: #f6f8ff;
+          background: #10192e;
+          --accent: #94b0ff;
+          --label: #c7cfe3;
+          --tint: #1d2c4b;
+          --edge: #344260;
+        }
       }
 
       body {
@@ -19,46 +36,63 @@
       main {
         max-width: 52rem;
         margin: auto;
-        padding: 1.5rem;
+        padding: clamp(1rem, 4vw, 2.5rem);
       }
 
       h1 {
-        margin: 0 0 0.5rem;
-        font-size: clamp(1.5rem, 5vw, 2rem);
+        display: flex;
+        align-items: center;
+        gap: 0.35em;
+        margin: 0 0 0.75rem;
+        font-size: clamp(1.5rem, 5vw, 2.25rem);
+        letter-spacing: -0.04em;
+      }
+
+      h1 svg {
+        width: 0.9em;
+        fill: var(--accent);
       }
 
       p {
-        margin: 0 0 1rem;
-        line-height: 1.5;
+        margin: 0 0 1.25rem;
+        color: var(--label);
+        line-height: 1.65;
       }
 
       code {
         padding: 0.12rem 0.3rem;
         border-radius: 0.25rem;
-        background: #e7ebef;
+        background: var(--tint);
+        color: var(--accent);
       }
 
       openai-chatkit {
         display: block;
         box-sizing: border-box;
         height: clamp(26rem, 70vh, 47rem);
-        border: 1px solid #cbd3da;
-        border-radius: 0.75rem;
+        border: 1px solid var(--edge);
+        border-radius: 1rem;
         overflow: hidden;
-        background: white;
+        background: Canvas;
       }
     </style>
     <script src="https://cdn.platform.openai.com/deployments/chatkit/chatkit.js" defer></script>
   </head>
   <body>
     <main>
-      <h1>Turnspan demo</h1>
+      <h1>
+        <svg viewBox="0 0 32 32" aria-hidden="true">
+          <path d="M0 2h32l-3 6H20v5l-8 4V8H0zm12 18 8-4v14h-8z"/>
+        </svg>
+        Turnspan demo
+      </h1>
       <p><!-- demo instructions --></p>
       <openai-chatkit></openai-chatkit>
     </main>
     <script>
       customElements.whenDefined("openai-chatkit").then(() => {
         document.querySelector("openai-chatkit").setOptions({
+          theme: window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
           api: {
             url: new URL("/chatkit", window.location.href).href,
             domainKey: "local-dev",

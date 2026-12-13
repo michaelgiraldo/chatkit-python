@@ -1,4 +1,6 @@
-# Pin an app to the fork
+<a id="pin-an-app-to-the-fork"></a>
+
+# Install Turnspan in an app
 
 Turnspan uses the distribution name `openai-chatkit` and the Python import
 `turnspan`. A package name alone can resolve to the upstream build on PyPI.
@@ -25,7 +27,9 @@ conversation database. The base package includes the OpenAI Agents SDK and
 OpenAI Python SDK. Add `templates` within the same brackets to load widget
 templates.
 
-## Lock the fork as an app dependency
+<a id="lock-the-fork-as-an-app-dependency"></a>
+
+## Pin Turnspan as a dependency
 
 Choose a version from the [published releases](https://github.com/michaelgiraldo/chatkit-python/releases).
 In your app's `pyproject.toml`, keep `openai-chatkit` in the

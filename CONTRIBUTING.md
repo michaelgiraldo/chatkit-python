@@ -67,6 +67,10 @@ run the full suite for that pair. To test CPython 3.14t and 3.15t, select
 
 ## Update the manual
 
+Use **Turnspan** in prose and `turnspan` for Python imports. See
+[Turnspan name and artwork](docs/maintainers/brand.md) for the editable
+assets and guidance on the shared README introduction.
+
 Run `make serve-docs` to preview the branch. Use `make demo` to exercise the
 [scripted example](docs/quickstart.md). When changing a public API, update
 the relevant guide, [module page](docs/api/turnspan/) and Python docstrings.
