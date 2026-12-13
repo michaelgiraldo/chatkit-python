@@ -1,13 +1,32 @@
-# Work on Turnspan
+# Contribute to Turnspan
+
+Bug reports, documentation fixes, examples and code changes are welcome.
+
+- **Report a bug or suggest a feature.** Search [Turnspan issues](https://github.com/michaelgiraldo/chatkit-python/issues)
+  first. Add new evidence to an existing report or open a new issue.
+- **Report a security issue.** Follow the [private reporting instructions](SECURITY.md).
+  Keep details out of public issues and pull requests.
+- **Contribute to OpenAI’s ChatKit SDK.** Follow the [upstream workflow](docs/maintainers/upstream.md)
+  for changes intended for `openai/chatkit-python`.
+
+## Send a Turnspan pull request
+
+1. Fork [Turnspan](https://github.com/michaelgiraldo/chatkit-python) and
+   create a branch from its latest `main`. Maintainers working directly in
+   this repository use a `codex/` branch from `origin/main`.
+2. Keep the change focused. For a bug fix, add a regression test that fails
+   before the fix and passes afterward. For a documentation change, follow
+   the [manual checks](#update-the-manual).
+3. [Run the relevant checks](#run-the-checks). Review each commit and the
+   combined diff before pushing. Use synthetic examples and test data.
+   Keep credentials, private logs and real conversations out of the branch.
+4. Open a pull request targeting **`michaelgiraldo/chatkit-python:main`**.
+   Check the destination before submitting. Explain the change and include
+   your test results.
 
 Use the code, tests and [manual](docs/index.md) in the same checkout. The
 [public manual](https://michaelgiraldo.github.io/chatkit-python/) follows
 [the stable release record](stable-release.toml) and can lag behind `main`.
-
-Start Turnspan work on a `codex/` branch from `origin/main`. For a change to
-OpenAI's project, follow the [upstream workflow](docs/maintainers/upstream.md)
-from `upstream/main`. This fork is public. Use synthetic examples and test data.
-Review the commits and combined diff before pushing.
 
 ## Find the code and a regression test
 
