@@ -1,43 +1,79 @@
-"""Scope opaque request references to admission, stream reads and cleanup."""
+"""Request-local correlation shared by admission, stream reads and cleanup."""
 
-from collections.abc import Callable, Coroutine, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from functools import wraps
 from time import monotonic
-from typing import TYPE_CHECKING, Any, Concatenate
 from uuid import uuid4
 
+from .diagnostics import Diagnostic, DiagnosticHandler, Operation, OutcomeHandler, Stage
 from .errors import BaseStreamError, StorageError
-
-if TYPE_CHECKING:
-    from .diagnostics import DiagnosticHandler
-    from .server import Server
+from .turns import TurnState
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
+class Failure:
+    failure_id: str = field(default_factory=lambda: uuid4().hex)
+    stage: Stage | None = None
+    report: Diagnostic | None = None
+
+
+class _FailureToken:
+    __slots__ = ()
+
+
+def _identity(error: BaseException) -> _FailureToken:
+    # An opaque token travels with a re-raised exception across tasks. Its holder
+    # has no reference back to the exception, its traceback, or the request.
+    attributes = BaseException.__dict__["__dict__"].__get__(error)
+    token = attributes.setdefault("_turnspan_identity", _FailureToken())
+    if type(token) is not _FailureToken:
+        token = attributes["_turnspan_identity"] = _FailureToken()
+    return token
+
+
+def share_identity(source: BaseException, replacement: BaseException) -> None:
+    vars(replacement)["_turnspan_identity"] = _identity(source)
+
+
+@dataclass(slots=True, eq=False)
 class RequestScope:
     observer: DiagnosticHandler | None = field(default=None, repr=False)
+    finished: OutcomeHandler | None = field(default=None, repr=False)
+    owner: object | None = field(default=None, repr=False)
+    operation: Operation = Operation.REQUEST
     request_id: str = field(default_factory=lambda: uuid4().hex, init=False)
     started_at: float = field(default_factory=monotonic, init=False)
-
-    # Shared by producer and consumer tasks only for this request. Do not
-    # retain exceptions, their tracebacks, or their private inputs.
-    _stages: dict[int, str] = field(
-        default_factory=dict, init=False, repr=False, compare=False
+    turn_id: str | None = None
+    state: TurnState | None = None
+    terminal: Diagnostic | None = None
+    error_event: bool = False
+    ended: bool = False
+    _failures: dict[object, Failure] = field(
+        default_factory=dict, init=False, repr=False
     )
 
-    def remember_stage(self, error: Exception, stage: str) -> None:
-        self._stages.setdefault(id(error), stage)
+    def failure(self, error: BaseException) -> Failure:
+        key = _identity(error)
+        if key not in self._failures:
+            self._failures[key] = Failure()
+        return self._failures[key]
 
-    def stage_for(self, error: BaseException) -> str | None:
-        return self._stages.get(id(error))
+    def mark_terminal(self, report: Diagnostic) -> None:
+        # Cleanup can fail before the original exception reaches the caller.
+        if (
+            self.terminal is None
+            or self.terminal.parent_failure_id == report.failure_id
+        ):
+            self.terminal = report
+
+    def elapsed_ms(self) -> int:
+        return int((monotonic() - self.started_at) * 1000)
 
     @contextmanager
     def activate(self) -> Iterator[None]:
-        # Each read can run in a different task. Never hold a ContextVar token
-        # across a yield back to the application.
+        # Never hold a ContextVar token across a yield back to the application.
         with _active.set(self):
             yield
 
@@ -49,46 +85,50 @@ def current_request() -> RequestScope | None:
     return _active.get()
 
 
+def bind_turn(turn_id: str, state: TurnState | None = None) -> None:
+    request = current_request()
+    if request is not None:
+        request.turn_id, request.state = turn_id, state
+
+
 @contextmanager
 def request_scope(
-    *, observer: DiagnosticHandler | None = None, fresh: bool = False
+    *,
+    observer: DiagnosticHandler | None = None,
+    finished: OutcomeHandler | None = None,
+    owner: object | None = None,
+    fresh: bool = False,
 ) -> Iterator[RequestScope]:
     scope = current_request()
-    if scope is not None and not fresh and scope.observer is observer:
+    if (
+        scope is not None
+        and not fresh
+        and not scope.ended
+        and scope.owner is owner
+        and scope.observer is observer
+    ):
         yield scope
         return
-    scope = RequestScope(observer)
+    scope = RequestScope(observer, finished, owner)
     with scope.activate():
         yield scope
 
 
-def scoped[S: Server, R, **P](
-    method: Callable[Concatenate[S, P], Coroutine[Any, Any, R]],
-) -> Callable[Concatenate[S, P], Coroutine[Any, Any, R]]:
-    """Share one request across nested operations such as approving and resuming."""
-
-    @wraps(method)
-    async def invoke(server: S, /, *args: P.args, **kwargs: P.kwargs) -> R:
-        with request_scope(observer=server._on_diagnostic):
-            return await method(server, *args, **kwargs)
-
-    return invoke
-
-
 @contextmanager
-def failure_stage(operation: str) -> Iterator[None]:
-    """Preserve the innermost stage across task boundaries without wrapping errors."""
+def failure_stage(operation: Stage) -> Iterator[None]:
+    """Preserve the innermost stage without changing the exception the app catches."""
     try:
         yield
     except Exception as error:
         request = current_request()
         if request is not None:
-            request.remember_stage(error, operation)
+            failure = request.failure(error)
+            failure.stage = failure.stage or operation
         raise
 
 
 @contextmanager
-def storage_stage(operation: str) -> Iterator[None]:
+def storage_stage(operation: Stage) -> Iterator[None]:
     """Keep SDK-managed store calls private even inside a public callback."""
     with failure_stage(operation):
         try:

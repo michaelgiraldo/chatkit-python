@@ -27,6 +27,7 @@ from pydantic import (
 )
 
 from ._request import storage_stage
+from .diagnostics import Stage
 from .events import (
     ClientEffectEvent,
     ProgressUpdateEvent,
@@ -107,7 +108,7 @@ class AgentContext[TContext](BaseModel):
         self, type: StoreItemType, thread: ThreadMetadata | None = None
     ) -> str:
         """Generate a new store-backed id for the given item type."""
-        with storage_stage("generate_id"):
+        with storage_stage(Stage.GENERATE_ID):
             if type == "thread":
                 return self.store.generate_thread_id(self.request_context)
             return self.store.generate_item_id(

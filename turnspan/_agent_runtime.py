@@ -32,6 +32,7 @@ from ._request import failure_stage
 from ._responses_policy import ResponsesPolicy, validate_reviewed_text
 from .agent_input import InputConverter
 from .agents import AgentContext, ResponseStreamConverter
+from .diagnostics import Stage
 from .errors import ConfigurationError, InvalidOperationError
 from .events import ThreadItemAddedEvent, ThreadItemDoneEvent
 from .memory import HistoryBoundary, ModelHistory
@@ -154,10 +155,10 @@ class _AgentRuntime[TContext]:
                     item = trigger.item
                 else:
                     raise InvalidOperationError("Expected an agent input.")
-                with failure_stage("convert_input"):
+                with failure_stage(Stage.CONVERT_INPUT):
                     new_items = await self.converter(turn.context).convert(item)
             if self.memory == "responses":
-                with failure_stage("load_model_history"):
+                with failure_stage(Stage.LOAD_MODEL_HISTORY):
                     parent = await store.load_model_history(
                         turn.thread.id, turn.id, turn.context, max_exchanges=0
                     )
@@ -167,7 +168,7 @@ class _AgentRuntime[TContext]:
                         "previous_response_id": parent.response_id,
                     }, HistoryBoundary()
 
-        with failure_stage("load_model_history"):
+        with failure_stage(Stage.LOAD_MODEL_HISTORY):
             parent = await store.load_model_history(
                 turn.thread.id, turn.id, turn.context, max_exchanges=self.max_exchanges
             )
@@ -200,12 +201,12 @@ class _AgentRuntime[TContext]:
                 raise InvalidOperationError(
                     "This approval predates native model history."
                 )
-            with failure_stage("verify_checkpoint"):
+            with failure_stage(Stage.VERIFY_CHECKPOINT):
                 state = await restore_approval_checkpoint(
                     self.agent, context, checkpoint, turn.input.decisions
                 )
             boundary = checkpoint.history_boundary
-            with failure_stage("run_agent"):
+            with failure_stage(Stage.RUN_AGENT):
                 result = Runner.run_streamed(
                     self.agent,
                     state,
@@ -218,7 +219,7 @@ class _AgentRuntime[TContext]:
                     "Reviewed text delivery cannot continue a browser tool request."
                 )
             run_input, boundary = await self._new_run_input(store, turn)
-            with failure_stage("run_agent"):
+            with failure_stage(Stage.RUN_AGENT):
                 result = Runner.run_streamed(
                     self.agent,
                     context=context,
@@ -251,7 +252,7 @@ class _AgentRuntime[TContext]:
             )
         ) as events:
             while True:
-                with failure_stage("run_agent"):
+                with failure_stage(Stage.RUN_AGENT):
                     event = await anext(events, None)
                 if event is None:
                     break
@@ -296,7 +297,7 @@ class _AgentRuntime[TContext]:
                 finish_turn=not isinstance(turn.input, ActionPromptTurn),
             )
             return
-        with failure_stage("stage_model_exchange"):
+        with failure_stage(Stage.STAGE_MODEL_EXCHANGE):
             await store.stage_model_exchange(
                 turn.thread.id, turn.id, native_exchange(), turn.context
             )

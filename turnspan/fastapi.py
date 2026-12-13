@@ -14,28 +14,28 @@ from ._recovery import recovery_event, recovery_message
 from ._request import RequestScope, current_request, request_scope
 from ._stream import _close_after_error, _close_stream, _closing_stream
 from ._tasks import settle_task, wait_for_task
+from .diagnostics import Delivery, Diagnostic, Outcome, Stage
 from .errors import (
     ConflictError,
     InvalidOperationError,
     InvalidRequestError,
     NotFoundError,
-    Recovery,
     UnsupportedOperationError,
 )
 from .events import ErrorEvent, ThreadStreamEvent
-from .logger import log_failure
+from .logger import finish_request, log_failure
 from .protocol import encode_message, encode_sse, parse_request
 from .requests import ChatKitReq
 from .server import Server, StreamingResult
 
 
-def _unconfirmed_response() -> JSONResponse:
-    return JSONResponse({"detail": recovery_message(Recovery.VERIFY)}, status_code=500)
+def _unconfirmed_response(report: Diagnostic) -> JSONResponse:
+    return JSONResponse({"detail": recovery_message(report)}, status_code=500)
 
 
 @asynccontextmanager
 async def _closing_task(
-    coroutine: Coroutine[Any, Any, None], *, name: str, turn_id: str | None
+    coroutine: Coroutine[Any, Any, None], *, name: Stage, turn_id: str | None
 ) -> AsyncGenerator[asyncio.Task[None]]:
     task = asyncio.create_task(coroutine, name=name)
     primary = None
@@ -62,7 +62,7 @@ async def _closing_task(
                     if not cancelled and primary is None:
                         raise
                     if error is not primary:
-                        log_failure(name, error, turn_id=turn_id)
+                        log_failure(name, error, turn_id=turn_id, parent=primary)
 
 
 class ChatKitStreamingResponse(StreamingResponse):
@@ -70,6 +70,7 @@ class ChatKitStreamingResponse(StreamingResponse):
 
     def __init__(self, result: StreamingResult) -> None:
         self._result = result
+        result._owns_request = False
         self._frames = _encode_sse_frames(self, result)
         super().__init__(
             self._frames,
@@ -90,12 +91,16 @@ class ChatKitStreamingResponse(StreamingResponse):
                 event = await anext(result, None)
             except ClientDisconnect:
                 raise
-            except Exception:
+            except Exception as error:
                 task = asyncio.current_task()
                 if task is not None and task.cancelling():
                     raise
                 if not error_sent:
-                    yield recovery_event(Recovery.VERIFY)
+                    yield recovery_event(
+                        log_failure(
+                            Stage.READ_TURN_EVENT, error, turn_id=result.turn_id
+                        )
+                    )
                 return
             if event is None:
                 return
@@ -106,14 +111,64 @@ class ChatKitStreamingResponse(StreamingResponse):
     async def stream_response(self, send: Send) -> None:
         async with _closing_task(
             super().stream_response(send),
-            name="chatkit-http-send",
+            name=Stage.CHATKIT_HTTP_SEND,
             turn_id=self._result.turn_id,
         ) as stream:
             await wait_for_task(stream)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        with self._result._request.activate():
-            await self._send_response(scope, receive, send)
+        request = self._result._request
+        delivery = Delivery.SENT
+        status = None
+        sent = False
+
+        async def receive_http() -> Message:
+            nonlocal delivery
+            message = await receive()
+            if message["type"] == "http.disconnect" and not sent:
+                delivery = Delivery.DISCONNECTED
+            return message
+
+        async def send_http(message: Message) -> None:
+            nonlocal status, delivery, sent
+            try:
+                await send(message)
+            except OSError, ClientDisconnect:
+                delivery = Delivery.DISCONNECTED
+                raise
+            except Exception as error:
+                report = log_failure(
+                    Stage.CHATKIT_HTTP_SEND, error, turn_id=self._result.turn_id
+                )
+                request.mark_terminal(report)
+                raise
+            if message["type"] == "http.response.start":
+                status = message["status"]
+            elif message["type"] == "http.response.body" and not message.get(
+                "more_body"
+            ):
+                sent = True
+
+        with request.activate():
+            try:
+                await self._send_response(scope, receive_http, send_http)
+            except ClientDisconnect:
+                delivery = Delivery.DISCONNECTED
+                raise
+            except asyncio.CancelledError:
+                delivery = Delivery.CANCELLED
+                raise
+            except Exception as error:
+                if delivery is Delivery.DISCONNECTED and isinstance(error, OSError):
+                    raise
+                delivery = Delivery.FAILED
+                report = log_failure(
+                    Stage.CHATKIT_HTTP_STREAM, error, turn_id=self._result.turn_id
+                )
+                request.mark_terminal(report)
+                raise
+            finally:
+                finish_request(request, delivery, http_status=status)
 
     async def _send_response(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
@@ -145,12 +200,12 @@ class ChatKitStreamingResponse(StreamingResponse):
         async with (
             _closing_task(
                 self.listen_for_disconnect(receive),
-                name="chatkit-http-disconnect",
+                name=Stage.CHATKIT_HTTP_DISCONNECT,
                 turn_id=self._result.turn_id,
             ) as disconnect,
             _closing_task(
                 self.stream_response(send_http),
-                name="chatkit-http-stream",
+                name=Stage.CHATKIT_HTTP_STREAM,
                 turn_id=self._result.turn_id,
             ) as stream,
         ):
@@ -171,7 +226,7 @@ async def _encode_sse_frames(
             try:
                 frame = encode_sse(event)
             except Exception as error:
-                log_failure("encode_sse", error, turn_id=result.turn_id)
+                log_failure(Stage.ENCODE_SSE, error, turn_id=result.turn_id)
                 raise
             yield frame
 
@@ -231,19 +286,7 @@ async def process_request[TContext](
     Return a redacted 500 for unexpected operation failures before streaming.
     Close the event stream on disconnect.
     """
-    with request_scope(observer=server._on_diagnostic, fresh=True) as scope:
-        try:
-            operation = parse_request(await request.body())
-        except InvalidRequestError as error:
-            return invalid_request_response(error)
-        except ClientDisconnect:
-            raise
-        except Exception as error:
-            log_failure("read_request", error)
-            response = _unconfirmed_response()
-            response.headers["X-Request-ID"] = scope.request_id
-            return response
-        return await process_operation(server, operation, context)
+    return await _http_request(server, request, context)
 
 
 async def process_operation[TContext](
@@ -255,9 +298,50 @@ async def process_operation[TContext](
 
     Return the same JSON or streaming HTTP response as `process_request`.
     """
-    with request_scope(observer=server._on_diagnostic) as scope:
-        response = await _process_operation(server, operation, context)
+    return await _http_request(server, operation, context)
+
+
+async def _http_request[TContext](
+    server: Server[TContext],
+    request: Request | ChatKitReq,
+    context: TContext,
+) -> Response:
+    with request_scope(
+        observer=server._on_diagnostic,
+        finished=server._on_request_finished,
+        owner=server._request_owner,
+        fresh=True,
+    ) as scope:
+        try:
+            try:
+                operation = (
+                    parse_request(await request.body())
+                    if isinstance(request, Request)
+                    else request
+                )
+            except InvalidRequestError as error:
+                response = invalid_request_response(error)
+            except ClientDisconnect:
+                raise
+            except Exception as error:
+                response = _unconfirmed_response(log_failure(Stage.READ_REQUEST, error))
+            else:
+                response = await _process_operation(server, operation, context)
+        except ClientDisconnect:
+            finish_request(scope, Delivery.DISCONNECTED)
+            raise
+        except asyncio.CancelledError:
+            finish_request(scope, Delivery.CANCELLED)
+            raise
         response.headers["X-Request-ID"] = scope.request_id
+        if not isinstance(response, StreamingResponse):
+            status = response.status_code
+            finish_request(
+                scope,
+                Delivery.PREPARED,
+                http_status=status,
+                outcome=Outcome.REJECTED if 400 <= status < 500 else None,
+            )
         return response
 
 
@@ -290,23 +374,28 @@ async def _process_operation[TContext](
         )
     except ClientDisconnect:
         raise
-    except Exception:
-        # Server.execute reports the original exception before it reaches HTTP.
-        return _unconfirmed_response()
+    except Exception as error:
+        return _unconfirmed_response(log_failure(Stage.EXECUTE, error))
 
     if isinstance(result, StreamingResult):
         try:
             return ChatKitStreamingResponse(result)
         except BaseException as error:
-            with CancelScope(shield=True):
-                await _close_after_error(result, turn_id=result.turn_id)
-            if not isinstance(error, Exception) or isinstance(error, ClientDisconnect):
-                raise
-            log_failure("create_stream_response", error, turn_id=result.turn_id)
-            return _unconfirmed_response()
+            try:
+                if not isinstance(error, Exception) or isinstance(
+                    error, ClientDisconnect
+                ):
+                    raise
+                return _unconfirmed_response(
+                    log_failure(
+                        Stage.CREATE_STREAM_RESPONSE, error, turn_id=result.turn_id
+                    )
+                )
+            finally:
+                with CancelScope(shield=True):
+                    await _close_after_error(result, turn_id=result.turn_id)
     try:
         body = encode_message(result)
     except Exception as error:
-        log_failure(f"{operation.type}.encode", error)
-        return _unconfirmed_response()
+        return _unconfirmed_response(log_failure(Stage.ENCODE_MESSAGE, error))
     return Response(content=body, media_type="application/json")

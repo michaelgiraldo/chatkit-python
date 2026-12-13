@@ -482,7 +482,7 @@ async def test_approval_store_errors_at_the_python_boundary(
         assert not failures
     else:
         (failure,) = failures
-        assert failure.turnspan_operation == stage
-        assert failure.turnspan_error_type == "OSError"
+        assert failure.turnspan_stage == stage
+        assert failure.turnspan_exception_type == "OSError"
         assert failure.exc_info is None
         assert "private decisions" not in failure.getMessage()

@@ -27,6 +27,7 @@ from turnspan.attachments import (
     ReadyAttachment,
     bind_attachment,
 )
+from turnspan.diagnostics import Stage
 from turnspan.errors import (
     ConfigurationError,
     ConflictError,
@@ -126,7 +127,7 @@ async def _run_sqlite[T](
                     )
             except Exception as error:
                 log_failure(
-                    "settle_cancelled_sqlite_work", error, level=logging.WARNING
+                    Stage.SETTLE_CANCELLED_SQLITE_WORK, error, level=logging.WARNING
                 )
         raise
 

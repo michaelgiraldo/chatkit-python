@@ -550,9 +550,9 @@ async def test_disconnect_settles_in_flight_client_tool_registration(
     assert isinstance(server.store, ClientToolThreadStore)
     if lose_registration_ack:
         (record,) = [record for record in caplog.records if record.name == "turnspan"]
-        assert record.__dict__["turnspan_operation"] == "register_client_tool_call"
+        assert record.__dict__["turnspan_stage"] == "register_client_tool_call"
         assert (
-            record.__dict__["turnspan_error_type"] == "OSError"
+            record.__dict__["turnspan_exception_type"] == "OSError"
             and record.__dict__["turnspan_turn_id"] == turn.id
         )
         assert record.exc_info is None and "private callback data" not in caplog.text
@@ -901,9 +901,9 @@ async def test_callback_cleanup_failure_preserves_original_disposition(
     (failure,) = [
         record
         for record in caplog.records
-        if getattr(record, "turnspan_error_type", None) == "OSError"
+        if getattr(record, "turnspan_exception_type", None) == "OSError"
     ]
-    assert failure.__dict__["turnspan_operation"] == "cancel_client_tool_call"
+    assert failure.__dict__["turnspan_stage"] == "cancel_client_tool_call"
     assert failure.__dict__["turnspan_turn_id"] == turn.id
     assert failure.exc_info is None
     assert "private" not in caplog.text
@@ -935,8 +935,8 @@ async def test_completion_hook_failure_keeps_durable_outcome(
     assert "private" not in caplog.text
     (record,) = [r for r in caplog.records if r.name == "turnspan"]
     assert (
-        record.__dict__["turnspan_operation"],
-        record.__dict__["turnspan_error_type"],
+        record.__dict__["turnspan_stage"],
+        record.__dict__["turnspan_exception_type"],
         record.__dict__["turnspan_turn_id"],
     ) == (
         "on_turn_finished",
@@ -974,6 +974,16 @@ async def test_finalization_failure_reports_unknown_state_and_preserves_primary_
         async for _ in result:
             pass
     assert exc.value is (primary if lost_ownership_check else secondary)
+    if lost_ownership_check:
+        reports = [
+            vars(r)["turnspan_event"]
+            for r in caplog.records
+            if r.name == "turnspan" and r.levelname == "ERROR"
+        ]
+        first, cleanup = reports
+        assert first.stage == "check_turn_ownership"
+        assert cleanup.stage == "finish_turn"
+        assert cleanup.parent_failure_id == first.failure_id
     assert result.final_state is None
     assert server.finished == []
     assert result.thread_id and result.turn_id
@@ -985,8 +995,8 @@ async def test_finalization_failure_reports_unknown_state_and_preserves_primary_
         == TurnState.RUNNING
     )
     assert any(
-        getattr(r, "turnspan_operation", None) == "finish_turn"
-        and r.__dict__["turnspan_error_type"] == "RuntimeError"
+        getattr(r, "turnspan_stage", None) == "finish_turn"
+        and r.__dict__["turnspan_exception_type"] == "RuntimeError"
         and r.__dict__["turnspan_turn_id"] == result.turn_id
         for r in caplog.records
     )
@@ -1021,8 +1031,8 @@ async def test_partial_save_failure_does_not_replace_cancelled_read(
     assert result.final_state == TurnState.CANCELLED
     assert "private" not in caplog.text
     assert any(
-        getattr(r, "turnspan_operation", None) == "save_cancelled_turn"
-        and r.__dict__["turnspan_error_type"] == "ValueError"
+        getattr(r, "turnspan_stage", None) == "save_cancelled_turn"
+        and r.__dict__["turnspan_exception_type"] == "ValueError"
         and r.__dict__["turnspan_turn_id"] == result.turn_id
         for r in caplog.records
     )
@@ -1075,8 +1085,8 @@ async def test_store_start_failure_is_reported_without_settling_an_unowned_turn(
     )
     (record,) = [r for r in caplog.records if r.name == "turnspan"]
     assert (
-        record.__dict__["turnspan_operation"],
-        record.__dict__["turnspan_error_type"],
+        record.__dict__["turnspan_stage"],
+        record.__dict__["turnspan_exception_type"],
         record.__dict__["turnspan_turn_id"],
     ) == (
         "start_turn",

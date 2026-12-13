@@ -313,7 +313,7 @@ async def test_atomic_reply_rolls_back_if_settling_fails(
     )
     (failure,) = [entry for entry in caplog.records if entry.name == "turnspan"]
     assert "IntegrityError" in failure.getMessage()
-    assert failure.__dict__["turnspan_operation"] == "commit_model_reply"
+    assert failure.__dict__["turnspan_stage"] == "commit_model_reply"
     assert failure.__dict__["turnspan_turn_id"] == stream.turn_id
     assert failure.exc_info is None
     assert "simulated store failure" not in caplog.text
@@ -399,7 +399,7 @@ async def test_provider_task_cancellation_marks_live_turn_failed(
     assert sum(event.type == "error" for event in events) == 1
     assert stream.final_state is TurnState.FAILED
     assert any(
-        getattr(record, "turnspan_operation", None) == "run_agent"
+        getattr(record, "turnspan_stage", None) == "run_agent"
         for record in caplog.records
     )
     assert "private provider detail" not in caplog.text

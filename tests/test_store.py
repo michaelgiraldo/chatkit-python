@@ -982,8 +982,8 @@ async def test_worker_failure_while_cancelling_preserves_cancellation(
     with pytest.raises(asyncio.CancelledError):
         await task
     (record,) = [r for r in caplog.records if r.name == "turnspan"]
-    assert record.turnspan_operation == "settle_cancelled_sqlite_work"
-    assert record.turnspan_error_type == "OperationalError"
+    assert record.turnspan_stage == "settle_cancelled_sqlite_work"
+    assert record.turnspan_exception_type == "OperationalError"
     assert record.exc_info is None
     assert "private database details" not in caplog.text
 

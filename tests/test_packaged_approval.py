@@ -404,7 +404,7 @@ async def test_pending_reviews_require_owner_current_turn_and_bound_ids(
         await server.pending_reviews(*scope, summarize=summarize)
     summarize.assert_not_called()
     assert any(
-        getattr(r, "turnspan_operation", None) == "verify_checkpoint"
+        getattr(r, "turnspan_stage", None) == "verify_checkpoint"
         for r in caplog.records
     )
     assert executed == [] and not model.calls
@@ -424,7 +424,7 @@ async def test_failed_review_formatter_leaves_pending_calls_private(
         assert "private-tool-note" not in str(error.value)
     assert "private-tool-note" not in caplog.text
     assert [
-        vars(r)["turnspan_operation"] for r in caplog.records if r.name == "turnspan"
+        vars(r)["turnspan_stage"] for r in caplog.records if r.name == "turnspan"
     ] == ["format_review"] * 3
     assert await server.store.load_turn_state(*scope) is TurnState.WAITING
     assert executed == [] and not model.calls

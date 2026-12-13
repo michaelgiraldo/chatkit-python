@@ -12,6 +12,7 @@ from agents import (
 )
 
 from ._request import failure_stage
+from .diagnostics import Stage
 from .errors import ConfigurationError
 
 
@@ -97,5 +98,5 @@ class ResponsesPolicy(RunHooks):
         # A custom handoff chooses its target at runtime. Check it before its
         # first model request, even on a thread with no provider parent yet.
         if reason := self._incompatible_setting(agent):
-            with failure_stage("validate_policy"):
+            with failure_stage(Stage.VALIDATE_POLICY):
                 raise ConfigurationError(reason)

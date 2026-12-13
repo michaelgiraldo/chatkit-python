@@ -17,6 +17,7 @@ from agents import __version__ as _AGENTS_SDK_VERSION
 from pydantic import BaseModel
 
 from ._request import failure_stage
+from .diagnostics import Stage
 from .errors import ApprovalError, InvalidOperationError
 from .turns import ApprovalCheckpoint, ToolReview
 
@@ -105,10 +106,10 @@ async def summarize_pending_reviews[TContext](
     summarize: Callable[[ToolReview], str],
 ) -> dict[str, str]:
     # A read needs no live request context and never runs the agent.
-    with failure_stage("verify_checkpoint"):
+    with failure_stage(Stage.VERIFY_CHECKPOINT):
         _, approvals = await _restore_bound_approvals(agent, checkpoint)
     summaries: dict[str, str] = {}
-    with failure_stage("format_review"):
+    with failure_stage(Stage.FORMAT_REVIEW):
         for review_id, approval in approvals.items():
             call = ToolReview(
                 agent_name=approval.agent.name,

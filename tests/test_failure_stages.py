@@ -66,18 +66,18 @@ async def test_distinguish_timeouts(
         turn_id = stream.turn_id
 
     (record,) = [r for r in caplog.records if r.name == "turnspan"]
-    assert vars(record)["turnspan_operation"] == stage
+    assert vars(record)["turnspan_stage"] == stage
     assert vars(record)["turnspan_turn_id"] == turn_id
-    assert vars(record)["turnspan_error_type"] == "TimeoutError"
+    assert vars(record)["turnspan_exception_type"] == "TimeoutError"
     assert not record.exc_info and "private" not in caplog.text
     (report,) = reports
-    assert report.operation == stage and report.turn_id == turn_id
+    assert report.stage == stage and report.turn_id == turn_id
     assert (
         report.request_id and report.request_id == vars(record)["turnspan_request_id"]
     )
     assert report.recovery is Recovery.VERIFY
     assert report.elapsed_ms is not None and report.elapsed_ms >= 0
-    assert report.code is vars(record)["turnspan_code"]
+    assert report.code == vars(record)["turnspan_code"]
     assert (
         report.code
         is {
@@ -107,6 +107,6 @@ async def test_direct_file_verification_reports_stage(
     with pytest.raises(TimeoutError):
         await server.register_uploaded_attachment(upload, OWNER)
     (record,) = [r for r in caplog.records if r.name == "turnspan"]
-    assert vars(record)["turnspan_operation"] == "verify_upload"
+    assert vars(record)["turnspan_stage"] == "verify_upload"
     assert vars(record)["turnspan_turn_id"] is None
     assert "private" not in caplog.text

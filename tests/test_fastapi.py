@@ -705,8 +705,8 @@ def test_process_request_redacts_unexpected_store_failure(monkeypatch, failure, 
     (record,) = [
         r for r in caplog.records if r.name == "turnspan" and r.levelname == "ERROR"
     ]
-    assert vars(record)["turnspan_operation"] == "ReadThread"
-    assert vars(record)["turnspan_error_type"] == type(failure).__name__
+    assert vars(record)["turnspan_stage"] == "load_thread"
+    assert vars(record)["turnspan_exception_type"] == type(failure).__name__
     assert record.exc_info is None
 
 
@@ -739,8 +739,8 @@ def test_unencodable_sync_reply_reports_operation_and_redacts_error(
     (record,) = [
         r for r in caplog.records if r.name == "turnspan" and r.levelname == "ERROR"
     ]
-    assert vars(record)["turnspan_operation"] == "input.transcribe.encode"
-    assert vars(record)["turnspan_error_type"] == "RuntimeError"
+    assert vars(record)["turnspan_stage"] == "encode_message"
+    assert vars(record)["turnspan_exception_type"] == "RuntimeError"
     assert record.exc_info is None
     assert str(failure) not in caplog.text
 
@@ -775,9 +775,9 @@ async def test_unencodable_sse_reports_turn_and_closes_producer(monkeypatch, cap
     (record,) = [
         r for r in caplog.records if r.name == "turnspan" and r.levelname == "ERROR"
     ]
-    assert vars(record)["turnspan_operation"] == "encode_sse"
+    assert vars(record)["turnspan_stage"] == "encode_sse"
     assert vars(record)["turnspan_turn_id"] == "test-turn"
-    assert vars(record)["turnspan_error_type"] == "PydanticSerializationError"
+    assert vars(record)["turnspan_exception_type"] == "PydanticSerializationError"
     assert record.exc_info is None
     assert "synthetic progress" not in caplog.text
 
@@ -852,8 +852,8 @@ def test_app_log_context_survives_redacted_http_failure(monkeypatch, caplog):
     assert fields["turnspan_turn_id"] is None
     assert fields["turnspan_request_id"] == response.headers["x-request-id"]
     assert fields["turnspan_request_id"] in response.json()["detail"]
-    assert fields["turnspan_operation"] == "ReadThread"
-    assert fields["turnspan_error_type"] == "RuntimeError"
+    assert fields["turnspan_stage"] == "load_thread"
+    assert fields["turnspan_exception_type"] == "RuntimeError"
     assert record.exc_info is None
     assert str(problem) not in caplog.text
 
@@ -915,7 +915,7 @@ async def test_unconfirmed_turn_reports_one_safe_sse_error(
     (record,) = [
         r for r in caplog.records if r.name == "turnspan" and r.levelname == "ERROR"
     ]
-    assert vars(record)["turnspan_operation"] == operation
+    assert vars(record)["turnspan_stage"] == operation
     assert vars(record)["turnspan_turn_id"] == turn_id
 
 
@@ -954,7 +954,7 @@ async def test_http_response_setup_failure_abandons_unopened_turn(monkeypatch, c
     (record,) = [
         r for r in caplog.records if r.name == "turnspan" and r.levelname == "ERROR"
     ]
-    assert vars(record)["turnspan_operation"] == "create_stream_response"
+    assert vars(record)["turnspan_stage"] == "create_stream_response"
     assert vars(record)["turnspan_turn_id"] == turn_id
 
 

@@ -80,7 +80,7 @@ async def test_store_cannot_request_retry(
         assert error.message and request_id in error.message
 
     (report,) = reports
-    assert report.operation == stage and report.request_id == request_id
+    assert report.stage == stage and report.request_id == request_id
     assert report.code is (
         FailureCode.STORAGE if stage == "begin_turn" else FailureCode.HISTORY
     )
@@ -176,7 +176,7 @@ async def test_action_cannot_make_nested_store_errors_public(
     else:
         (report,) = reports
         expected = "generate_id" if stage == "generate_item_id" else stage
-        assert report.operation == expected and report.code is code
+        assert report.stage == expected and report.code is code
         assert report.recovery is Recovery.VERIFY
         assert report.request_id == stream.request_id
         assert not error.allow_retry

@@ -44,6 +44,7 @@ from .agents import (
     ResponseStreamConverter,
     _ClientToolRequest,
 )
+from .diagnostics import Stage
 from .errors import ConfigurationError, CustomStreamError, ErrorCode, StreamError
 from .events import (
     ThreadItemAddedEvent,
@@ -352,7 +353,7 @@ async def stream_agent_response(
         try:
             result.cancel()
         except (Exception, asyncio.CancelledError) as error:
-            log_failure("cancel_agent_run", error, turn_id=turn_id)
+            log_failure(Stage.CANCEL_AGENT_RUN, error, turn_id=turn_id)
 
     merged_events = _merge_generators(model_events, queue_iterator, on_abort=cancel_run)
     cleanup_streams: tuple[AsyncIterator, ...] = (merged_events, model_events)
@@ -386,7 +387,7 @@ async def stream_agent_response(
             try:
                 result.run_loop_task.result()
             except asyncio.CancelledError as error:
-                log_failure("run_agent", error, turn_id=turn_id)
+                log_failure(Stage.RUN_AGENT, error, turn_id=turn_id)
                 raise StreamError(ErrorCode.STREAM_ERROR) from None
         if result.interruptions:
             if context._client_tool_request is not None:
@@ -398,7 +399,7 @@ async def stream_agent_response(
                 raise ValueError(
                     "Reviewed text delivery cannot issue a browser tool request."
                 )
-            with failure_stage("validate_policy"):
+            with failure_stage(Stage.VALIDATE_POLICY):
                 message = _reviewed_text_message(context, result, reviewed_phases)
             if message is not None:
                 yield ThreadItemDoneEvent(item=message)
@@ -422,7 +423,7 @@ async def stream_agent_response(
             try:
                 await _close_stream(stream)
             except (Exception, asyncio.CancelledError) as cleanup_error:
-                log_failure("close_agent_stream", cleanup_error, turn_id=turn_id)
+                log_failure(Stage.CLOSE_AGENT_STREAM, cleanup_error, turn_id=turn_id)
         if isinstance(
             error,
             (

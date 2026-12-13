@@ -347,8 +347,8 @@ async def test_stream_context_preserves_primary_failure_and_reports_close(
     if interrupted:
         assert caught.value is primary
         (failure,) = [r for r in caplog.records if r.name == "turnspan"]
-        assert failure.turnspan_operation == "close_interrupted_stream"
-        assert failure.turnspan_error_type == "OSError"
+        assert failure.turnspan_stage == "close_interrupted_stream"
+        assert failure.turnspan_exception_type == "OSError"
         assert failure.turnspan_turn_id == result.turn_id
         assert failure.exc_info is None
         assert "private" not in caplog.text

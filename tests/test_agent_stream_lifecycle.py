@@ -209,12 +209,12 @@ async def test_agent_response_preserves_model_error_if_cleanup_fails(
     assert caught.value is original
     result.cancel.assert_called_once_with()
     diagnostics = [record for record in caplog.records if record.name == "turnspan"]
-    assert [record.__dict__["turnspan_operation"] for record in diagnostics] == [
+    assert [record.__dict__["turnspan_stage"] for record in diagnostics] == [
         "cancel_agent_run",
         "close_agent_stream",
     ]
     assert all(
-        record.__dict__["turnspan_error_type"] == "ValueError"
+        record.__dict__["turnspan_exception_type"] == "ValueError"
         and record.__dict__["turnspan_turn_id"] == "turn_test"
         for record in diagnostics
     )

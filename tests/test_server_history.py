@@ -1160,8 +1160,11 @@ async def test_dispatch_reports_unexpected_failures_only(
         assert not failures
     else:
         (record,) = failures
-        assert record.turnspan_operation == type(operation).__name__
-        assert record.turnspan_error_type == "OSError"
+        assert record.turnspan_stage == "load_thread"
+        assert record.turnspan_operation == (
+            "message.add" if streaming else "thread.read"
+        )
+        assert record.turnspan_exception_type == "OSError"
         assert record.turnspan_turn_id is None
         assert record.exc_info is None
         assert "private" not in record.getMessage()

@@ -88,7 +88,7 @@ async def test_recovery_uses_persisted_outcome_not_exception(tmp_path, fault):
         "before": "Check",
         "guardrail": "review",
     }[fault] in event.message
-    report = reports[-1]
+    report = reports[0]
     assert report.request_id == stream.request_id and stream.request_id in event.message
     assert report.turn_id == stream.turn_id
     assert report.code is (
@@ -103,8 +103,9 @@ async def test_recovery_uses_persisted_outcome_not_exception(tmp_path, fault):
         "guardrail": Recovery.REVIEW,
     }.get(fault, Recovery.VERIFY)
     if fault == "unreadable":
-        assert reports[0].operation == "reconcile_turn"
+        assert reports[1].stage == "reconcile_turn"
         assert len(reports) == 2
+        assert reports[1].parent_failure_id == report.failure_id
     else:
         assert len(reports) == 1
     persisted = fault in ("after", "unreadable")
@@ -160,7 +161,7 @@ async def test_input_guardrail_error_differs_from_rejection(
     events = await run(stream, TurnState.FAILED)
     (error,) = [event for event in events if isinstance(event, ErrorEvent)]
     (report,) = reports
-    assert report.operation == operation and report.code is code
+    assert report.stage == operation and report.code is code
     assert report.recovery is recovery and report.request_id == stream.request_id
     assert not error.allow_retry
     assert error.message and stream.request_id in error.message

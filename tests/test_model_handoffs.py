@@ -134,7 +134,7 @@ async def test_provider_mode_checks_handoff_target_before_model_call(
         assert isinstance(stream, StreamingResult)
         await run(stream, TurnState.FAILED)
         (record,) = [r for r in caplog.records if r.name == "turnspan"]
-        assert vars(record)["turnspan_operation"] == "validate_policy"
+        assert vars(record)["turnspan_stage"] == "validate_policy"
         assert vars(record)["turnspan_turn_id"] == stream.turn_id
     else:
         with pytest.raises(ValueError, match="guardrails|storage"):
@@ -221,7 +221,7 @@ async def test_reviewed_delivery_checks_the_final_agent(
         events = await run(stream, TurnState.FAILED)
         assert "Candidate." not in str(events)
         (record,) = [r for r in caplog.records if r.name == "turnspan"]
-        assert vars(record)["turnspan_operation"] == "validate_policy"
+        assert vars(record)["turnspan_stage"] == "validate_policy"
         assert "Candidate." not in caplog.text
     else:
         events = await run(stream)

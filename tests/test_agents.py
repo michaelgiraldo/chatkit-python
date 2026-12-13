@@ -843,8 +843,8 @@ async def test_tool_tripwire_retracts_published_widgets(
         else "ToolOutputGuardrailTripwireTriggered"
     )
     assert any(
-        getattr(r, "turnspan_operation", None) == "agent_guardrail"
-        and r.__dict__["turnspan_error_type"] == expected
+        getattr(r, "turnspan_stage", None) == "agent_guardrail"
+        and r.__dict__["turnspan_exception_type"] == expected
         and r.__dict__["turnspan_turn_id"] == stream.turn_id
         for r in caplog.records
     )
@@ -912,8 +912,8 @@ async def test_failed_guardrail_retraction_rolls_back_and_reports_storage_error(
     )
     assert "private storage detail" not in caplog.text
     assert any(
-        getattr(r, "turnspan_operation", None) == "retract_agent_output"
-        and r.__dict__["turnspan_error_type"] == "IntegrityError"
+        getattr(r, "turnspan_stage", None) == "retract_agent_output"
+        and r.__dict__["turnspan_exception_type"] == "IntegrityError"
         and r.__dict__["turnspan_turn_id"] == stream.turn_id
         for r in caplog.records
     )

@@ -409,9 +409,18 @@ async def test_http_send_failure_survives_secondary_cleanup_error(
             await response(scope, receive, send)
         assert caught.value is primary
     assert closed
-    (record,) = [r for r in caplog.records if r.name == "turnspan"]
-    assert vars(record)["turnspan_operation"] == "close_interrupted_stream"
-    assert vars(record)["turnspan_error_type"] == "RuntimeError"
+    records = [r for r in caplog.records if r.name == "turnspan"]
+    if send_error is ValueError:
+        send_record, record = records
+        assert vars(send_record)["turnspan_stage"] == "chatkit-http-send"
+        assert (
+            vars(record)["turnspan_parent_failure_id"]
+            == vars(send_record)["turnspan_failure_id"]
+        )
+    else:
+        (record,) = records
+    assert vars(record)["turnspan_stage"] == "close_interrupted_stream"
+    assert vars(record)["turnspan_exception_type"] == "RuntimeError"
     assert vars(record)["turnspan_turn_id"] == "test-turn"
     assert record.exc_info is None
     assert "Synthetic private cleanup detail" not in caplog.text
@@ -511,9 +520,23 @@ async def test_http_task_cleanup_preserves_reason_for_stopping(
             loop.set_exception_handler(previous_handler)
 
     assert unhandled == []
-    (record,) = [r for r in caplog.records if r.name == "turnspan"]
-    assert vars(record)["turnspan_operation"] == f"chatkit-http-{failing_task}"
-    assert vars(record)["turnspan_error_type"] == "RuntimeError"
+    records = [
+        vars(r)["turnspan_event"] for r in caplog.records if r.name == "turnspan"
+    ]
+    if stop == "send_failure":
+        (primary_report,) = [r for r in records if r.parent_failure_id is None]
+        assert primary_report.exception_type == "ValueError"
+        assert len(records) == 2
+        assert any(r.parent_failure_id == primary_report.failure_id for r in records)
+    else:
+        assert len(records) == 1
+    (record,) = [
+        r
+        for r in caplog.records
+        if r.name == "turnspan" and vars(r)["turnspan_exception_type"] == "RuntimeError"
+    ]
+    assert vars(record)["turnspan_stage"] == f"chatkit-http-{failing_task}"
+    assert vars(record)["turnspan_exception_type"] == "RuntimeError"
     assert vars(record)["turnspan_turn_id"] == "test-turn"
     assert record.exc_info is None
     assert "Synthetic private cleanup detail" not in caplog.text
