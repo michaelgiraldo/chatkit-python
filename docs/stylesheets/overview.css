@@ -1,0 +1,352 @@
+/* Loaded only by the manual overview. Keep the built-in drawer and search. */
+body {
+  --paper-width: min(89.2%, 66.4rem);
+  --paper-margin: calc((100% - var(--paper-width)) / 2);
+  --rule: 1px solid color-mix(in srgb, var(--md-default-fg-color) 20%, transparent);
+  --link: var(--md-typeset-a-color);
+}
+
+.md-main__inner, .md-content__inner {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* The theme reserves both sidebars' gutters even while they are hidden. */
+.md-content__inner { margin-inline: 0 !important; }
+.md-main__inner { width: 100%; }
+.md-content__inner::before, .md-content__inner::after,
+.md-main .md-sidebar--secondary, .ts-links { display: none; }
+
+.ts-header {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--md-default-bg-color);
+  color: var(--md-default-fg-color);
+}
+
+.ts-header .md-header {
+  background: transparent;
+  backdrop-filter: none;
+  color: inherit;
+  box-shadow: none;
+}
+
+@media (min-width: 76.25em) {
+  .md-sidebar--primary, .md-header__title,
+  .md-header__source .md-source__repository { display: none; }
+
+  .md-header__inner {
+    max-width: var(--paper-width);
+    height: min(6vw, 4.45rem);
+    padding: 0;
+    gap: 1.2rem;
+  }
+
+  .md-header__inner .md-logo {
+    margin: 0 auto 0 0;
+    padding: 0;
+  }
+
+  .md-header__inner .md-logo img {
+    content: url("../assets/brand/lockup.svg");
+    width: min(13.3vw, 9.9rem);
+    height: auto;
+  }
+
+  .ts-links {
+    display: flex;
+    position: absolute;
+    z-index: 5;
+    top: 50%;
+    left: calc(var(--paper-margin) + min(19.9vw, 14.8rem));
+    transform: translateY(-50%);
+    gap: min(3.2vw, 2.4rem);
+    font-size: min(1.5vw, 1.1rem);
+    letter-spacing: -0.01em;
+  }
+
+  .ts-links a {
+    padding: 0.45em 0;
+    border-bottom: 0.2em solid transparent;
+  }
+
+  .ts-links [aria-current] {
+    border-color: var(--link);
+    font-weight: 700;
+  }
+
+  .ts-links a:hover { color: var(--link); }
+  .md-header__option { order: 1; }
+  .md-header__inner .md-search__button::before {
+    top: 0.57rem;
+    width: 1.15rem;
+    height: 1.15rem;
+  }
+  .md-header__inner .md-search__button::after { top: 0.7rem; }
+  .md-header__inner .md-header__source {
+    order: 2;
+    width: auto;
+    margin: 0;
+  }
+
+  .md-header__source .md-source__icon svg,
+  .md-header__option .md-icon svg {
+    width: 1.65rem;
+    height: 1.65rem;
+  }
+
+  .md-header__inner .md-search__button {
+    width: min(15vw, 11.2rem);
+    height: 2.3rem;
+    font-size: 1rem;
+    color: inherit;
+  }
+}
+
+.ts-home {
+  --step: clamp(0.8rem, 1.54vw, 1.15rem);
+  color: var(--md-default-fg-color);
+  letter-spacing: -0.01em;
+  font-family: system-ui, sans-serif;
+}
+
+.ts-home a[href]:hover, .ts-home p a[href] {
+  text-decoration: underline;
+  text-underline-offset: 0.14em;
+}
+
+.ts-home :focus-visible, .ts-header :focus-visible {
+  outline: 3px solid currentColor;
+  outline-offset: 3px;
+}
+
+.ts-cover {
+  background: #020419 url("../assets/brand/fold.jpg") center 60% / cover no-repeat;
+  color: white;
+  padding: min(3.8vw, 2.85rem) var(--paper-margin) min(7.9vw, 5.9rem);
+  min-height: min(20.6vw, 15.35rem);
+}
+
+.ts-home .ts-cover h1, .ts-tasks h2 {
+  font-size: clamp(1.6rem, 4.64vw, 3.45rem);
+  letter-spacing: -0.026em;
+  line-height: 1.12;
+  margin: 0;
+  font-weight: 800;
+  color: inherit;
+}
+
+.ts-cover p {
+  font-size: clamp(0.85rem, 1.85vw, 1.375rem);
+  line-height: 1.35;
+  font-weight: 550;
+  text-wrap: balance;
+  margin: 0;
+}
+
+.ts-cover h1 + p { margin-top: 0.5em; }
+.ts-cover p a[href] { color: white; }
+.ts-cover :is(h1, p) { max-width: 59%; }
+.ts-home .ts-cover h1:is(#turnspan-development-manual, [id$="-preview"]) {
+  font-size: clamp(1.45rem, 3.35vw, 2.5rem);
+}
+
+.ts-tasks {
+  width: var(--paper-width);
+  display: grid;
+  grid-template-columns: 45.6% 54.4%;
+  margin: min(4.5vw, 3.35rem) auto min(6vw, 4.5rem);
+  font-size: var(--step);
+  line-height: 1.4;
+}
+
+.ts-tasks h2 { font-size: 2.65em; }
+.ts-tasks h3 {
+  font-size: 1.38em;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  margin: 1.05em 0 0.24em;
+}
+
+.ts-start { padding-right: 2em; }
+.ts-home .ts-start ul { list-style: none; margin: 0.65em 0 0; padding: 0; }
+.ts-home .ts-start ul li { margin: 0; padding: 1.1em 0 1.55em; }
+.ts-start ul li + li { border-top: var(--rule); }
+.ts-start ul li:last-child { padding-bottom: 0; }
+
+.ts-home .ts-start a[href] {
+  text-decoration: none;
+  display: flex;
+  gap: 0.4em;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--link);
+  font-size: 1.53em;
+  text-wrap: balance;
+  font-weight: 750;
+  letter-spacing: -0.025em;
+  line-height: 1.25;
+  margin-bottom: 0.2em;
+}
+
+.ts-home .ts-start a[href]:hover { text-decoration: underline; }
+.ts-start a::after { content: "→" / ""; font-weight: 450; }
+
+.ts-install {
+  min-width: 0;
+  padding-left: 2em;
+  border-left: var(--rule);
+}
+
+.ts-install > p { margin: 0; }
+.ts-install code:not(pre code) {
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  color: inherit;
+  font-size: 1.04em;
+  padding: 0.24em 0.4em;
+  letter-spacing: 0;
+  box-decoration-break: clone;
+  overflow-wrap: anywhere;
+}
+
+.ts-copy { position: relative; width: fit-content; margin-top: 1.95em; }
+.ts-install button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1em;
+  background: var(--link);
+  color: var(--md-default-bg-color);
+  font-size: 1.18em;
+  letter-spacing: -0.02em;
+  font-weight: 650;
+  padding: 0.65em 1.45em;
+  min-height: 2.2rem;
+  margin: 0;
+  border-radius: 0.4em;
+  cursor: pointer;
+}
+
+.ts-install button svg { width: 1.15em; height: 1.15em; }
+.ts-install button:hover { filter: brightness(90%); }
+.ts-install button:focus-visible { outline-color: var(--link); }
+.ts-copy [role="status"]:not(:empty) { display: block; margin-top: 0.5em; }
+.ts-copy[data-copied] [role="status"] {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  background: var(--link);
+  color: var(--md-default-bg-color);
+  pointer-events: none;
+  font-weight: 650;
+  border-radius: 0.47em;
+}
+
+.ts-install details {
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  margin: 0.65em 0 0.9em;
+  padding: 0;
+  font-size: 1em;
+}
+
+.ts-home .ts-install summary {
+  display: flex;
+  align-items: center;
+  gap: 0.8em;
+  margin: 0;
+  padding: 0.3em;
+  background: transparent;
+  color: var(--link);
+  font-weight: 550;
+  min-height: 2.2rem;
+  cursor: pointer;
+}
+
+.ts-install summary::-webkit-details-marker,
+.ts-install summary::after, .ts-install .md-code__nav { display: none; }
+.ts-install summary::before {
+  content: "";
+  position: static;
+  width: 0.58em;
+  height: 0.58em;
+  background: none;
+  mask: none;
+  border: solid currentColor;
+  border-width: 0 0.14em 0.14em 0;
+  transform: rotate(45deg);
+}
+
+.ts-install details[open] summary::before { transform: rotate(225deg); }
+.ts-install details p, .ts-install pre { font-size: 0.8rem; }
+.ts-install pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.ts-install dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: baseline;
+  gap: 1.12em 2em;
+  border-top: var(--rule);
+  padding: 1.2em 0.35em 0.8em;
+  margin: 0;
+}
+
+.ts-home .ts-install dl :is(dt,dd) { margin: 0; font-weight: 400; }
+.ts-guides {
+  width: var(--paper-width);
+  margin: auto;
+  padding: 2em 0;
+  font-size: 0.8rem;
+  line-height: 1.625;
+  border-top: var(--rule);
+}
+
+@media (max-width: 58em) {
+  .ts-tasks { grid-template-columns: 1fr; }
+  .ts-tasks h2 { font-size: 2em; }
+  .ts-start { padding-right: 0; }
+  .ts-install {
+    border-left: 0;
+    padding: 1.5em 0 0;
+    margin-top: 1.5em;
+    border-top: var(--rule);
+  }
+}
+
+@media (max-width: 48em) {
+  body { --paper-width: calc(100% - 1.6rem); }
+  .ts-cover {
+    background-position: left 40%;
+    padding-block: 1.6rem 4.8rem;
+  }
+  .ts-cover :is(h1, p) { max-width: min(54vw, 20rem); text-wrap: balance; }
+  .ts-tasks { margin-block: 1.6rem; }
+  .ts-home .ts-start ul li { padding-block: 1em; }
+  .ts-install > p code { font-size: clamp(0.7rem, 4vw, 0.85rem); }
+  .ts-install dl { gap: 1em; padding-inline: 0; }
+  .ts-install button { padding-inline: 1em; }
+}
+
+@media (max-width: 30em) {
+  .ts-cover :is(h1, p) { max-width: min(78%, 14rem); }
+  .ts-cover {
+    background-size: auto 122%;
+    background-position: 38% 40%;
+  }
+  .ts-home .ts-start a[href] { font-size: clamp(1rem, 6vw, 1.2rem); }
+  .ts-header .md-header__topic:first-child { font-size: 0.74rem; }
+  .ts-header .md-header__title { margin-inline: 0; }
+}
+
+@media print {
+  .ts-header, .ts-install button { display: none; }
+  .ts-cover { color: black; background: none; padding-block: 0; min-height: 0; }
+  .ts-home .ts-cover p a[href] { color: inherit; }
+  .ts-tasks { display: block; }
+  .ts-install { border: none; padding: 0; }
+}

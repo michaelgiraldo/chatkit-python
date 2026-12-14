@@ -23,7 +23,9 @@ groups, and regenerate `uv.lock` in the same commit. Keep the upper bound
 unless you have tested the next series. Review the Python minimum separately.
 
 Bump the `+turnspan.N` suffix in `pyproject.toml` and run `uv lock`.
-Add one [changelog section](../release.md) with the exact package version.
+Update the checkout migration link in `docs/_edition.md` and the manual
+navigation in `zensical.toml`. Add one [changelog section](../release.md)
+with the exact package version.
 Follow the existing level-two heading format. Use level-three headings
 within the release and link to the migration guide for breaking changes.
 The release tool stops at the next level-two heading and pins relative
@@ -70,8 +72,11 @@ python3 -m http.server 8001 --bind 127.0.0.1 --directory build/preview-docs
 ```
 
 Open [the preview](http://127.0.0.1:8001/) on a desktop and at phone width.
-Switch between light and dark mode. Check the split T, tab icon, active
-navigation and links on the overview, quickstart and a nested API page.
+Switch between light and dark mode. Check the Fold behind the overview
+title, the split T on articles, the mobile drawer and keyboard search.
+Compare **Copy install command** against **Show command**. Previews use
+the local checkout. For a release, verify the entire wheel URL and hash
+against the release notes. Check the quickstart and a nested API page.
 Check the migration destination for this version. Stop the server with
 Ctrl+C. Only the separate `build/stable-docs/` directory goes to Pages.
 

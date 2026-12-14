@@ -7,7 +7,7 @@ from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 BRAND = ROOT / "docs/assets/brand"
-FOLD = ROOT / "scripts/artwork/fold.jpg"
+FOLD = BRAND / "fold.jpg"
 SVG = "http://www.w3.org/2000/svg"
 XLINK = "http://www.w3.org/1999/xlink"
 ET.register_namespace("", SVG)

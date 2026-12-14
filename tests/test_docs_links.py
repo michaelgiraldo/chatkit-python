@@ -45,6 +45,7 @@ def test_manual_assets_resolve_from_nested_page(check, tmp_path: Path):
     "element",
     [
         '<img src="brand.svg">',
+        '<script type="module" src="missing.js"></script>',
         '<link href="theme.css" rel="stylesheet">',
         '<link rel="shortcut ICON" href="https://example.org/manual/missing.svg">',
     ],

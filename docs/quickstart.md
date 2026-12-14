@@ -5,9 +5,11 @@ conversation in ChatKit. The demo runs a scripted agent and needs no model
 API key. To install a wheel in an app, use the command from the
 [corresponding GitHub release](https://github.com/michaelgiraldo/chatkit-python/releases).
 
+<!-- release-checkout -->
+
 ## Run your ChatKit server
 
-Before reusing an old demo database, [back it up](migrations/15-to-16.md#upgrade-a-sqlite-database).
+**Before reusing an old demo database, [back it up](migrations/15-to-16.md#upgrade-a-sqlite-database).**
 The scripted demo opens `chatkit-demo.db` on the first valid request to
 `/chatkit`. The model demo opens `chatkit-model.db` at startup. Opening
 either file can upgrade its schema.
