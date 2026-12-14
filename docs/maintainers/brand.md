@@ -12,7 +12,8 @@ as in **Turnspan 16**. Turnspan is an independently maintained fork of
 | README | [The Fold](../assets/brand/turnspan.jpg) | Use the wide banner once. Keep the description and navigation in Markdown. |
 | GitHub social preview | `build/turnspan-social.png` | Use the 1280 × 640 crop with the two-line description. A shared link can appear without the README. |
 | Browser tabs | [Tab icon](../assets/brand/favicon.svg) | The wider diagonal gap keeps the white T legible at 16 pixels. |
-| Manual and demo | [Split T](../assets/brand/symbol.svg) | Use cobalt (`#163EEE`) on light backgrounds. On ink (`#10192E`), use white in the manual or pale blue (`#94B0FF`) in the demo. |
+| Manual overview | [Unlettered Fold](../assets/brand/fold.jpg) | Use it once behind the selectable title and introduction. Keep the text on the dark part of the paper. |
+| Guides, reference and demo | [Split T](../assets/brand/symbol.svg) | Use cobalt (`#163EEE`) on light backgrounds. On ink (`#10192E`), use white in the manual or pale blue (`#94B0FF`) in the demo. |
 | Name on a light background | [Wordmark](../assets/brand/wordmark.svg) or [symbol and name together](../assets/brand/lockup.svg) | Scale the whole SVG to preserve letter spacing. |
 
 Keep artwork and navigation outside the README’s shared `intro` markers.
@@ -31,7 +32,7 @@ make test TESTS=tests/test_brand_assets.py
 ```
 
 The script places the original SVG lettering over the unlettered,
-AI-generated paper artwork in `scripts/artwork/fold.jpg`. Edit the source
+AI-generated paper artwork in `docs/assets/brand/fold.jpg`. Edit the source
 image, `wordmark.svg`, `symbol.svg` or the layout in `scripts/build-brand.py`.
 Commit the changed sources and regenerated `turnspan.jpg` and `lockup.svg`.
 Keep the exported social PNG in the ignored `build/` directory.
