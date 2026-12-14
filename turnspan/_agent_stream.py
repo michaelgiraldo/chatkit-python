@@ -34,6 +34,7 @@ from pydantic import (
 
 from ._agent_checkpoints import create_approval_checkpoint
 from ._agent_output import _CHAT_COMPLETIONS_PLACEHOLDER_ID, _StreamedOutput
+from ._approval_inputs import ApprovalInputs
 from ._openai_continuation import (
     LocalContinuation,
     ResponsesContinuation,
@@ -339,6 +340,7 @@ async def stream_agent_response(
     converter: ResponseStreamConverter = _DEFAULT_RESPONSE_STREAM_CONVERTER,
     delivery: Literal["streaming", "reviewed_text"] = "streaming",
     turn_id: str | None = None,
+    approval_inputs: ApprovalInputs | None = None,
 ) -> AsyncGenerator[_RunEvent]:
     """
     Convert a streamed Agents SDK run into ChatKit thread stream events.
@@ -356,6 +358,7 @@ async def stream_agent_response(
             Agents SDK output guardrails pass. Reviewed text excludes intermediate events,
             annotations, app UI events and browser tool handoffs.
         turn_id: The durable turn identifier for cleanup diagnostics.
+        approval_inputs: First-turn checks for a new run. Resumes use saved evidence.
 
     Returns:
         An async iterator that yields thread stream events representing the run result.
@@ -426,7 +429,11 @@ async def stream_agent_response(
         if result.interruptions:
             if context._client_tool_request is not None:
                 raise ValueError("A paused run cannot also hand off a browser tool.")
-            yield ApprovalRequired(create_approval_checkpoint(result, delivery))
+            with failure_stage(Stage.VERIFY_CHECKPOINT):
+                if approval_inputs is not None:
+                    approval_inputs.verify_fresh(result)
+                checkpoint = create_approval_checkpoint(result, delivery)
+            yield ApprovalRequired(checkpoint)
             return
         if delivery == "reviewed_text":
             if context._client_tool_request is not None:

@@ -24,6 +24,7 @@ from ._agent_stream import (
     sdk_call,
     stream_agent_response,
 )
+from ._approval_inputs import ApprovalInputs
 from ._openai_continuation import (
     ClientToolRunInput,
     _apply_browser_output,
@@ -196,6 +197,7 @@ class _AgentRuntime[TContext]:
         )
         context._client_tools_allowed = delivery == "streaming"
         context._client_tool_continuation = self.client_tool_continuation
+        approval_inputs = None
         if isinstance(turn.input, ApprovalTurn):
             checkpoint = turn.input.checkpoint
             if checkpoint.history_boundary is None:
@@ -220,6 +222,7 @@ class _AgentRuntime[TContext]:
                     "Reviewed text delivery cannot continue a browser tool request."
                 )
             run_input, boundary = await self._new_run_input(store, turn)
+            approval_inputs = ApprovalInputs.capture(self.agent, self.run_config)
             with failure_stage(Stage.RUN_AGENT), sdk_call():
                 result = Runner.run_streamed(
                     self.agent,
@@ -251,6 +254,7 @@ class _AgentRuntime[TContext]:
                 converter=self.stream_converter,
                 delivery=delivery,
                 turn_id=turn.id,
+                approval_inputs=approval_inputs,
             )
         ) as events:
             while True:
