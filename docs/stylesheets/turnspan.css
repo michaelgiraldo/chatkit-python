@@ -1,4 +1,4 @@
-/* Keep the system fonts, navigation and code layout supplied by Zensical. */
+/* Use Zensical's system font stack and theme controls. */
 body[data-md-color-scheme="default"] {
   --md-default-fg-color: #10192e;
   --md-default-fg-color--light: #495267;
@@ -46,4 +46,63 @@ body[data-md-color-scheme="slate"][data-md-color-primary] {
 .md-nav--primary .md-nav__item .md-nav__link--active {
   box-shadow: inset 3px 0 var(--md-accent-fg-color);
   font-weight: 650;
+}
+
+/* Zensical sets 1rem to 20px at the default text size. */
+@media screen {
+  body:not(:has(.ts-home)) {
+    .md-content__inner {
+      font-size: 0.8rem;
+      line-height: 1.625;
+    }
+
+    /* Avoid shrinking identifiers a second time inside tables. */
+    .md-content__inner table:not([class]),
+    .md-content__inner code {
+      font-size: max(0.7rem, 0.875em);
+    }
+
+    .md-content__inner :not(pre) > code,
+    .md-nav--secondary .md-nav__link .md-typeset {
+      overflow-wrap: anywhere;
+    }
+
+    /* Keep the controls clear of long signatures as the code scrolls. */
+    .md-content__inner pre:has(> .md-code__nav) {
+      display: flex;
+      flex-direction: row-reverse;
+      background: var(--md-code-bg-color);
+      border-radius: 0.4rem;
+    }
+
+    .ts-checkout pre code {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .md-code__nav {
+      position: static;
+      align-self: flex-start;
+    }
+
+    .md-code__nav + code {
+      flex: auto;
+      min-width: 0;
+    }
+
+    .md-code__button {
+      width: 2.2rem;
+      height: 2.2rem;
+      color: var(--md-default-fg-color--light);
+    }
+
+    .md-code__button:is(:hover, :focus-visible) {
+      color: var(--md-accent-fg-color);
+    }
+
+    .md-content__inner :focus-visible {
+      outline: 2px solid var(--md-accent-fg-color);
+      outline-offset: 1px;
+    }
+  }
 }

@@ -1,6 +1,8 @@
 # Turnspan server
 
-## Server
+<a id="server"></a>
+
+## Construct a server
 
 Construct `Server(agent, store=store)` to handle requests from the ChatKit
 web component. Supply the authenticated context on each call. The
