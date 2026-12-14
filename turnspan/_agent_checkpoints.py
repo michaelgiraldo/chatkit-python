@@ -77,14 +77,14 @@ def create_approval_checkpoint(
     review_ids = tuple(f"review_{uuid4().hex}" for _ in approvals)
     # The application restores the live, request-scoped context when resuming.
     saved = state.to_json(context_serializer=lambda _: {})
-    inputs.verify_state(saved)
-    return ApprovalCheckpoint(
+    checkpoint = ApprovalCheckpoint(
         sdk_version=_AGENTS_SDK_VERSION,
         payload=json.dumps(saved),
         pending_review_ids=review_ids,
         review_binding=_bind_review_ids(approvals, review_ids),
         delivery=delivery,
     )
+    return checkpoint.model_copy(update={"input_binding": inputs.binding(checkpoint)})
 
 
 async def _restore_bound_approvals[TContext](
@@ -142,6 +142,8 @@ async def restore_approval_checkpoint[TContext](
     context: TContext,
     checkpoint: ApprovalCheckpoint,
     decisions: Mapping[str, bool],
+    *,
+    inputs: ApprovalInputs | None = None,
 ) -> RunState:
     review_ids = checkpoint.pending_review_ids
     if decisions.keys() != set(review_ids) or any(
@@ -149,6 +151,7 @@ async def restore_approval_checkpoint[TContext](
     ):
         raise ApprovalError("Provide one boolean decision for each pending review ID.")
 
+    (inputs or ApprovalInputs.capture(agent, None)).verify_checkpoint(checkpoint)
     state, approvals = await _restore_bound_approvals(
         agent, checkpoint, context=context
     )

@@ -1,13 +1,16 @@
 """Check the starting agent's input policy before granting a tool review."""
 
+import json
 from collections import Counter
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Any
 
 from agents import Agent, FunctionTool, InputGuardrail, RunConfig, RunResultStreaming
 
 from ._responses_policy import _declared_agents
 from .errors import ApprovalError
+from .turns import ApprovalCheckpoint
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,7 +37,42 @@ class ApprovalInputs:
         if Counter(map(id, self.checks)) - completed:
             raise ApprovalError("Required input checks did not complete successfully.")
 
-    def verify_state(self, state: dict[str, Any]) -> None:
+    def binding(self, checkpoint: ApprovalCheckpoint) -> str:
+        """Bind the input policy to the same private state and review IDs."""
+        try:
+            state = json.loads(checkpoint.payload)
+            policy = self._verified_policy(state)
+        except (
+            AttributeError,
+            KeyError,
+            TypeError,
+            ValueError,
+            RecursionError,
+        ) as error:
+            if isinstance(error, ApprovalError):
+                raise
+            raise ApprovalError("Cannot verify the saved input checks.") from None
+        # A consistency check on trusted storage, not a signature for clients.
+        stamp = [
+            policy,
+            checkpoint.delivery,
+            checkpoint.review_binding,
+            checkpoint.pending_review_ids,
+        ]
+        digest = sha256(json.dumps(stamp).encode())
+        digest.update(checkpoint.payload.encode())
+        return digest.hexdigest()
+
+    def verify_checkpoint(self, checkpoint: ApprovalCheckpoint) -> None:
+        # Turnspan 16 did not bind the policy. Always verify its saved results
+        # against the current checks, even when there is no digest to compare.
+        binding = self.binding(checkpoint)
+        if checkpoint.input_binding is not None and checkpoint.input_binding != binding:
+            raise ApprovalError(
+                "The checkpoint does not match its pending reviews or input policy."
+            )
+
+    def _verified_policy(self, state: dict[str, Any]) -> list[object]:
         """Verify each run separately, including children paused inside an agent tool."""
         if state.get("terminal_unrecoverable"):
             raise ApprovalError("This run cannot be resumed.")
@@ -53,6 +91,12 @@ class ApprovalInputs:
         if required - passed or (not handoff_checks and passed != required):
             raise ApprovalError("Cannot verify the saved input checks.")
 
+        policy: list[object] = [
+            self.agent.name,
+            bool(handoff_checks),
+            len(self.agent.input_guardrails),
+            [(check.get_name(), check.run_in_parallel) for check in self.checks],
+        ]
         response = state.get("last_processed_response") or {}
         for entry in response.get("functions", []):
             nested = entry.get("agent_run_state")
@@ -60,7 +104,8 @@ class ApprovalInputs:
                 child = self._child(
                     state["current_agent"]["name"], entry["tool"]["name"]
                 )
-                child.verify_state(nested)
+                policy.append(child._verified_policy(nested))
+        return policy
 
     def _child(self, owner: str, tool_name: str) -> ApprovalInputs:
         # Agents 0.27 exposes neither the child agent nor its RunConfig on

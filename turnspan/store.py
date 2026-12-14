@@ -648,12 +648,16 @@ class ApprovalThreadStore[TContext = Any](ThreadStore[TContext]):
         context: TContext,
         *,
         next_turn_id: str,
+        expected_checkpoint: ApprovalCheckpoint | None,
     ) -> ApprovalReceipt:
         """Consume the exact approval and persist its executable successor.
 
         A repeat with the same decisions returns the original receipt and its
         current state. Reject another set of decisions. Validate the scope,
-        predecessor and successor inside the transaction.
+        predecessor and successor inside the transaction. For a new receipt,
+        require an exact match to the verified expected_checkpoint. None
+        permits only replay of a previously recorded decision. Raise ConflictError
+        on a missing or stale match without consuming the approval.
         """
         pass
 

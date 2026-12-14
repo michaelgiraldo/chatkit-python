@@ -154,6 +154,9 @@ class ApprovalCheckpoint(BaseModel):
     review_binding: str = Field(pattern=r"^[0-9a-f]{64}$", repr=False)
     delivery: Literal["streaming", "reviewed_text"]
     history_boundary: HistoryBoundary | None = Field(default=None, repr=False)
+    input_binding: str | None = Field(
+        default=None, pattern=r"^[0-9a-f]{64}$", repr=False
+    )
 
     @field_validator("pending_review_ids")
     @classmethod

@@ -334,7 +334,7 @@ async def test_approval_becomes_claimable_only_after_responder_closes(
     ran_past_pause = False
     checkpoint = ApprovalCheckpoint(
         sdk_version=version("openai-agents"),
-        payload="example checkpoint",
+        payload='{"input_guardrail_results": []}',
         pending_review_ids=("example-review",),
         review_binding="0" * 64,
         delivery="streaming",
@@ -419,7 +419,7 @@ async def test_cancelling_delivery_after_approval_commit_keeps_review_pending(
     committed = asyncio.Event()
     checkpoint = ApprovalCheckpoint(
         sdk_version=version("openai-agents"),
-        payload="example checkpoint",
+        payload='{"input_guardrail_results": []}',
         pending_review_ids=("example-review",),
         review_binding="0" * 64,
         delivery="streaming",

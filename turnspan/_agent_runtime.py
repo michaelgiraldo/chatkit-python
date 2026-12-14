@@ -206,7 +206,11 @@ class _AgentRuntime[TContext]:
                 )
             with failure_stage(Stage.VERIFY_CHECKPOINT):
                 state = await restore_approval_checkpoint(
-                    self.agent, context, checkpoint, turn.input.decisions
+                    self.agent,
+                    context,
+                    checkpoint,
+                    turn.input.decisions,
+                    inputs=approval_inputs,
                 )
             boundary = checkpoint.history_boundary
             with failure_stage(Stage.RUN_AGENT), sdk_call():
