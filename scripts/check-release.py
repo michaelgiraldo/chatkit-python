@@ -467,9 +467,11 @@ def sync_stable_install(
 [Turnspan {release}]({GITHUB_REPO}/releases/tag/{quote(tag, safe="")})
 provides `openai-chatkit {version}`. {description}
 
+<!-- --8<-- [start:command] -->
 ```sh
 python -m pip install 'openai-chatkit[{extras}] @ {install_url}'
 ```
+<!-- --8<-- [end:command] -->
 
 The names in brackets select optional integrations.
 {agents_note}`fastapi` helps your FastAPI app receive ChatKit requests and stream replies.

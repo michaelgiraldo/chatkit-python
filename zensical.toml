@@ -3,8 +3,12 @@ site_name = "Turnspan for ChatKit"
 site_url = "https://michaelgiraldo.github.io/chatkit-python/"
 repo_name = "michaelgiraldo/chatkit-python"
 repo_url = "https://github.com/michaelgiraldo/chatkit-python"
-exclude_docs = "**/__pycache__/"
-watch = ["turnspan", "README.md"]
+exclude_docs = """
+**/__pycache__/
+/_edition.md
+/_checkout.md
+"""
+watch = ["turnspan", "README.md", "overrides"]
 extra_css = ["stylesheets/turnspan.css"]
 nav = [
   { "Overview" = "index.md" },
@@ -80,6 +84,8 @@ nav = [
 ]
 
 [project.theme]
+custom_dir = "overrides"
+icon.repo = "fontawesome/brands/github"
 font = false
 logo = "assets/brand/symbol.svg"
 favicon = "assets/brand/favicon.svg"
@@ -107,6 +113,8 @@ media = "(prefers-color-scheme: dark)"
 scheme = "slate"
 toggle.icon = "lucide/moon"
 toggle.name = "Switch to system preference"
+
+[project.markdown_extensions.md_in_html]
 
 [project.markdown_extensions."pymdownx.highlight"]
 

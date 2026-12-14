@@ -1,31 +1,56 @@
+---
+template: home.html
+---
+
+<div class="ts-cover" markdown="1">
 <a id="turnspan-for-chatkit"></a>
 
-# Turnspan development manual
+--8<-- "docs/_edition.md:cover"
 
---8<-- "README.md:intro"
+</div>
+
+<div class="ts-tasks" markdown="1">
+<section class="ts-start" markdown="1">
 
 ## Start here
 
-These guides describe Turnspan 16. Follow the [quickstart](quickstart.md) to run
-a local chat, try a widget, and reopen a conversation. Then
-[connect your agent and store](guides/respond-to-user-message.md) to your
-own authenticated endpoint.
+- [Quick start](quickstart.md)
+  Run the local demo without an API key.
+- [Python API reference](api/turnspan/index.md)
+  Explore the Python API for building with Turnspan.
+--8<-- "docs/_edition.md:upgrade"
 
-For an existing app, [migrate from Turnspan 15](migrations/15-to-16.md)
-before opening your database. Constructing the SQLite store upgrades the file.
+</section>
+<section class="ts-install" markdown="1">
+<a id="install-from-this-checkout"></a>
+<a id="install-turnspan-in-an-app"></a>
 
-## Install from this checkout
+## Install in an app
 
-With Python 3.14 or 3.15, install from the repository root. The OpenAI Agents
-SDK is included. These extras add FastAPI integration and the SQLite store.
-To use a published wheel, open the [release notes](https://github.com/michaelgiraldo/chatkit-python/releases/latest)
-and check that the version matches your manual.
+--8<-- "docs/_edition.md:label"
 
-```sh
-python -m pip install '.[fastapi,sqlite]'
-```
+<details markdown="1">
+<summary>Show command</summary>
 
-[Choose install extras](guides/pin-the-fork.md#choose-install-extras) for your app.
+--8<-- "docs/_edition.md:command"
+
+The base package includes the OpenAI Agents SDK. Import `turnspan` in
+Python. Add `templates` inside the brackets to load exported `.widget`
+files. [Choose install extras](guides/pin-the-fork.md#choose-install-extras).
+
+</details>
+
+<dl aria-label="Optional integrations in this command">
+  <dt><code>fastapi</code></dt>
+  <dd>HTTP requests and streams</dd>
+  <dt><code>sqlite</code></dt>
+  <dd>Local conversation storage</dd>
+</dl>
+
+</section>
+</div>
+
+<div class="ts-guides" markdown="1">
 
 ## Project scope
 
@@ -37,6 +62,7 @@ python -m pip install '.[fastapi,sqlite]'
 
 ## Choose a guide
 
+- [Connect your agent and store](guides/respond-to-user-message.md) to an authenticated endpoint.
 - [Understand model memory](concepts/model-memory.md) and [what the visitor sees](concepts/threads.md).
 - [Add uploads](guides/upload-files.md), [handle widget actions](concepts/actions.md)
   or [pause for tool approval](guides/tool-approvals.md).
@@ -45,3 +71,5 @@ python -m pip install '.[fastapi,sqlite]'
 - [Troubleshoot a failed turn](guides/troubleshoot.md).
 - [Look up a Python entry point](api/turnspan/index.md).
 - [Upgrade from Turnspan 14](migrations/14-to-15.md) or read the [changelog](release.md).
+
+</div>

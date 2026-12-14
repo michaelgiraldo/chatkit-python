@@ -30,7 +30,7 @@ class Page(HTMLParser):
                 self.anchors.add(value)
             if tag == "a" and name == "href":
                 self.links.add(value)
-            if tag == "img" and name == "src":
+            if tag in {"img", "script"} and name == "src":
                 self.assets.add(value)
             if tag == "link" and name == "href":
                 rel = (dict(attrs).get("rel") or "").lower().split()

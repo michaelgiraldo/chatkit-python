@@ -33,16 +33,56 @@ def prepare_pages(source: Path, version: str, *, preview: bool = False) -> None:
         # Keep the preview label visible in the narrow mobile header.
         site_name = f"Turnspan {number} preview"
         heading += " (preview)"
-        description = f"Local preview of the `openai-chatkit {version}` checkout."
-        install = "The public build adds the verified wheel and install command here."
     else:
         site_name = heading
-        description = (
-            f"This manual describes the published `openai-chatkit {version}` wheel."
+
+    edition = docs / "_edition.md"
+    if edition.is_file():
+        # A tagged theme supplies its own layout. Only the edition data changes.
+        label = "Local preview" if preview else "Verified wheel"
+        command = (
+            '--8<-- "docs/_checkout.md:command"'
+            if preview
+            else '--8<-- "stable-install.md:command"'
         )
-        install = '--8<-- "stable-install.md"'
-    (docs / "index.md").write_text(
-        f"""# {heading}
+        edition.write_text(
+            f"""<!-- --8<-- [start:cover] -->
+# {heading}
+
+--8<-- "published-readme.md:intro"
+<!-- --8<-- [end:cover] -->
+
+<!-- --8<-- [start:upgrade] -->
+- [Upgrade from Turnspan {number - 1}]({migration})
+  Update an existing app to Turnspan {number}.
+<!-- --8<-- [end:upgrade] -->
+
+<!-- --8<-- [start:label] -->
+### {label}
+
+`openai-chatkit {version}`
+<!-- --8<-- [end:label] -->
+
+<!-- --8<-- [start:command] -->
+{command}
+<!-- --8<-- [end:command] -->
+""",
+            encoding="utf-8",
+        )
+    else:
+        # Older tags have no overview template or supporting assets.
+        if preview:
+            description = f"Local preview of the `openai-chatkit {version}` checkout."
+            install = (
+                "The public build adds the verified wheel and install command here."
+            )
+        else:
+            description = (
+                f"This manual describes the published `openai-chatkit {version}` wheel."
+            )
+            install = '--8<-- "stable-install.md"'
+        (docs / "index.md").write_text(
+            f"""# {heading}
 
 --8<-- "published-readme.md:intro"
 
@@ -56,24 +96,30 @@ def prepare_pages(source: Path, version: str, *, preview: bool = False) -> None:
 
 {install}
 """,
-        encoding="utf-8",
-    )
+            encoding="utf-8",
+        )
 
     if not preview:
         quickstart = docs / "quickstart.md"
-        title, body = quickstart.read_text(encoding="utf-8").split("\n", 1)
-        quickstart.write_text(
-            f"""{title}
+        page = quickstart.read_text(encoding="utf-8")
+        checkout = f"""```sh
+git clone --branch v{version} --depth 1 {REPOSITORY}.git turnspan-demo
+cd turnspan-demo
+```"""
+        if "<!-- release-checkout -->" in page:
+            page = page.replace(
+                "<!-- release-checkout -->",
+                f'Get the matching source checkout.\n\n<div class="ts-checkout" markdown="1">\n\n{checkout}\n\n</div>',
+            )
+        else:
+            title, body = page.split("\n", 1)
+            page = f"""{title}
 
 The demo runs from the source checkout. Get the version used in this manual.
 
-```sh
-git clone --branch v{version} --depth 1 {REPOSITORY}.git turnspan-demo
-cd turnspan-demo
-```
-{body}""",
-            encoding="utf-8",
-        )
+{checkout}
+{body}"""
+        quickstart.write_text(page, encoding="utf-8")
 
     config = source / "zensical.toml"
     settings, matches = re.subn(
