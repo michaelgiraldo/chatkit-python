@@ -5,8 +5,8 @@
 <!-- --8<-- [end:cover] -->
 
 <!-- --8<-- [start:upgrade] -->
-- [Upgrade from Turnspan 15](migrations/15-to-16.md)
-  Update an existing app to Turnspan 16.
+- [Upgrade from Turnspan 16](migrations/16-to-17.md)
+  Prepare an existing app for Turnspan 17.
 <!-- --8<-- [end:upgrade] -->
 
 <!-- --8<-- [start:label] -->

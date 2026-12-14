@@ -14,7 +14,7 @@ can still propagate in Python, including during stream iteration.
 | `NotFoundError` | The caller cannot access the resource. |
 | `TurnSupersededError` | Another turn took ownership. Stop producing events for the earlier turn. |
 | `ConflictError` | Stored state prevents the operation. Catch `TurnSupersededError` first if handling it separately. |
-| `ApprovalError` | A review binding or set of decisions is invalid. |
+| `ApprovalError` | Required input checks could not be verified, or a review binding or decision is invalid. |
 | `StreamError`, `CustomStreamError` | A streaming operation requested a ChatKit error code or a visitor-facing message. |
 
 `RequestError` groups request rejections. `StorageError` groups the storage

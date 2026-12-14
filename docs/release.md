@@ -6,6 +6,24 @@ The distribution is `openai-chatkit`. Turnspan publishes fork builds with a
 `+turnspan.N` suffix on GitHub. The [upstream project](https://github.com/openai/chatkit-python)
 publishes to PyPI.
 
+## Unreleased
+
+### Tool approvals
+
+- Check required agent and run-level input guardrails before offering a
+  review. A cancelled check fails the turn without saving an approval.
+- Verify the saved policy and input results again when listing, accepting
+  or continuing a review, including after a restart. Check delegated tools
+  against the child agent's own configuration.
+- **Custom approval stores** must accept the new `expected_checkpoint`
+  keyword in `claim_approval`. Follow the [Turnspan 16 to 17 migration
+  guide](migrations/16-to-17.md) before updating workers with pending reviews.
+
+### Documentation
+
+- Redesign the manual overview and navigation. Update the documentation
+  build to PyMdown Extensions 14.0.
+
 ## Turnspan 16 (`1.6.6+turnspan.16`)
 
 Turnspan 16 saves the final reply and the agent's history together. It checks

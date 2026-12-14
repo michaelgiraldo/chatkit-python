@@ -111,6 +111,10 @@ text. Set `@input_guardrail(run_in_parallel=False)` to wait for the check
 before the first model call. The submitted message is already in the thread.
 A failed run does not advance completed model history.
 
+A tool that requires [human approval](tool-approvals.md) can pause only
+after its required input checks succeed. A review cannot override an
+unfinished check.
+
 A guardrail can reject input or fail to complete. For example, a timeout
 in the checking service calls for [verifying the outcome](troubleshoot.md#investigate-by-operation)
 before repeating the request. It tells you nothing about whether the input

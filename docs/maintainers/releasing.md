@@ -89,6 +89,11 @@ candidate opens it and checks schema 3, database integrity and user
 isolation. It retries an earlier message with private tool history and
 resumes pending and accepted approvals in both delivery modes.
 
+The installed-wheel tests also exercise interrupted guardrails, repeated
+pauses, nested agent tools and handoff policies. Run the [Turnspan 16
+migration checks](../migrations/16-to-17.md) when updating a custom store
+or changing the installed SDKs.
+
 Keep the schema 2 writer and digest pinned in `scripts/check-release.py`
 when updating `stable-release.toml`. A future schema change needs a new
 upgrade case. Rehearse each app's [database upgrade](../migrations/15-to-16.md#upgrade-a-sqlite-database)
@@ -111,7 +116,7 @@ gh workflow run turnspan-release.yml --repo michaelgiraldo/chatkit-python \
 
 The workflow builds one wheel from the verified commit and tests it on both
 Python versions. Checks include imports, app routes, attachments, browser
-tools, saved approvals and recovery after a restart. The Turnspan 16
+tools, saved approvals and recovery after a restart. The test
 consumer also installs the `opentelemetry` extra to test span events and
 simulates failures in storage, agent execution and HTTP delivery. The
 public FastAPI and SQLite install command stays the same. The Chromium tests

@@ -77,10 +77,14 @@ for apps running that version.
 
 ### Before adopting the published SDKs
 
-1. **Approvals and guardrails.** Add the nested regression to Turnspan's
-   restart tests. Check that an [unfinished input guardrail](https://github.com/openai/openai-agents-python/pull/6662)
-   prevents a resumed tool from running. Verify the original review IDs,
-   delivery mode and execution count with checkpoints saved by Turnspan 16.
+1. **Approvals and guardrails.** Run the installed approval and restart
+   tests. Check that the nested extractor receives its invocation and an
+   [unfinished input guardrail](https://github.com/openai/openai-agents-python/pull/6662)
+   cannot lead to a review. Recheck SDK serialization of guardrail names,
+   handoffs and nested runs. Agents 0.27 exposes child policy and wrapped
+   handoff targets through private attributes used in `_approval_inputs.py`.
+   Verify these against the published SDK. Repeat with waiting and accepted
+   checkpoints written by Turnspan 16.
 2. **Tool retries.** Exercise [local MCP approvals](https://github.com/openai/openai-agents-python/pull/6660)
    with prefetched tools and [hosted MCP replay rules](https://github.com/openai/openai-agents-python/pull/6663)
    after a lost response. Check that a repeated approval or transport retry
@@ -95,7 +99,7 @@ for apps running that version.
 
 Repeat the comparison with the published versions on both Python series.
 For example, if the versions above ship unchanged, run these commands from
-the Turnspan 16 checkout before updating its dependency declarations.
+the development checkout before updating its dependency declarations.
 
 ```sh
 for py in 3.14 3.15; do

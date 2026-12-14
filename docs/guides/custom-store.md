@@ -192,6 +192,13 @@ Keep checkpoint payloads in trusted server storage. Use
 to format calls for an authorized reviewer. Recheck ownership and the
 pending state inside `claim_approval` before accepting a new decision.
 
+The server supplies the keyword-only `expected_checkpoint` it verified.
+Look up an existing receipt first. For a new claim, compare the complete
+stored checkpoint with that value within the write transaction. A stale
+value or `None` must raise `ConflictError` without creating a successor.
+A value of `None` permits only an existing receipt to be returned.
+[Port a Turnspan 16 store](../migrations/16-to-17.md#port-a-custom-approval-store).
+
 Require one boolean per review ID. Save the decisions, receipt and accepted
 successor together. Return the original successor and its current state for
 an identical replay. Raise `ConflictError` for changed decisions. After a

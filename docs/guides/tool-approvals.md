@@ -11,6 +11,18 @@ Start with the [server setup](respond-to-user-message.md) and its `server`,
 Your app supplies the review UI and authenticated endpoints. The Python
 methods below are separate from the ChatKit request protocol.
 
+## Check the input before review
+
+The agent's input guardrails and the human reviewer answer different
+questions. A guardrail can check whether the request is allowed. The
+reviewer decides whether to perform the proposed action.
+
+If a required parallel input check is cancelled, Turnspan fails the turn
+before it offers a review. A nested agent tool must also satisfy its own
+input checks. To finish a check before the first model call, configure
+`@input_guardrail(run_in_parallel=False)`. To check a message before saving
+it, use [`prepare_user_message`](respond-to-user-message.md).
+
 ## Identify the waiting turn
 
 When the SDK pauses for approval, Turnspan saves the private checkpoint
@@ -124,6 +136,14 @@ continuation conflict through your app's usual error handling when using
 that shortcut.
 
 ## Recover after a restart
+
+Turnspan verifies saved input results before it shows a review, accepts a
+new decision or opens a continuation. It checks again when execution starts.
+If a required result is missing or the policy no longer matches, handle
+`ApprovalError` from `turnspan.errors`. Show a safe explanation, check any
+actions already taken and obtain fresh validation before requesting another
+decision. Keep private tool arguments and checkpoint data out of responses.
+See [recovering reviews from Turnspan 16](../migrations/16-to-17.md#recover-older-reviews).
 
 If the response was lost, submit the same decisions for the original
 waiting turn to recover the receipt. If the new turn already started,
