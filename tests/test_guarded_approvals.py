@@ -164,3 +164,152 @@ async def test_approval_requires_completed_input_checks(
     )
     assert executed == ["first", "second"]
     assert started == expected_checks
+
+
+@pytest.mark.parametrize("location", ["agent", "override", "inherited"])
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_nested_stream_checks_the_child_policy(
+    tmp_path: Path, location: str, cancel: bool
+):
+    requested = asyncio.Event()
+    checked: list[str] = []
+    executed: list[str] = []
+
+    @input_guardrail
+    async def check(ctx, agent, data):
+        checked.append(agent.name)
+        if agent.name == "Child":
+            await requested.wait()
+            if cancel:
+                raise asyncio.CancelledError
+        return GuardrailFunctionOutput(output_info=None, tripwire_triggered=False)
+
+    async def ask(ctx, args, call_id) -> bool:
+        requested.set()
+        return True
+
+    @function_tool(needs_approval=ask)
+    async def record() -> str:
+        """Record a synthetic action."""
+        executed.append("record")
+        return "done"
+
+    async def consume(event):
+        pass
+
+    def reopen(resume: bool):
+        child = Agent(
+            name="Child",
+            model=ScriptedModel([
+                [assistant_message("Recorded")]
+                if resume
+                else [function_call("record", {}, call_id="inner")]
+            ]),
+            tools=[record],
+            input_guardrails=[check] if location == "agent" else [],
+        )
+        tool = child.as_tool(
+            tool_name="delegate",
+            tool_description="Ask the child agent.",
+            on_stream=consume,
+            run_config=RunConfig(input_guardrails=[check], tracing_disabled=True)
+            if location == "override"
+            else None,
+        )
+        return Server(
+            Agent(
+                name="Parent",
+                tools=[tool],
+                model=ScriptedModel([
+                    [assistant_message("Done")]
+                    if resume
+                    else [function_call("delegate", {"input": "go"}, call_id="outer")]
+                ]),
+            ),
+            store=SQLiteThreadStore[RequestContext](tmp_path / "nested.db"),
+            run_config=RunConfig(
+                tracing_disabled=True,
+                input_guardrails=[check] if location == "inherited" else [],
+            ),
+        )
+
+    first = await reopen(False).execute(CreateThread(input=message("Record")), OWNER)
+    assert isinstance(first, StreamingResult)
+    async with asyncio.timeout(10):
+        await run(first, TurnState.FAILED if cancel else TurnState.WAITING)
+    assert first.thread_id and first.turn_id and requested.is_set()
+    assert executed == []
+    assert sorted(checked) == (
+        ["Child", "Parent"] if location == "inherited" else ["Child"]
+    )
+    resumed = reopen(True)
+    if cancel:
+        with pytest.raises(ConflictError):
+            await resumed.pending_reviews(
+                first.thread_id, first.turn_id, OWNER, summarize=lambda call: "unused"
+            )
+        return
+    (review,) = await resumed.pending_reviews(
+        first.thread_id, first.turn_id, OWNER, summarize=lambda call: call.agent_name
+    )
+    await run(
+        await resumed.resume_approval(
+            first.thread_id, first.turn_id, {review: True}, OWNER
+        )
+    )
+    assert executed == ["record"]
+
+
+async def test_handoff_checks_do_not_replace_the_starting_policy(tmp_path: Path):
+    checked: list[str] = []
+
+    @input_guardrail
+    async def check(ctx, agent, data):
+        checked.append(agent.name)
+        return GuardrailFunctionOutput(output_info=None, tripwire_triggered=False)
+
+    @function_tool(needs_approval=True)
+    async def record() -> str:
+        """Return a synthetic value."""
+        return "done"
+
+    def reopen(resume: bool):
+        target = Agent(
+            name="Specialist",
+            model=ScriptedModel([
+                [assistant_message("Recorded")]
+                if resume
+                else [function_call("record", {}, call_id="action")]
+            ]),
+            tools=[record],
+            input_guardrails=[check],
+        )
+        return Server(
+            Agent(
+                name="Router",
+                model=ScriptedModel([
+                    [function_call("transfer_to_specialist", {}, call_id="transfer")]
+                ]),
+                input_guardrails=[check],
+                handoffs=[target],
+            ),
+            store=SQLiteThreadStore[RequestContext](tmp_path / "handoff.db"),
+            run_config=RunConfig(
+                tracing_disabled=True, run_handoff_input_guardrails=True
+            ),
+        )
+
+    first = await reopen(False).execute(CreateThread(input=message("Record")), OWNER)
+    assert isinstance(first, StreamingResult)
+    await run(first, TurnState.WAITING)
+    assert first.thread_id and first.turn_id
+    resumed = reopen(True)
+    (review,) = await resumed.pending_reviews(
+        first.thread_id, first.turn_id, OWNER, summarize=lambda call: call.agent_name
+    )
+    await run(
+        await resumed.resume_approval(
+            first.thread_id, first.turn_id, {review: True}, OWNER
+        )
+    )
+    assert checked == ["Router", "Specialist"]

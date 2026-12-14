@@ -16,6 +16,7 @@ from agents import (
 from agents import __version__ as _AGENTS_SDK_VERSION
 from pydantic import BaseModel
 
+from ._approval_inputs import ApprovalInputs
 from ._request import failure_stage
 from .diagnostics import Stage
 from .errors import ApprovalError, InvalidOperationError
@@ -67,15 +68,19 @@ def _bind_review_ids(
 
 
 def create_approval_checkpoint(
-    result: RunResultStreaming, delivery: Literal["streaming", "reviewed_text"]
+    result: RunResultStreaming,
+    delivery: Literal["streaming", "reviewed_text"],
+    inputs: ApprovalInputs,
 ) -> ApprovalCheckpoint:
     state = result.to_state()
     approvals = state.get_interruptions()
     review_ids = tuple(f"review_{uuid4().hex}" for _ in approvals)
     # The application restores the live, request-scoped context when resuming.
+    saved = state.to_json(context_serializer=lambda _: {})
+    inputs.verify_state(saved)
     return ApprovalCheckpoint(
         sdk_version=_AGENTS_SDK_VERSION,
-        payload=state.to_string(context_serializer=lambda _: {}),
+        payload=json.dumps(saved),
         pending_review_ids=review_ids,
         review_binding=_bind_review_ids(approvals, review_ids),
         delivery=delivery,

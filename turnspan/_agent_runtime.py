@@ -197,7 +197,7 @@ class _AgentRuntime[TContext]:
         )
         context._client_tools_allowed = delivery == "streaming"
         context._client_tool_continuation = self.client_tool_continuation
-        approval_inputs = None
+        approval_inputs = ApprovalInputs.capture(self.agent, self.run_config)
         if isinstance(turn.input, ApprovalTurn):
             checkpoint = turn.input.checkpoint
             if checkpoint.history_boundary is None:
@@ -222,7 +222,6 @@ class _AgentRuntime[TContext]:
                     "Reviewed text delivery cannot continue a browser tool request."
                 )
             run_input, boundary = await self._new_run_input(store, turn)
-            approval_inputs = ApprovalInputs.capture(self.agent, self.run_config)
             with failure_stage(Stage.RUN_AGENT), sdk_call():
                 result = Runner.run_streamed(
                     self.agent,
@@ -255,6 +254,7 @@ class _AgentRuntime[TContext]:
                 delivery=delivery,
                 turn_id=turn.id,
                 approval_inputs=approval_inputs,
+                resuming=isinstance(turn.input, ApprovalTurn),
             )
         ) as events:
             while True:

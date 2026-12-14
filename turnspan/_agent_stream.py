@@ -341,6 +341,7 @@ async def stream_agent_response(
     delivery: Literal["streaming", "reviewed_text"] = "streaming",
     turn_id: str | None = None,
     approval_inputs: ApprovalInputs | None = None,
+    resuming: bool = False,
 ) -> AsyncGenerator[_RunEvent]:
     """
     Convert a streamed Agents SDK run into ChatKit thread stream events.
@@ -358,7 +359,8 @@ async def stream_agent_response(
             Agents SDK output guardrails pass. Reviewed text excludes intermediate events,
             annotations, app UI events and browser tool handoffs.
         turn_id: The durable turn identifier for cleanup diagnostics.
-        approval_inputs: First-turn checks for a new run. Resumes use saved evidence.
+        approval_inputs: Input policy of the starting agent and its run configuration.
+        resuming: A restored SDK state carries the first turn’s guardrail results.
 
     Returns:
         An async iterator that yields thread stream events representing the run result.
@@ -430,9 +432,12 @@ async def stream_agent_response(
             if context._client_tool_request is not None:
                 raise ValueError("A paused run cannot also hand off a browser tool.")
             with failure_stage(Stage.VERIFY_CHECKPOINT):
-                if approval_inputs is not None:
-                    approval_inputs.verify_fresh(result)
-                checkpoint = create_approval_checkpoint(result, delivery)
+                inputs = approval_inputs or ApprovalInputs.capture(
+                    result.last_agent, None
+                )
+                if not resuming:
+                    inputs.verify_fresh(result)
+                checkpoint = create_approval_checkpoint(result, delivery, inputs)
             yield ApprovalRequired(checkpoint)
             return
         if delivery == "reviewed_text":
