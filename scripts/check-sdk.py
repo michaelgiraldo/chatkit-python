@@ -14,10 +14,14 @@ SDK_TESTS = [
     "tests/test_agent_output.py",
     "tests/test_agent_stream_lifecycle.py",
     "tests/test_agents.py",
+    "tests/test_approval_handoffs.py",
+    "tests/test_approval_recovery.py",
+    "tests/test_guarded_approvals.py",
     "tests/test_model_handoffs.py",
     "tests/test_native_completion.py",
     "tests/test_native_history.py",
     "tests/test_openai_sdk_stream.py",
+    "tests/test_packaged_approval.py",
     "tests/test_quickstart.py",
     "tests/test_reviewed_delivery.py",
     "tests/test_recovery_policy.py",
@@ -37,9 +41,7 @@ def run_tests(pins: list[str], *, full: bool) -> None:
         print(f"{name} {actual}", flush=True)
         if Version(actual) != Version(expected):
             sys.exit(f"Expected {name} {expected}, found {actual}")
-    tests = ["tests"] if full else SDK_TESTS.copy()
-    if not full and Path("tests/test_packaged_approval.py").is_file():
-        tests.append("tests/test_packaged_approval.py")
+    tests = ["tests"] if full else SDK_TESTS
     sys.exit(pytest.main(["-W", "error::DeprecationWarning", *tests]))
 
 
