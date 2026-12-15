@@ -49,7 +49,7 @@ and local links. Choose additional checks based on what changed.
 - `make sdk-min-check` checks direct minimums and runs the full suite with
   all runtime extras.
 - Try a specific SDK pair with
-  `make sdk-check OPENAI_VERSION=3.68.0 AGENTS_VERSION=0.27.0`.
+  `make sdk-check OPENAI_VERSION=3.69.1 AGENTS_VERSION=0.27.0`.
   For `sdk-check`, omit either SDK to use its locked version. Add `FULL=1`
   to run the full suite for that pair.
 

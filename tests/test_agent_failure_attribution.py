@@ -6,12 +6,14 @@ from pathlib import Path
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
+import httpx2
 import pytest
 from agents import (
     Agent,
     ModelRefusalError,
     ModelSettings,
     ModelTimeoutError,
+    OpenAIResponsesModel,
     RunConfig,
     Runner,
     RunResultStreaming,
@@ -19,16 +21,84 @@ from agents import (
     function_tool,
 )
 from agents.testing import ModelStep, ScriptedModel, assistant_message, function_call
+from openai import CallFinishedEvent, RetryEvent
 
+from tests.helpers.provider import mock_client, responses_stream
 from tests.test_native_history import OWNER, allow_text, message, run
 from turnspan import Server
-from turnspan.diagnostics import Diagnostic, Stage
+from turnspan.diagnostics import Diagnostic, Outcome, RequestOutcome, Stage
 from turnspan.errors import FailureCode, Recovery
 from turnspan.events import ErrorEvent
 from turnspan.operations import CreateThread
 from turnspan.server import StreamingResult
 from turnspan.sqlite import SQLiteThreadStore
 from turnspan.turns import TurnState
+
+
+@pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
+@pytest.mark.parametrize("result", ["complete", "read_error", "rate_limited"])
+async def test_provider_retry_and_stream_handoff_do_not_finish_the_turn(
+    tmp_path: Path,
+    delivery: Literal["streaming", "reviewed_text"],
+    result: str,
+):
+    retries: list[RetryEvent] = []
+    calls: list[CallFinishedEvent] = []
+    outcomes: list[RequestOutcome] = []
+    attempts = 0
+
+    class Body(httpx2.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            if result == "read_error":
+                raise httpx2.ReadError("Synthetic stream interruption")
+            yield responses_stream(1).encode()
+
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1 or result == "rate_limited":
+            return httpx2.Response(
+                429,
+                headers={"retry-after-ms": "1"},
+                json={"error": {"message": "Busy"}},
+            )
+        return httpx2.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=Body()
+        )
+
+    async with mock_client(respond).with_options(
+        max_retries=1, on_retry=retries.append, on_call_finished=calls.append
+    ) as client:
+        server = Server(
+            Agent(
+                name="Example",
+                model=OpenAIResponsesModel("synthetic", client),
+                output_guardrails=[allow_text],
+            ),
+            store=SQLiteThreadStore(tmp_path / "retry.db"),
+            delivery=delivery,
+            on_request_finished=outcomes.append,
+            run_config=RunConfig(tracing_disabled=True),
+        )
+        stream = await server.execute(CreateThread(input=message("Example")), OWNER)
+        assert isinstance(stream, StreamingResult)
+        completed = result == "complete"
+        events = await run(
+            stream, TurnState.COMPLETED if completed else TurnState.FAILED
+        )
+
+    (retry,) = retries
+    (call,) = calls
+    (outcome,) = outcomes
+    assert retry.call_id == call.call_id and retry.status_code == 429
+    assert attempts == call.attempts_sent == 2 and call.retries_sent == 1
+    # The client can report success before the first read fails.
+    assert call.outcome == ("error" if result == "rate_limited" else "success")
+    assert outcome.outcome is (Outcome.SUCCEEDED if completed else Outcome.FAILED)
+    assert outcome.state is stream.final_state
+    if not completed:
+        (error,) = [event for event in events if isinstance(event, ErrorEvent)]
+        assert not error.allow_retry
 
 
 @pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
