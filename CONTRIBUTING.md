@@ -78,7 +78,7 @@ that also exist on GitHub.
 Add new pages to [zensical.toml](zensical.toml) and stage them before
 `make docs-check`. The [link checker](scripts/check-docs-links.py) uses the
 Git index to detect links to files missing from a commit. For breaking
-changes, update the [migration guide](docs/migrations/15-to-16.md) and
+changes, update the [migration guide](docs/migrations/16-to-17.md) and
 [changelog](docs/release.md). Follow the [release guide](docs/maintainers/releasing.md)
 to verify the exact commit and advance the published manual. Use
 `make stable-docs` to check the published manual and install link.

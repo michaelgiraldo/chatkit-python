@@ -47,9 +47,18 @@ OpenAI client's HTTP retry limit (`max_retries`) or the Agents SDK's
 model retry policy (`ModelSettings.retry`). Check both when one turn
 produces several provider requests.
 
+With OpenAI Python 3.69.1, attach `on_retry` and `on_call_finished` to your
+`AsyncOpenAI` client to count HTTP attempts. A retry event describes a
+planned wait. The call summary reports actual sends. For a streaming call,
+the client can report success before Turnspan reads the first event. If
+that read fails, the turn can still fail. Use Turnspan's
+[`on_request_finished`](#connect-an-application-observer) for the request
+outcome and check the saved turn separately.
+
 Turnspan does not replay tools automatically. A transaction can undo local
 writes only. Use an idempotency key or durable receipt for each external
 action. A key lets the receiving service recognize a repeated operation.
+For hosted tools, [check the client's retry settings](tool-approvals.md#avoid-repeating-a-hosted-tool-request).
 
 ## Investigate by operation
 

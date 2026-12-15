@@ -135,6 +135,19 @@ without events. Your app can read the recorded state by successor ID.
 continuation conflict through your app's usual error handling when using
 that shortcut.
 
+## Avoid repeating a hosted tool request
+
+An approval receipt prevents a repeated decision from starting a second
+turn. The HTTP client can still send the same request twice within one
+turn. With Agents SDK 0.27.0, this can happen after a timeout or HTTP 503,
+including when an approval resumes a hosted MCP tool.
+
+If the tool can change data and repeating it would be unsafe, pass an
+`AsyncOpenAI(max_retries=0)` client to `OpenAIResponsesModel` for that agent.
+Leave model retries disabled too. After a lost response, check the remote
+service for a receipt before trying again. A failed turn alone cannot tell
+you whether the service acted.
+
 ## Recover after a restart
 
 Turnspan verifies saved input results before it shows a review, accepts a

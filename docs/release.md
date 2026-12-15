@@ -19,6 +19,18 @@ publishes to PyPI.
   keyword in `claim_approval`. Follow the [Turnspan 16 to 17 migration
   guide](migrations/16-to-17.md) before updating workers with pending reviews.
 
+### Dependencies and checks
+
+- Require OpenAI Python `3.69.1` or later in the 3.x series. Test
+  [HTTP retries](guides/troubleshoot.md#decide-whether-to-repeat-an-action)
+  separately from the final turn outcome in both delivery modes.
+- Raise the `fastapi` extra's FastAPI minimum to `0.168.1`. Use Uvicorn
+  `0.57.0` for the demo and browser checks.
+- Refresh the lockfile to urllib3 `2.8.1`, PyYAML `6.0.5`, sse-starlette
+  `4.0.1` and platformdirs `4.15.1`.
+- Include input checks, handoffs and restored approvals in the focused
+  SDK tests. The Agents SDK stays at `0.27.0`.
+
 ### Documentation
 
 - Redesign the manual overview and navigation. Update the documentation
