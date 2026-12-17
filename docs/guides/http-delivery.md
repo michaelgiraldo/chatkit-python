@@ -145,7 +145,9 @@ exits before handing it to the response.
 
 If you implement the HTTP response yourself, consume the stream inside
 `async with result` and encode each event with `encode_sse`. Before closing
-from another task, cancel and await the active reader. Protect cleanup from
-cancellation so pending store writes can finish. Read `result.final_state`
+from another task, cancel and await the active reader. Turnspan lets a
+pending SDK read finish cleanup after cancelling the run. Bound the time
+your own resource cleanup callbacks spend waiting on external services.
+Protect pending store writes from cancellation. Read `result.final_state`
 after [closing the stream](../concepts/thread-stream-events.md#closing-a-stream).
 If the store outcome is unknown, [verify it before retrying](troubleshoot.md).

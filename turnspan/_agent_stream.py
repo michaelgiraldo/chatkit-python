@@ -43,6 +43,7 @@ from ._openai_continuation import (
 from ._recovery import PublicStreamFailure, ReportedFailure
 from ._request import failure_stage
 from ._stream import _close_stream
+from ._tasks import settle_task
 from ._web_search import _WebSearchProgress
 from .agents import (
     _CLIENT_TOOL_CONFLICT,
@@ -189,19 +190,26 @@ def sdk_call() -> Iterator[None]:
 
 
 async def _merge_generators[T1, T2](
-    a: AsyncIterator[T1],
-    b: AsyncIterator[T2],
+    agent_events: AsyncIterator[T1],
+    context_events: AsyncIterator[T2],
     *,
-    on_abort: Callable[[BaseException], None] | None = None,
+    on_abort: Callable[[BaseException], bool] | None = None,
 ) -> AsyncGenerator[T1 | T2]:
     async def read(source: AsyncIterator[T1 | T2]) -> T1 | T2:
+        if source is context_events:
+            return await anext(source)
         with sdk_call():
             return await anext(source)
 
     pending_tasks: dict[asyncio.Task[T1 | T2], AsyncIterator[T1 | T2]] = {
-        asyncio.create_task(read(a), name="chatkit-agent-event"): a,
-        asyncio.create_task(read(b), name="chatkit-context-event"): b,
+        asyncio.create_task(
+            read(agent_events), name="chatkit-agent-event"
+        ): agent_events,
+        asyncio.create_task(
+            read(context_events), name="chatkit-context-event"
+        ): context_events,
     }
+    drain_agent = False
     try:
         while True:
             done, _ = await asyncio.wait(
@@ -232,13 +240,23 @@ async def _merge_generators[T1, T2](
                 ] = source
     except BaseException as error:
         if on_abort is not None:
-            on_abort(error)
+            drain_agent = on_abort(error)
         raise
     finally:
-        for task in pending_tasks:
-            if not task.done():
+        # After result.cancel(), the pending SDK read lets the runner finish
+        # disposal. Cancelling that read again would interrupt the cleanup.
+        for task, source in pending_tasks.items():
+            if not task.done() and not (drain_agent and source is agent_events):
                 task.cancel()
-        await asyncio.gather(*pending_tasks, return_exceptions=True)
+        settled = asyncio.gather(*pending_tasks, return_exceptions=True)
+        if drain_agent:
+            try:
+                await asyncio.wait((settled,))
+            except asyncio.CancelledError:
+                await settle_task(settled)
+                raise
+        else:
+            await settled
 
 
 class _EventWrapper:
@@ -377,15 +395,18 @@ async def stream_agent_response(
         )
         log_failure(stage, error, turn_id=turn_id, parent=parent)
 
-    def cancel_run(primary: BaseException) -> None:
+    def cancel_run(primary: BaseException) -> bool:
+        """Return whether an active runner will settle its pending event read."""
         nonlocal cancel_requested
         if cancel_requested or result.is_complete:
-            return
+            return False
         cancel_requested = True
         try:
             result.cancel()
         except (Exception, asyncio.CancelledError) as error:
             report_cleanup(Stage.CANCEL_AGENT_RUN, error, primary)
+            return False
+        return result.run_loop_task is not None and not result.run_loop_task.done()
 
     cleanup_streams: tuple[AsyncIterator, ...] = ()
     reviewed_phases: dict[str, AssistantMessagePhase] = {}

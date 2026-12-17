@@ -19,6 +19,12 @@ publishes to PyPI.
   keyword in `claim_approval`. Follow the [Turnspan 16 to 17 migration
   guide](migrations/16-to-17.md) before updating workers with pending reviews.
 
+### Streaming
+
+- Let the Agents SDK finish releasing resources when a caller cancels a
+  pending stream read. Repeated cancellation during cleanup could
+  interrupt a computer provider's `dispose` callback.
+
 ### Dependencies and checks
 
 - Require OpenAI Python `3.72.0` or later in the 3.x series. Test

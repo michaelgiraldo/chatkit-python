@@ -11,7 +11,7 @@ async def wait_for_task[T](task: asyncio.Task[T]) -> T:
     return task.result()
 
 
-async def settle_task[T](task: asyncio.Task[T]) -> T:
+async def settle_task[T](task: asyncio.Future[T]) -> T:
     """Finish observing a worker after its caller has already been cancelled."""
     while not task.done():
         try:

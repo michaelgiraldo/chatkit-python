@@ -9,11 +9,16 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from agents import (
     Agent,
+    ComputerProvider,
+    ComputerTool,
     RawResponsesStreamEvent,
+    RunConfig,
     Runner,
     RunResultStreaming,
     StreamEvent,
 )
+from agents.computer import Computer
+from agents.testing import ModelStep, ScriptedModel
 from openai.types.responses import ResponseTextDeltaEvent
 
 from docs.examples.stream_image_previews import image_server
@@ -91,6 +96,65 @@ def _agent_context() -> AgentContext:
     return AgentContext(
         thread=thread, store=store, request_context=None, resume_from=None
     )
+
+
+@pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
+@pytest.mark.parametrize("repeat", [False, True])
+async def test_cancelled_read_lets_sdk_dispose_its_computer_once(
+    delivery: Literal["streaming", "reviewed_text"], repeat: bool
+):
+    model_started = asyncio.Event()
+    disposing = asyncio.Event()
+    release = asyncio.Event()
+    disposed = []
+
+    async def respond(_call):
+        model_started.set()
+        return await asyncio.Future[ModelStep]()
+
+    async def dispose(**kwargs):
+        disposing.set()
+        await release.wait()
+        disposed.append("closed")
+
+    provider = ComputerProvider(
+        create=lambda **kwargs: Mock(
+            spec=Computer, dimensions=(1, 1), environment="browser"
+        ),
+        dispose=dispose,
+    )
+    context = _agent_context()
+    result = Runner.run_streamed(
+        Agent(
+            name="Example",
+            model=ScriptedModel([ModelStep(responder=respond)]),
+            tools=[ComputerTool(computer=provider)],
+        ),
+        "Example",
+        context=context,
+        run_config=RunConfig(tracing_disabled=True),
+    )
+
+    async def consume():
+        async for _ in stream_agent_response(context, result, delivery=delivery):
+            pass
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        reader = tasks.create_task(consume())
+        try:
+            await model_started.wait()
+            reader.cancel()
+            await disposing.wait()
+            if repeat:
+                reader.cancel()
+                await asyncio.sleep(0)
+                reader.cancel()
+        finally:
+            release.set()
+
+    assert reader.cancelled()
+    assert result.run_loop_task is not None and result.run_loop_task.done()
+    assert disposed == ["closed"]
 
 
 @pytest.mark.parametrize("exit", ["close", "cancel"])
