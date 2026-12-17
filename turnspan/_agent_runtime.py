@@ -1,6 +1,6 @@
 """Drive the Agents SDK from an admitted Turnspan turn and its model history."""
 
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
 from dataclasses import KW_ONLY, dataclass, field, replace
 from typing import (
@@ -28,7 +28,7 @@ from ._openai_continuation import (
     ClientToolRunInput,
     prepare_client_tool_run,
 )
-from ._request import failure_stage
+from ._request import current_request, failure_stage
 from ._responses_policy import ResponsesPolicy, validate_reviewed_text
 from .agent_input import InputConverter
 from .agents import AgentContext, ResponseStreamConverter
@@ -52,6 +52,28 @@ from .turns import (
     _CompletedModelReply,
     _RunEvent,
 )
+
+
+def _count_reused_tool_call_ids(items: Sequence[object]) -> int:
+    """Count distinct function call IDs seen again after a matching output."""
+    calls: set[str] = set()
+    completed: set[str] = set()
+    reused: set[str] = set()
+    for item in items:
+        # Only inspect plain history data. Never coerce a custom converter's values.
+        if type(item) is not dict:
+            continue
+        kind = item.get("type")
+        call_id = item.get("call_id")
+        if type(kind) is not str or type(call_id) is not str or not call_id:
+            continue
+        if kind == "function_call":
+            if call_id in completed:
+                reused.add(call_id)
+            calls.add(call_id)
+        elif kind == "function_call_output" and call_id in calls:
+            completed.add(call_id)
+    return len(reused)
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,6 +244,12 @@ class _AgentRuntime[TContext]:
                 with failure_stage(Stage.VALIDATE_POLICY):
                     policy = ResponsesPolicy(self.run_config or RunConfig())
                     policy.validate(self.agent)
+            # A repeated pair may be a correction. Observe the local replay
+            # before SDK normalization without changing the model input.
+            if "previous_response_id" not in run_input and (scope := current_request()):
+                scope.reused_tool_call_id_count = _count_reused_tool_call_ids(
+                    run_input["input"]
+                )
             with failure_stage(Stage.RUN_AGENT), sdk_call():
                 result = Runner.run_streamed(
                     self.agent,
