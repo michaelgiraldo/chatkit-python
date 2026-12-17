@@ -31,6 +31,12 @@ publishes to PyPI.
   outputs from that exchange. [Resume Turnspan 16 callbacks](migrations/16-to-17.md#resume-browser-tools)
   after stopping older workers.
 
+### Model memory
+
+- Report [`reused_tool_call_id_count`](api/turnspan/diagnostics.md#interpret-completion)
+  on request completion. Use it to investigate [missing tool results](concepts/model-memory.md#keep-tool-results-distinct)
+  during local replay. Turnspan keeps the original IDs and retry behavior.
+
 ### Streaming
 
 - Report [where an agent run failed](guides/troubleshoot.md#investigate-by-operation)

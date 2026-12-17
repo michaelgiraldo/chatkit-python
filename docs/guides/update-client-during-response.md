@@ -199,9 +199,9 @@ agent. Keep the provider call ID and native continuation in the authorized store
 | Turnspan `turn.id` | Identifies the server execution that owns writes for the thread. |
 | Provider `invocation.call_id` | Associates a function output with its model tool call. |
 
-If you implement a model provider, give each function call a distinct
-`call_id`. During local replay the Agents SDK can keep only the latest
-output when different calls reuse an ID.
+Give each independent function call a distinct `call_id`. If a follow-up
+forgets an earlier result, [check the provider and gateway](../concepts/model-memory.md#keep-tool-results-distinct)
+before changing the browser callback.
 
 The browser item carries its name, arguments, status, and output. Send only
 display-safe arguments. Treat callback output as untrusted input, including

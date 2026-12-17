@@ -16,6 +16,34 @@ whole exchanges are included. An exchange can contain several model calls and
 a large tool result. The limit leaves older data in the store and does
 not guarantee a token budget. Size tool outputs accordingly.
 
+## Keep tool results distinct
+
+Suppose a sensor reads 20 degrees in the morning and 24 in the afternoon.
+Both readings can be in the store while the next model request contains
+only 24. The Agents SDK can treat a second result with the same function
+call ID as a correction to the first.
+
+Give each independent call a new ID, even across turns and even when its
+arguments and result match an earlier call. Preserve the original ID when
+replaying that call or correcting its result. A new response ID, output
+item ID or browser item ID cannot distinguish two calls for the SDK.
+
+To check a provider or gateway, use a synthetic, read-only tool.
+
+1. Call it three times in separate turns. Use two equal readings and one
+   different reading. Check that the adapter preserves three distinct IDs.
+2. Reopen the thread and ask a follow-up with local memory and all three
+   exchanges in scope. Compare the stored pairs with the outgoing request.
+   Each result should still match its call and original question.
+3. Repeat with streaming enabled. For parallel Chat Completions calls,
+   each call needs its own index within a choice. Keep the same index on
+   every fragment, even when calls finish out of order.
+4. Correct a single output under its original ID. Only that reading should
+   change. Avoid assigning new IDs during replay.
+
+Use the [request completion count](../api/turnspan/diagnostics.md#interpret-completion)
+to investigate possible ID reuse without logging tool data.
+
 ## Retry a message
 
 The store orders messages when it accepts them. If one message waits for

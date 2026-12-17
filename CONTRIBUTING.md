@@ -126,6 +126,11 @@ and [event delivery](turnspan/_turn_events.py).
   Check the [agent runtime](turnspan/_agent_runtime.py) and [model history](turnspan/memory.py).
   Test [native history](tests/test_native_history.py),
   [browser callbacks](tests/test_callback_history.py) and [handoffs](tests/test_model_handoffs.py).
+- **A provider drops or mixes up tool results.**
+  [Check call IDs and stream indexes](docs/concepts/model-memory.md#keep-tool-results-distinct).
+  The SDK and installed-wheel checks exercise [replay](tests/test_provider_replay.py),
+  [parallel streams](tests/test_provider_streams.py) and [request counts](tests/test_replay_diagnostics.py)
+  with synthetic inputs. Test your own adapter separately.
 - **A retry selects the wrong message or loses later replies.**
   Check the [store contract](turnspan/store.py) and [SQLite](turnspan/sqlite.py).
   Test [retry admission](tests/test_retry_admission.py) and [ordering](tests/test_turn_order.py).

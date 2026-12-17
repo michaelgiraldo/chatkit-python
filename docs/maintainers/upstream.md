@@ -65,6 +65,11 @@ Turnspan's delivery outcome and the saved turn separately.
 
 ### Check the next Agents release
 
+- **Tool history.** Verify [independent calls and corrections](../concepts/model-memory.md#keep-tool-results-distinct)
+  through both Responses and Chat Completions. If results disappear,
+  check where the IDs first coincide. Before revisiting
+  [Agents SDK #6444](https://github.com/openai/openai-agents-python/issues/6444#issuecomment-7461898605),
+  establish how the provider distinguishes a new call from a replay.
 - **Saved approvals.** Check [nested invocation metadata](https://github.com/openai/openai-agents-python/pull/6657)
   after approval and rejection. Verify the outer tool name, call ID and
   arguments survive a restart. Keep the

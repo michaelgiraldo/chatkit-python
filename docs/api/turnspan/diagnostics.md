@@ -52,7 +52,7 @@ Use the stage to group failures and the exception type to investigate them.
 
 ## Interpret completion
 
-`RequestOutcome` adds `http_status` and `delivery`. A direct Python call has
+`RequestOutcome` records `http_status` and `delivery`. A direct Python call has
 no HTTP status. The FastAPI adapter records the prepared JSON status or
 the stream status once headers have been sent. An HTTP 200 stream can
 carry an error.
@@ -67,6 +67,18 @@ carry an error.
 A diagnostic can show `running` before settlement records `failed`. A
 disconnect can leave a `completed` turn. Read `state` alongside `outcome`
 and `delivery`, then verify external tool receipts separately.
+
+`reused_tool_call_id_count` counts distinct IDs that appear in a new
+`function_call` after a matching call and output in the local input to
+the Agents SDK. Three successive call and output pairs sharing an ID count
+as one. The count includes no tool names, IDs, arguments or results.
+
+- **Positive** — [check the provider's call IDs](../../concepts/model-memory.md#keep-tool-results-distinct).
+  Replaying a whole pair can also trigger the count. A corrected output
+  alone does not. The count cannot establish data loss or justify a retry.
+- **Zero** — Turnspan saw no such sequence. Calls before the first output,
+  history outside the replay window, provider-managed history and restored
+  approval state are outside this check.
 
 Use `current_request_id()` inside a callback, `StreamingResult.request_id`
 from Python or the FastAPI response's `X-Request-ID` header. A repeated
