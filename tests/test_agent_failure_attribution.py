@@ -36,7 +36,9 @@ from turnspan.turns import TurnState
 
 
 @pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
-@pytest.mark.parametrize("result", ["complete", "read_error", "rate_limited"])
+@pytest.mark.parametrize(
+    "result", ["complete", "read_error", "rate_limited", "long_wait"]
+)
 async def test_provider_retry_and_stream_handoff_do_not_finish_the_turn(
     tmp_path: Path,
     delivery: Literal["streaming", "reviewed_text"],
@@ -59,7 +61,9 @@ async def test_provider_retry_and_stream_handoff_do_not_finish_the_turn(
         if attempts == 1 or result == "rate_limited":
             return httpx2.Response(
                 429,
-                headers={"retry-after-ms": "1"},
+                headers={"retry-after": "121"}
+                if result == "long_wait"
+                else {"retry-after-ms": "1"},
                 json={"error": {"message": "Busy"}},
             )
         return httpx2.Response(
@@ -83,17 +87,24 @@ async def test_provider_retry_and_stream_handoff_do_not_finish_the_turn(
         stream = await server.execute(CreateThread(input=message("Example")), OWNER)
         assert isinstance(stream, StreamingResult)
         completed = result == "complete"
-        events = await run(
-            stream, TurnState.COMPLETED if completed else TurnState.FAILED
-        )
+        async with asyncio.timeout(5):
+            events = await run(
+                stream, TurnState.COMPLETED if completed else TurnState.FAILED
+            )
 
-    (retry,) = retries
     (call,) = calls
     (outcome,) = outcomes
-    assert retry.call_id == call.call_id and retry.status_code == 429
-    assert attempts == call.attempts_sent == 2 and call.retries_sent == 1
+    if result == "long_wait":
+        assert not retries and call.stop_reason == "retry_delay_exceeded"
+        assert attempts == call.attempts_sent == 1 and call.retries_sent == 0
+    else:
+        (retry,) = retries
+        assert retry.call_id == call.call_id and retry.status_code == 429
+        assert attempts == call.attempts_sent == 2 and call.retries_sent == 1
     # The client can report success before the first read fails.
-    assert call.outcome == ("error" if result == "rate_limited" else "success")
+    assert call.outcome == (
+        "error" if result in {"rate_limited", "long_wait"} else "success"
+    )
     assert outcome.outcome is (Outcome.SUCCEEDED if completed else Outcome.FAILED)
     assert outcome.state is stream.final_state
     if not completed:
