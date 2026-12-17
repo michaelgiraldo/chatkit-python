@@ -56,11 +56,11 @@ publishes to PyPI.
 - Require OpenAI Python `3.72.0` or later in the 3.x series. Test
   [HTTP retries](guides/troubleshoot.md#decide-whether-to-repeat-an-action)
   separately from the final turn outcome in both delivery modes.
-- Raise the FastAPI minimum to `0.168.1` and the OpenTelemetry API minimum
+- Raise the FastAPI minimum to `0.168.2` and the OpenTelemetry API minimum
   to `1.46.2` in their respective extras. Use Uvicorn `0.58.0` for the demo
   and browser checks.
 - Refresh the lockfile to urllib3 `2.8.1`, PyYAML `6.0.5`, sse-starlette
-  `4.0.1`, platformdirs `4.15.1`, jiter `0.20.1` and python-multipart `0.0.35`.
+  `4.0.1`, platformdirs `4.15.1`, jiter `0.20.1` and python-multipart `0.0.36`.
 - Use uv `0.13.17` in CI and release checks. Update the Pages artifact
   upload action to `5.0.1`.
 - Pin development builds to [Agents SDK commit `459fa52`](https://github.com/openai/openai-agents-python/commit/459fa525129d34dbfebe025669888b609bea59de)
@@ -72,8 +72,9 @@ publishes to PyPI.
 
 - Include GPT-6.1 Terra for visual reasoning in the [model picker example](guides/let-users-pick-tools-and-models.md#configure-the-model-picker-in-the-composer).
   The model demo still defaults to GPT-6.2 Sol.
-- Redesign the manual overview and navigation. Update the documentation
-  build to PyMdown Extensions 14.0.
+- Redesign the manual overview and navigation. Build the manual with
+  PyMdown Extensions 14.0, Zensical `0.1.7` and Zensical UI `0.0.46` for
+  improved keyboard access to mobile navigation and search.
 
 ## Turnspan 16 (`1.6.6+turnspan.16`)
 
