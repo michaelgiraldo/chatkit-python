@@ -21,7 +21,7 @@ publishes to PyPI.
 
 ### Dependencies and checks
 
-- Require OpenAI Python `3.69.1` or later in the 3.x series. Test
+- Require OpenAI Python `3.72.0` or later in the 3.x series. Test
   [HTTP retries](guides/troubleshoot.md#decide-whether-to-repeat-an-action)
   separately from the final turn outcome in both delivery modes.
 - Raise the `fastapi` extra's FastAPI minimum to `0.168.1`. Use Uvicorn

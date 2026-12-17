@@ -52,17 +52,16 @@ before changing the guidance for affected versions.
 
 ## SDK checks for Turnspan 17
 
-The development lockfile pairs [OpenAI Python 3.69.1](https://github.com/openai/openai-python/releases/tag/v3.69.1)
+The development lockfile pairs [OpenAI Python 3.72.0](https://github.com/openai/openai-python/releases/tag/v3.72.0)
 with [Agents SDK 0.27.0](https://github.com/openai/openai-agents-python/releases/tag/v0.27.0).
-Use the [client retry observers](../guides/troubleshoot.md#decide-whether-to-repeat-an-action)
-for provider attempts. Keep Turnspan's delivery outcome separate.
+The client's agent session outcomes describe the hosted Sessions API.
+For a Turnspan request, check the [provider's HTTP attempts](../guides/troubleshoot.md#decide-whether-to-repeat-an-action),
+Turnspan's delivery outcome and the saved turn separately.
 
-On December 15, 2026, the full suite passed on Python 3.14 and 3.15 with
-that pair and with the previews of [OpenAI Python 3.70.0](https://github.com/openai/openai-python/commit/c87d5ea3826fcbf3d86103bc4a4c7a320be9ff66)
-and [Agents 0.28.0](https://github.com/openai/openai-agents-python/commit/211a2bb2e13e4e89493bb84e0a8e83e87f6cb083),
-individually and together. The previews ran from local builds outside
-the lockfile. Repeat the checks with the published packages before
-changing the supported ranges.
+On December 17, 2026, the full suite passed on Python 3.14 and 3.15 with
+OpenAI Python 3.70.0, 3.71.0 and 3.72.0. The [Agents 0.28.0 preview](https://github.com/openai/openai-agents-python/commit/c3c724c1a5684148ef590b4a8bfab462f80742db)
+also passed with 3.72.0 in isolation. Repeat these checks with the published
+Agents package before changing its supported range.
 
 ### Check the next Agents release
 
@@ -91,16 +90,13 @@ changing the supported ranges.
   timeouts. Keep ambiguous failures unclassified and test a second
   cancellation during [cleanup](https://github.com/openai/openai-agents-python/pull/6644).
 
-Use the versions that actually ship in the [client](https://github.com/openai/openai-python/pull/4418)
-and [Agents](https://github.com/openai/openai-agents-python/pull/6642)
-releases. Omit the other SDK to test one upgrade against the lockfile.
-Run both together once both are published.
+When [Agents 0.28.0](https://github.com/openai/openai-agents-python/pull/6642)
+ships, test it with the locked client. Use the actual published version
+if the release number changes.
 
 ```sh
 for py in 3.14 3.15; do
-  make sdk-check FULL=1 TURNSPAN_PYTHON="$py" OPENAI_VERSION=3.70.0 || exit 1
   make sdk-check FULL=1 TURNSPAN_PYTHON="$py" AGENTS_VERSION=0.28.0 || exit 1
-  make sdk-check FULL=1 TURNSPAN_PYTHON="$py" OPENAI_VERSION=3.70.0 AGENTS_VERSION=0.28.0 || exit 1
 done
 ```
 
