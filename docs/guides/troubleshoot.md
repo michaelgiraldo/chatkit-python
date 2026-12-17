@@ -87,7 +87,7 @@ investigation to one step. For example, `thread.read` includes separate
 | `start_turn`, `finish_turn` | Read the turn and verify the current owner. A start or finish failure can leave an accepted or running turn. |
 | `commit_model_reply`, `pause_for_approval` | Check the confirmed state and reload the saved reply or pending review when available. If `reconcile_turn` also failed, restore store access and repeat the read. |
 | `load_pending_checkpoint`, `format_review` | Check the store read or the application's summary formatter. Preserve the pending decision while investigating. |
-| `verify_checkpoint` | Check for an unfinished input guardrail, changed policy or mismatched review IDs. [Verify the saved approval](tool-approvals.md#recover-after-a-restart) before repeating any action. |
+| `verify_checkpoint` | Check for an unfinished input guardrail, changed policy, mismatched review IDs or a [missing tool](tool-approvals.md#a-worker-no-longer-has-a-pending-tool). [Verify the saved approval](tool-approvals.md#recover-after-a-restart) before repeating any action. |
 | `claim_approval`, `load_accepted_approval` | [Recover the receipt](tool-approvals.md#recover-after-a-restart) with the original decisions. Check the new turn's state before opening a stream. |
 | `retract_agent_output` | Check whether the rejected output is still visible in the thread. A failed deletion can leave previously streamed items in storage. |
 | `on_turn_finished` | Recover the observer's work from the settled outcome. Leave the agent run alone. |

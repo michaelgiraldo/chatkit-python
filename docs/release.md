@@ -16,6 +16,10 @@ publishes to PyPI.
   or continuing a review, including after a restart. Check delegated tools
   against the child agent's own configuration. A saved review distinguishes
   tools with the same name in different namespaces, even after a restart.
+- Check pending local functions before showing a review, accepting an
+  approval and starting the stream. If a worker lacks the original tool,
+  [restore the registration](guides/tool-approvals.md#a-worker-no-longer-has-a-pending-tool)
+  and resume the saved review or receipt.
 - **Custom approval stores** must accept the new `expected_checkpoint`
   keyword in `claim_approval`. Follow the [Turnspan 16 to 17 migration
   guide](migrations/16-to-17.md) before updating workers with pending reviews.

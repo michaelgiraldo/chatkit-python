@@ -151,7 +151,9 @@ async def restore_approval_checkpoint[TContext](
     ):
         raise ApprovalError("Provide one boolean decision for each pending review ID.")
 
-    (inputs or ApprovalInputs.capture(agent, None)).verify_checkpoint(checkpoint)
+    (inputs or ApprovalInputs.capture(agent, None)).verify_checkpoint(
+        checkpoint, decisions
+    )
     state, approvals = await _restore_bound_approvals(
         agent, checkpoint, context=context
     )

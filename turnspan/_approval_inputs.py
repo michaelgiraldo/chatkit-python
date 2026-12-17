@@ -1,14 +1,15 @@
-"""Check the starting agent's input policy before granting a tool review."""
+"""Check input policy and tool availability for each run in an approval."""
 
 import json
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any
 
-from agents import Agent, FunctionTool, InputGuardrail, RunConfig, RunResultStreaming
+from agents import Agent, InputGuardrail, RunConfig, RunResultStreaming
 
+from ._approval_tools import pending_functions, resolve_function, verify_functions
 from .errors import ApprovalError
 from .turns import ApprovalCheckpoint
 
@@ -37,11 +38,13 @@ class ApprovalInputs:
         if Counter(map(id, self.checks)) - completed:
             raise ApprovalError("Required input checks did not complete successfully.")
 
-    def binding(self, checkpoint: ApprovalCheckpoint) -> str:
+    def binding(
+        self, checkpoint: ApprovalCheckpoint, *, check_tools: bool = False
+    ) -> str:
         """Bind the input policy to the same private state and review IDs."""
         try:
             state = json.loads(checkpoint.payload)
-            policy = self._verified_policy(state)
+            policy = self._verified_policy(state, check_tools=check_tools)
         except ApprovalError:
             raise
         except AttributeError, KeyError, TypeError, ValueError, RecursionError:
@@ -57,16 +60,29 @@ class ApprovalInputs:
         digest.update(checkpoint.payload.encode())
         return digest.hexdigest()
 
-    def verify_checkpoint(self, checkpoint: ApprovalCheckpoint) -> None:
+    def verify_checkpoint(
+        self,
+        checkpoint: ApprovalCheckpoint,
+        decisions: Mapping[str, bool] | None = None,
+    ) -> None:
         # Turnspan 16 did not bind the policy. Always verify its saved results
         # against the current checks, even when there is no digest to compare.
-        binding = self.binding(checkpoint)
+        # A complete rejection can finish without the removed local function.
+        # Still verify the saved policy, route to each child and review binding.
+        reject_all = (
+            decisions is not None
+            and decisions.keys() == set(checkpoint.pending_review_ids)
+            and all(value is False for value in decisions.values())
+        )
+        binding = self.binding(checkpoint, check_tools=not reject_all)
         if checkpoint.input_binding is not None and checkpoint.input_binding != binding:
             raise ApprovalError(
                 "The checkpoint does not match its pending reviews or input policy."
             )
 
-    def _verified_policy(self, state: dict[str, Any]) -> list[object]:
+    def _verified_policy(
+        self, state: dict[str, Any], *, check_tools: bool
+    ) -> list[object]:
         """Verify each run separately, including children paused inside an agent tool."""
         if state.get("terminal_unrecoverable"):
             raise ApprovalError("This run cannot be resumed.")
@@ -88,7 +104,8 @@ class ApprovalInputs:
             for entry in response.get("functions", [])
             if entry.get("agent_run_state") is not None
         ]
-        if handoff_checks or children:
+        pending = pending_functions(state) if check_tools else []
+        if handoff_checks or children or pending:
             # Only visited targets contribute results. RunConfig's first-turn
             # checks run once, even if the same agent is visited twice.
             destinations = [
@@ -109,34 +126,33 @@ class ApprovalInputs:
                 raise ApprovalError("Cannot verify the agent that paused this run.")
 
         _verify_results(required, state["input_guardrail_results"])
+        if pending:
+            verify_functions(owner, pending)
         for entry in children:
             child = self._child(owner, entry["tool"])
-            policy.append(child._verified_policy(entry["agent_run_state"]))
+            policy.append(
+                child._verified_policy(
+                    entry["agent_run_state"], check_tools=check_tools
+                )
+            )
         return policy
 
     def _child(self, owner: Agent, metadata: dict[str, Any]) -> ApprovalInputs:
-        # Bare and namespaced tools can share a name. A saved namespace must
-        # still identify exactly one delegate on the worker that resumes it.
-        name = metadata["name"]
-        namespace = metadata.get("namespace")
-        qualified = metadata.get("qualifiedName", name)
-        if qualified != (name if namespace is None else f"{namespace}.{name}"):
+        key = metadata["lookupKey"]
+        tool = resolve_function(owner, key)
+        if (
+            metadata.get("namespace") != key.get("namespace")
+            or tool.name != metadata["name"]
+            or tool.qualified_name != metadata.get("qualifiedName", tool.name)
+        ):
             raise ApprovalError("The saved tool namespace does not match its name.")
-        tools = [
-            tool
-            for tool in owner.tools
-            if isinstance(tool, FunctionTool)
-            and tool.name == name
-            and tool.qualified_name == qualified
-        ]
-        if len(tools) == 1:
-            # The public interruption exposes neither the child nor its RunConfig.
-            child = getattr(tools[0], "_agent_instance", None)
-            resolve = getattr(tools[0], "_resolve_agent_tool_run_config", None)
-            if isinstance(child, Agent) and callable(resolve):
-                config = resolve(self.config)
-                if config is None or isinstance(config, RunConfig):
-                    return ApprovalInputs.capture(child, config)
+        # The public interruption exposes neither the child nor its RunConfig.
+        child = getattr(tool, "_agent_instance", None)
+        resolve = getattr(tool, "_resolve_agent_tool_run_config", None)
+        if isinstance(child, Agent) and callable(resolve):
+            config = resolve(self.config)
+            if config is None or isinstance(config, RunConfig):
+                return ApprovalInputs.capture(child, config)
         raise ApprovalError("Cannot verify the nested agent's input checks.")
 
 

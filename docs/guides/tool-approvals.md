@@ -160,6 +160,30 @@ actions already taken and obtain fresh validation before requesting another
 decision. Keep private tool arguments and checkpoint data out of responses.
 See [recovering reviews from Turnspan 16](../migrations/16-to-17.md#recover-older-reviews).
 
+### A worker no longer has a pending tool
+
+For local functions, Turnspan checks the registration on the agent that
+paused. A tool with the same name in another namespace or on another agent
+cannot substitute for it. A missing, disabled or ambiguous registration
+raises `ApprovalError` before formatting summaries, accepting a new approval
+or starting its stream. The diagnostic stage is `verify_checkpoint`.
+
+- If the turn is `WAITING`, restore the original tool and request the
+  summaries again. No new decision was recorded.
+- If the successor is `ACCEPTED`, restore the tool and call
+  `continue_approval` with the same successor ID. Check the saved state
+  first if another worker could have started it.
+- If you already have the review IDs, you can reject all calls without
+  the missing local function. A batch that approves any call requires
+  all its pending local registrations. Completed calls are excluded.
+
+The check covers static registrations. The SDK resolves MCP tools, custom
+tool inventories and callable enablement rules at runtime. A matching name
+does not prove the implementation is unchanged. Keep the original tool
+behavior available until outstanding reviews have finished.
+
+### Recover a lost receipt
+
 If the response was lost, submit the same decisions for the original
 waiting turn to recover the receipt. If the new turn already started,
 [verify its outcome](troubleshoot.md#decide-whether-to-repeat-an-action)

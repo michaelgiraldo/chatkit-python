@@ -9,7 +9,7 @@ from ._request import current_request, failure_stage
 from ._stream import _closing_stream
 from ._turn_events import deliver_turn_events
 from .diagnostics import Stage
-from .errors import ConflictError, NotFoundError, TurnSupersededError
+from .errors import ApprovalError, ConflictError, NotFoundError, TurnSupersededError
 from .events import (
     ErrorEvent,
     ThreadItemRemovedEvent,
@@ -60,6 +60,17 @@ async def run_turn[TContext](
 ) -> AsyncIterator[ThreadStreamEvent]:
     outcome = TurnOutcome.COMPLETED
     thread, turn_id, context = turn.thread, turn.id, turn.context
+    # A stream can sit unopened while the app changes its tools. The store
+    # consumes the accepted checkpoint on start, so check before that write.
+    if isinstance(turn.input, ApprovalTurn):
+        try:
+            server._verify_approval_checkpoint(
+                turn.input.checkpoint, turn_id, turn.input.decisions
+            )
+        except ApprovalError:
+            await read_state()
+            raise
+
     # Only the stream that wins start may finish this turn.
     try:
         await server.store.start_turn(thread.id, turn_id, context)
