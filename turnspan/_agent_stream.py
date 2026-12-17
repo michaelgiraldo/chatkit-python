@@ -176,16 +176,58 @@ def _capture_model_continuation(
     )
 
 
+_TRIPWIRES = (
+    InputGuardrailTripwireTriggered,
+    OutputGuardrailTripwireTriggered,
+    ToolInputGuardrailTripwireTriggered,
+    ToolOutputGuardrailTripwireTriggered,
+)
+
+
+def _sdk_failure_stage(error: Exception, reported: str | None) -> Stage | None:
+    # Use the outer run's operation even if a nested model timed out in a check.
+    if reported == "model":
+        return Stage.AGENT_MODEL
+    if reported == "input_guardrail":
+        if isinstance(error, InputGuardrailTripwireTriggered):
+            return Stage.AGENT_GUARDRAIL
+        return Stage.AGENT_INPUT_GUARDRAIL
+    if reported == "output_guardrail":
+        if isinstance(error, OutputGuardrailTripwireTriggered):
+            return Stage.AGENT_GUARDRAIL
+        return Stage.AGENT_OUTPUT_GUARDRAIL
+
+    # The SDK does not label tool failures. Keep their explicit signals.
+    if isinstance(
+        error,
+        (ToolInputGuardrailTripwireTriggered, ToolOutputGuardrailTripwireTriggered),
+    ):
+        return Stage.AGENT_GUARDRAIL
+    if isinstance(error, (ToolTimeoutError, MCPToolCancellationError)):
+        return Stage.AGENT_TOOL
+    if isinstance(error, (ModelBehaviorError, ModelRefusalError, ModelTimeoutError)):
+        return Stage.AGENT_MODEL
+    if isinstance(error, _TRIPWIRES):
+        # A hook can re-raise a previous rejection. Keep the output private
+        # without reporting a new decision by an input or output guardrail.
+        return Stage.RUN_AGENT
+    return None
+
+
 @contextmanager
-def sdk_call() -> Iterator[None]:
-    """Use only explicit SDK signals. A plain timeout could be any callback."""
+def sdk_call(*, stream: RunResultStreaming | None = None) -> Iterator[None]:
+    """Consult failure_stage only for errors reading the SDK's event iterator."""
     try:
         yield
-    except ModelBehaviorError, ModelRefusalError, ModelTimeoutError:
-        with failure_stage(Stage.AGENT_MODEL):
+    except StopAsyncIteration:
+        raise
+    except Exception as error:
+        stage = _sdk_failure_stage(
+            error, stream.failure_stage if stream is not None else None
+        )
+        if stage is None:
             raise
-    except ToolTimeoutError, MCPToolCancellationError:
-        with failure_stage(Stage.AGENT_TOOL):
+        with failure_stage(stage):
             raise
 
 
@@ -194,11 +236,12 @@ async def _merge_generators[T1, T2](
     context_events: AsyncIterator[T2],
     *,
     on_abort: Callable[[BaseException], bool] | None = None,
+    result: RunResultStreaming | None = None,
 ) -> AsyncGenerator[T1 | T2]:
     async def read(source: AsyncIterator[T1 | T2]) -> T1 | T2:
         if source is context_events:
             return await anext(source)
-        with sdk_call():
+        with sdk_call(stream=result):
             return await anext(source)
 
     pending_tasks: dict[asyncio.Task[T1 | T2], AsyncIterator[T1 | T2]] = {
@@ -415,7 +458,7 @@ async def stream_agent_response(
         with sdk_call():
             model_events = aiter(result.stream_events())
         merged_events = _merge_generators(
-            model_events, queue_iterator, on_abort=cancel_run
+            model_events, queue_iterator, on_abort=cancel_run, result=result
         )
         cleanup_streams = (merged_events, model_events)
         if delivery == "reviewed_text":
@@ -491,15 +534,7 @@ async def stream_agent_response(
                 await _close_stream(stream)
             except (Exception, asyncio.CancelledError) as cleanup_error:
                 report_cleanup(Stage.CLOSE_AGENT_STREAM, cleanup_error, error)
-        if isinstance(
-            error,
-            (
-                InputGuardrailTripwireTriggered,
-                OutputGuardrailTripwireTriggered,
-                ToolInputGuardrailTripwireTriggered,
-                ToolOutputGuardrailTripwireTriggered,
-            ),
-        ):
+        if isinstance(error, _TRIPWIRES):
             raise _RejectedAgentOutput(error, produced_items) from error
         if isinstance(error, (CustomStreamError, StreamError)):
             # A guardrail or provider callback can include the unreviewed candidate.

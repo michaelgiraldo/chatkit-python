@@ -51,9 +51,18 @@ class RunResult(RunResultStreaming):
     def __init__(self) -> None:
         self.is_complete = False
         self.interruptions = []
+        self._test_stage: (
+            Literal["model", "input_guardrail", "output_guardrail"] | None
+        ) = None
         self._test_events: asyncio.Queue[StreamEvent | Exception | None] = (
             asyncio.Queue()
         )
+
+    @property
+    def failure_stage(
+        self,
+    ) -> Literal["model", "input_guardrail", "output_guardrail"] | None:
+        return self._test_stage
 
     def add_event(self, event: StreamEvent) -> None:
         self._test_events.put_nowait(event)
@@ -68,6 +77,10 @@ class RunResult(RunResultStreaming):
     async def stream_events(self) -> AsyncIterator[StreamEvent]:
         while (event := await self._test_events.get()) is not None:
             if isinstance(event, Exception):
+                if isinstance(event, InputGuardrailTripwireTriggered):
+                    self._test_stage = "input_guardrail"
+                elif isinstance(event, OutputGuardrailTripwireTriggered):
+                    self._test_stage = "output_guardrail"
                 raise event
             yield event
 

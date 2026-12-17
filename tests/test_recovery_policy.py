@@ -8,6 +8,7 @@ import pytest
 from agents import (
     Agent,
     GuardrailFunctionOutput,
+    ModelTimeoutError,
     RunConfig,
     function_tool,
     input_guardrail,
@@ -129,7 +130,8 @@ async def test_recovery_uses_persisted_outcome_not_exception(tmp_path, fault):
 @pytest.mark.parametrize(
     ("failure", "operation", "code", "recovery"),
     [
-        ("timeout", "run_agent", FailureCode.AGENT, Recovery.VERIFY),
+        ("timeout", None, FailureCode.AGENT, Recovery.VERIFY),
+        ("nested_model_timeout", None, FailureCode.AGENT, Recovery.VERIFY),
         ("tripwire", "agent_guardrail", FailureCode.GUARDRAIL, Recovery.REVIEW),
     ],
 )
@@ -145,6 +147,8 @@ async def test_guardrail_error_differs_from_rejection(
     async def review(ctx, agent, data):
         if check == "parallel_input":
             await started.wait()
+        if failure == "nested_model_timeout":
+            raise ModelTimeoutError(1)
         if failure == "timeout":
             raise TimeoutError("private guardrail detail")
         return GuardrailFunctionOutput(
@@ -176,6 +180,10 @@ async def test_guardrail_error_differs_from_rejection(
         events = await run(stream, TurnState.FAILED)
     (error,) = [event for event in events if isinstance(event, ErrorEvent)]
     (report,) = reports
+    if operation is None:
+        operation = (
+            "agent_output_guardrail" if check == "output" else "agent_input_guardrail"
+        )
     assert report.stage == operation and report.code is code
     if check == "blocking_input":
         assert not model.calls

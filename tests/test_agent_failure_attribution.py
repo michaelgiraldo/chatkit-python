@@ -10,6 +10,9 @@ import httpx2
 import pytest
 from agents import (
     Agent,
+    AgentHooks,
+    GuardrailFunctionOutput,
+    InputGuardrailTripwireTriggered,
     ModelRefusalError,
     ModelSettings,
     ModelTimeoutError,
@@ -19,6 +22,7 @@ from agents import (
     RunResultStreaming,
     StreamEvent,
     function_tool,
+    input_guardrail,
 )
 from agents.testing import ModelStep, ScriptedModel, assistant_message, function_call
 from openai import CallFinishedEvent, RetryEvent
@@ -119,7 +123,8 @@ async def test_provider_retry_and_stream_handoff_do_not_finish_the_turn(
         ("model", Stage.AGENT_MODEL, FailureCode.MODEL, "ModelTimeoutError"),
         ("refusal", Stage.AGENT_MODEL, FailureCode.MODEL, "ModelRefusalError"),
         ("tool", Stage.AGENT_TOOL, FailureCode.TOOL, "ToolTimeoutError"),
-        ("unknown", Stage.RUN_AGENT, FailureCode.AGENT, "TimeoutError"),
+        ("raw_timeout", Stage.AGENT_MODEL, FailureCode.MODEL, "TimeoutError"),
+        ("hook", Stage.RUN_AGENT, FailureCode.AGENT, "TimeoutError"),
         ("cancelled", Stage.RUN_AGENT, FailureCode.AGENT, "CancelledError"),
     ],
 )
@@ -132,14 +137,18 @@ async def test_classify_only_explicit_sdk_failures(
     exception_type: str,
     caplog: pytest.LogCaptureFixture,
 ):
+    class FailingHook(AgentHooks):
+        async def on_start(self, context, agent) -> None:
+            raise TimeoutError("private callback timeout")
+
     @function_tool(timeout=0.01, timeout_behavior="raise_exception")
     async def private_operation() -> str:
         """Await the tool deadline."""
         return await asyncio.Future[str]()
 
     async def respond(_call):
-        if fault == "unknown":
-            raise TimeoutError("private tool timeout")
+        if fault == "raw_timeout":
+            raise TimeoutError("private model timeout")
         if fault == "cancelled":
             raise asyncio.CancelledError("private cancellation")
         if fault == "refusal":
@@ -158,6 +167,7 @@ async def test_classify_only_explicit_sdk_failures(
             name="Example",
             model=model,
             model_settings=ModelSettings(timeout=0.01 if fault == "model" else None),
+            hooks=FailingHook() if fault == "hook" else None,
             tools=[private_operation],
             output_guardrails=[allow_text],
         ),
@@ -196,6 +206,7 @@ async def test_agent_cleanup_links_to_original_failure(
             raise OSError("private close failure")
 
     result = Mock(spec=RunResultStreaming)
+    result.failure_stage = "output_guardrail" if fail_on_open else None
     result.is_complete = False
     expected = {Stage.CANCEL_AGENT_RUN}
     if fail_on_open:
@@ -261,3 +272,48 @@ async def test_missing_responses_id_fails_before_store_write(
     assert report.code is FailureCode.AGENT
     stage.assert_not_awaited()
     commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
+@pytest.mark.parametrize("source", ["model", "hook"])
+async def test_reused_tripwire_is_not_a_new_rejection(tmp_path, delivery, source):
+    @input_guardrail(run_in_parallel=False)
+    async def reject(ctx, agent, data):
+        return GuardrailFunctionOutput(
+            output_info="private detail", tripwire_triggered=True
+        )
+
+    config = RunConfig(tracing_disabled=True)
+    with pytest.raises(InputGuardrailTripwireTriggered) as previous:
+        await Runner.run(
+            Agent(name="First", model=ScriptedModel(), input_guardrails=[reject]),
+            "Example",
+            run_config=config,
+        )
+
+    class FailingHook(AgentHooks):
+        async def on_start(self, context, agent) -> None:
+            raise previous.value
+
+    reports: list[Diagnostic] = []
+    server = Server(
+        Agent(
+            name="Second",
+            model=ScriptedModel([ModelStep(error=previous.value)]),
+            hooks=FailingHook() if source == "hook" else None,
+            output_guardrails=[allow_text],
+        ),
+        store=SQLiteThreadStore(tmp_path / "reused.db"),
+        delivery=delivery,
+        on_diagnostic=reports.append,
+        run_config=config,
+    )
+    stream = await server.execute(CreateThread(input=message("Example")), OWNER)
+    assert isinstance(stream, StreamingResult)
+    async with asyncio.timeout(5):
+        events = await run(stream, TurnState.FAILED)
+    (report,) = reports
+    assert report.stage is (Stage.AGENT_MODEL if source == "model" else Stage.RUN_AGENT)
+    assert report.recovery is Recovery.VERIFY
+    assert report.outcome is Outcome.UNCONFIRMED
+    assert "private detail" not in repr(events) + repr(report)

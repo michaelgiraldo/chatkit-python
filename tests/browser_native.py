@@ -380,7 +380,7 @@ async def check_browser_error(database: Path, page: Page) -> None:
         await response.finished()
         (report,) = reports
         reference = response.headers["x-request-id"]
-        assert reference == report.request_id and report.stage == "run_agent"
+        assert reference == report.request_id and report.stage == "agent_model"
         await expect(frame.get_by_text(f"Reference {reference}")).to_be_visible(
             timeout=10000
         )
