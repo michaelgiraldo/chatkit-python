@@ -16,8 +16,10 @@ failed. The ChatKit web component and SQLite schema stay the same.
 
 **Stop older workers before writing new approvals or browser callbacks.**
 Back up the store and follow the [migration guide](migrations/16-to-17.md).
-Custom approval stores must accept the keyword-only `expected_checkpoint`
-argument in `claim_approval`.
+The built-in SQLite store needs no schema upgrade. In a
+[custom approval store](migrations/16-to-17.md#port-a-custom-approval-store),
+add the required keyword-only argument `expected_checkpoint` to `claim_approval`.
+Compare it with the saved checkpoint in the transaction that records a new decision.
 
 Use Python 3.14 or later. Install in a fresh environment with Git and
 access to GitHub. Turnspan 17 pins [Agents SDK commit `459fa52`](https://github.com/openai/openai-agents-python/commit/459fa525129d34dbfebe025669888b609bea59de).
