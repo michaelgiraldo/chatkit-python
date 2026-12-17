@@ -7,6 +7,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 from typing import Literal
+from unittest import TestCase
 
 from agents import (
     Agent,
@@ -186,6 +187,16 @@ async def resume(store: SQLiteThreadStore[RequestContext], pending: Approval) ->
         executions,
         "reviewed_text" if pending.delivery == "streaming" else "streaming",
     )
+    await replay_approval(app, pending)
+    assert executions == ["published"]
+    model.assert_complete()
+
+
+async def replay_approval(app: Server[RequestContext], pending: Approval) -> None:
+    """Preserve the original review IDs, delivery policy and once-only execution."""
+    # Turnspan 15 imports this module to write the fixture before this error existed.
+    from turnspan.errors import ConflictError
+
     thread, turn = pending.thread, pending.turn
     if pending.successor is None:
         reviews = await app.pending_reviews(
@@ -194,6 +205,7 @@ async def resume(store: SQLiteThreadStore[RequestContext], pending: Approval) ->
         assert reviews == {pending.review: "publish"}
     decisions = {pending.review: True}
     receipt = await app.approve(thread, turn, decisions, REVIEWER)
+    assert receipt.state is TurnState.ACCEPTED
     assert pending.successor is None or receipt.turn_id == pending.successor
     stream = await app.continue_approval(thread, receipt.turn_id, REVIEWER)
     events = await consume(stream)
@@ -202,7 +214,8 @@ async def resume(store: SQLiteThreadStore[RequestContext], pending: Approval) ->
     )
     replay = await app.approve(thread, turn, decisions, REVIEWER)
     assert replay.turn_id == receipt.turn_id and replay.state is TurnState.COMPLETED
-    assert executions == ["published"]
+    with TestCase().assertRaises(ConflictError):
+        await app.continue_approval(thread, receipt.turn_id, REVIEWER)
 
 
 async def main() -> None:

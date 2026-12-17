@@ -58,8 +58,10 @@ and local links. Choose additional checks based on what changed.
 
 - `make wheel-check` checks imports, types and extras in a wheel built
   from the working tree.
-- `make candidate-check` also tests the installed app and the
-  [Turnspan 15 database upgrade](tests/migrate_sqlite.py) on Python 3.14 and 3.15.
+- `make candidate-check` also tests the installed app, the
+  [Turnspan 15 database upgrade](tests/migrate_sqlite.py) and
+  [Turnspan 16 approval recovery](tests/migrate_approvals.py) on Python
+  3.14 and 3.15.
 - Run `make browser-install` once to install Chromium. Use `make browser-check`
   to test the installed app from the working tree or `make release-check`
   to verify the wheel built from committed `HEAD` in Chromium.

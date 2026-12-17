@@ -67,7 +67,7 @@ jobs:
       - name: Build and check the stable manual
         run: make stable-docs
 
-      - name: Verify installed distributions and upgrade Turnspan 15 databases
+      - name: Verify installed wheels and migrate Turnspan 15 databases and 16 approvals
         run: make candidate-check
 
       - name: Upload verified stable manual

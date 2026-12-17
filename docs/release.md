@@ -37,6 +37,9 @@ publishes to PyPI.
 
 ### Dependencies and checks
 
+- Test [approval recovery from Turnspan 16](maintainers/releasing.md#verify-sqlite-upgrades)
+  with the published wheel on both Python versions. Keep the Turnspan 15
+  database upgrade check.
 - Require OpenAI Python `3.72.0` or later in the 3.x series. Test
   [HTTP retries](guides/troubleshoot.md#decide-whether-to-repeat-an-action)
   separately from the final turn outcome in both delivery modes.

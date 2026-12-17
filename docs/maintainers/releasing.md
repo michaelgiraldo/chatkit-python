@@ -87,21 +87,27 @@ Ctrl+C. Only the separate `build/stable-docs/` directory goes to Pages.
 
 ### Verify SQLite upgrades
 
-Candidate and release checks download the published Turnspan 15 wheel and
-verify its SHA-256 before installation. On each Python version, a separate
-process uses that wheel to create a disposable schema 2 database. The
-candidate opens it and checks schema 3, database integrity and user
-isolation. It retries an earlier message with private tool history and
-resumes pending and accepted approvals in both delivery modes.
+Candidate and release checks verify the SHA-256 of each historical wheel
+before installing it. On each supported Python version, separate processes
+create disposable SQLite databases with the published wheels. The installed
+candidate then opens both databases.
 
-The installed-wheel tests also exercise interrupted guardrails, repeated
-pauses, nested agent tools and handoff policies. Run the [Turnspan 16
-migration checks](../migrations/16-to-17.md) when updating a custom store
-or changing the installed SDKs.
+| Writer | What the candidate must prove |
+| --- | --- |
+| Turnspan 15 | Upgrade schema 2 to 3, check integrity and user isolation, retry a message with private tool history and resume waiting and accepted approvals. |
+| Turnspan 16 | Restore guarded reviews on schema 3, block incomplete checks, preserve receipts when a local tool is missing and run the approved tool once after restoration. |
 
-Keep the schema 2 writer and digest pinned in `scripts/check-release.py`
-when updating `stable-release.toml`. A future schema change needs a new
-upgrade case. Rehearse each app's [database upgrade](../migrations/15-to-16.md#upgrade-a-sqlite-database)
+The Turnspan 16 writer uses the released Agents SDK 0.27.0 and OpenAI
+Python 3.68.0. This reproduces checkpoints saved after a cancelled parallel
+check. Eight cases cover both delivery modes, waiting and accepted reviews,
+and successful and cancelled checks. The candidate uses the opposite default
+delivery mode to verify that the saved policy wins.
+
+Keep both writers, their digests and the historical SDK pins in
+`scripts/check-release.py` when updating `stable-release.toml`.
+Add a migration case when persisted behavior changes, even if the database
+schema stays the same. Check [custom approval stores](../migrations/16-to-17.md#port-a-custom-approval-store)
+separately. Rehearse each app's [database upgrade](../migrations/15-to-16.md#upgrade-a-sqlite-database)
 on a backup before deploying.
 
 ## Verify the merged commit
