@@ -52,22 +52,22 @@ before changing the guidance for affected versions.
 
 ## SDK checks for Turnspan 17
 
-The development lockfile pairs [OpenAI Python 3.72.0](https://github.com/openai/openai-python/releases/tag/v3.72.0)
-with [Agents SDK 0.27.0](https://github.com/openai/openai-agents-python/releases/tag/v0.27.0).
+Development builds pair [OpenAI Python 3.72.0](https://github.com/openai/openai-python/releases/tag/v3.72.0)
+with [Agents SDK commit `459fa52`](https://github.com/openai/openai-agents-python/commit/459fa525129d34dbfebe025669888b609bea59de)
+from upstream `main`. The snapshot and the [published 0.27.0 package](https://github.com/openai/openai-agents-python/releases/tag/v0.27.0)
+report the same version. Check the full Git revision in `pyproject.toml`,
+`uv.lock` and the installed SDK's `direct_url.json`. Wheels built from
+this checkout include the direct Git requirement.
+
 The client's agent session outcomes describe the hosted Sessions API.
 For a Turnspan request, check the [provider's HTTP attempts](../guides/troubleshoot.md#decide-whether-to-repeat-an-action),
 Turnspan's delivery outcome and the saved turn separately.
 
-On December 17, 2026, the full suite passed on Python 3.14 and 3.15 with
-OpenAI Python 3.70.0, 3.71.0 and 3.72.0. The [Agents 0.28.0 preview](https://github.com/openai/openai-agents-python/commit/c3c724c1a5684148ef590b4a8bfab462f80742db)
-also passed with 3.72.0 in isolation. Repeat these checks with the published
-Agents package before changing its supported range.
-
 ### Check the next Agents release
 
 - **Saved approvals.** Check [nested invocation metadata](https://github.com/openai/openai-agents-python/pull/6657)
-  after approval and rejection. The preview restored the outer tool name,
-  call ID and arguments where 0.27.0 returned `None`. Keep the
+  after approval and rejection. Verify the outer tool name, call ID and
+  arguments survive a restart. Keep the
   [0.27.0 warning](../migrations/14-to-15.md#check-tools-that-pause-for-approval)
   for apps still on that version.
 - **Input checks.** Recheck [unfinished guardrails](https://github.com/openai/openai-agents-python/pull/6662)
@@ -76,13 +76,12 @@ Agents package before changing its supported range.
   verification and test the SDK attributes used by `_approval_inputs.py`
   for delegated tools and wrapped handoffs.
 - **Hosted tools.** After a timeout or HTTP 503, count sends on both
-  initial requests and resumed approvals. With one HTTP retry allowed,
-  Agents 0.27.0 sent two requests in each simulated failure. The
-  [preview](https://github.com/openai/openai-agents-python/pull/6663) sent
-  one. Check external receipts separately.
+  initial requests and resumed approvals. Even with one HTTP retry allowed,
+  expect [one send for hosted MCP](https://github.com/openai/openai-agents-python/pull/6663).
+  Check external receipts separately.
 - **Local tools.** Exercise [local MCP approvals](https://github.com/openai/openai-agents-python/pull/6660)
-  with and without prefetched tools. The preview's per-agent policy can
-  write SDK state schema 1.27, which 0.27.0 cannot read. Upgrade all
+  with and without prefetched tools. A per-agent policy can write SDK
+  state schema 1.27, which the published 0.27.0 build cannot read. Upgrade all
   workers before enabling it. Turnspan's SQLite schema is independent.
 - **Failure attribution.** The [streaming diagnostic change](https://github.com/openai/openai-agents-python/pull/6727)
   adds `RunResultStreaming.failure_stage`. Read it only when
@@ -100,8 +99,11 @@ for py in 3.14 3.15; do
 done
 ```
 
-After updating the dependency ranges and lockfile, repeat the
+After verifying the published SDK, replace the direct Git requirement
+with the tested version range, regenerate `uv.lock` and repeat the
 [installed-wheel and migration checks](releasing.md#prepare-the-candidate-locally).
+Update the source instructions in the migration guide and changelog before
+publishing Turnspan 17.
 
 ## Questions to revisit
 

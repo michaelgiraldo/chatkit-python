@@ -138,9 +138,11 @@ that shortcut.
 ## Avoid repeating a hosted tool request
 
 An approval receipt prevents a repeated decision from starting a second
-turn. The HTTP client can still send the same request twice within one
-turn. With Agents SDK 0.27.0, this can happen after a timeout or HTTP 503,
-including when an approval resumes a hosted MCP tool.
+turn. A single turn can still involve multiple HTTP attempts. The
+[pinned Agents SDK](https://github.com/openai/openai-agents-python/pull/6663)
+disables automatic OpenAI client retries for requests with a hosted MCP
+tool or approval response. The published 0.27.0 build can resend those
+requests after a timeout or HTTP 503.
 
 If the tool can change data and repeating it would be unsafe, pass an
 `AsyncOpenAI(max_retries=0)` client to `OpenAIResponsesModel` for that agent.

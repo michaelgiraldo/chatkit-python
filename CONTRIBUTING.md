@@ -14,7 +14,7 @@ Bug reports, documentation fixes, examples and code changes are welcome.
 1. Fork [Turnspan](https://github.com/michaelgiraldo/chatkit-python), clone
    your fork and branch from the latest `main`. Maintainers working directly
    in this repository use a `codex/` branch from `origin/main`.
-2. Install `uv` and `make`, then run `make sync` from the repository root.
+2. Install Git, `uv` and `make`, then run `make sync` from the repository root.
 3. Keep the change focused. For a bug, [find the relevant code and tests](#find-the-code-and-a-regression-test)
    and add a test that fails before the fix and passes afterward. For a
    documentation change, follow the [manual checks](#update-the-manual).
@@ -48,10 +48,11 @@ and local links. Choose additional checks based on what changed.
   checks for updates and known vulnerabilities.
 - `make sdk-min-check` checks direct minimums and runs the full suite with
   all runtime extras.
-- Try a specific SDK pair with
-  `make sdk-check OPENAI_VERSION=3.72.0 AGENTS_VERSION=0.27.0`.
-  For `sdk-check`, omit either SDK to use its locked version. Add `FULL=1`
-  to run the full suite for that pair.
+- Run `make sdk-check OPENAI_VERSION=3.72.0` to test the client with the
+  [pinned Agents SDK commit](docs/maintainers/upstream.md#sdk-checks-for-turnspan-17).
+  The commit and the older PyPI build both report `0.27.0`. Omit
+  `AGENTS_VERSION` to keep the Git source. Set it to test a published
+  candidate and add `FULL=1` to run the full suite.
 
 ### Wheels and browser tests
 

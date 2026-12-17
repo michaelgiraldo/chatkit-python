@@ -67,21 +67,23 @@ manifest before committing the lockfile. Commit both
 your build so it installs the reviewed dependency graph.
 
 Before changing the pin on an existing app, follow the migration for the
-version you are adopting. See [Migrate from 15 to 16](../migrations/15-to-16.md),
-[Migrate from 14 to 15](../migrations/14-to-15.md), or look up an
+version you are adopting. See [Migrate from 16 to 17](../migrations/16-to-17.md),
+[Migrate from 15 to 16](../migrations/15-to-16.md), or look up an
 [earlier release](../release.md).
 
 ## Try a local Turnspan candidate
 
 Review the [changelog](../release.md) in the checkout you want to test. Run
 these commands in your app directory to install its locked dependencies in
-a temporary environment and replace Turnspan with the local checkout.
+a temporary environment, then install the checkout and its requirements.
+The installer uses Git to fetch the [pinned Agents SDK](../migrations/16-to-17.md#update-dependency-pins).
 
 ```sh
 turnspan_checkout=/absolute/path/to/turnspan
 candidate_env="$(mktemp -d)/venv"
 UV_PROJECT_ENVIRONMENT="$candidate_env" uv sync --locked
-uv pip install --python "$candidate_env/bin/python" --no-deps --reinstall --editable "$turnspan_checkout"
+uv pip install --python "$candidate_env/bin/python" \
+  --reinstall-package openai-chatkit --editable "$turnspan_checkout"
 "$candidate_env/bin/python" -c 'import turnspan; print(turnspan.__file__)'
 "$candidate_env/bin/python" -m pytest
 ```
@@ -92,9 +94,11 @@ Run `uv pip check --python "$candidate_env/bin/python"` to inspect the candidate
 dependency requirements. An exact app pin to a released version may report
 a mismatch because the temporary environment uses the candidate. Investigate
 missing packages or incompatible runtime dependencies reported by the check.
-The temporary environment tests the candidate with your existing dependency
-graph. Before adopting a release, update the version and source pin, regenerate
-the lockfile, and verify it with a fresh `uv sync --locked`.
+
+The candidate can replace packages in the temporary environment. Skipping
+dependencies with `--no-deps` can leave the published 0.27.0 SDK in place
+of the required Git revision. Before adopting a release, update the version
+and source pin, regenerate the lockfile, and run `uv sync --locked` again.
 
 ## Verify the installed build
 

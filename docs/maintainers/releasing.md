@@ -16,6 +16,10 @@ Run `make dependency-check` with the version of uv used in CI. It checks
 direct minimums against `uv.lock`, previews compatible upgrades, shows newer
 direct releases and checks for known vulnerabilities without changing the lockfile.
 
+Before publishing Turnspan 17, [verify the next Agents SDK release](upstream.md#check-the-next-agents-release)
+and replace the development Git pin. A checkout wheel includes that Git
+requirement even when its package version matches an earlier release.
+
 Review the changelog and test the candidate before adopting an upgrade.
 Set each direct dependency's minimum in `pyproject.toml` to the tested
 version. Update every declaration, including extras and development
@@ -54,9 +58,10 @@ requirement against the lockfile independently, even when multiple extras
 use the same package. It then tests the runtime minimums with all extras
 together and treats deprecation warnings as errors.
 
-Use `make sdk-check AGENTS_VERSION=VERSION` to test a candidate SDK against
+Use `make sdk-check AGENTS_VERSION=VERSION` to test a published SDK against
 streaming, handoffs, model history, retries and approvals. Add `FULL=1`
-for the complete suite.
+for the complete suite. To keep the locked Agents revision while testing
+the OpenAI client, pass only `OPENAI_VERSION=VERSION`.
 
 ### Preview the release manual
 

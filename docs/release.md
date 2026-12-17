@@ -21,6 +21,10 @@ publishes to PyPI.
 
 ### Streaming
 
+- Report [where an agent run failed](guides/troubleshoot.md#investigate-by-operation)
+  in both delivery modes. The SDK can identify a timeout in the model
+  (`agent_model`) or a check (`agent_input_guardrail` or `agent_output_guardrail`).
+  Rejections keep `agent_guardrail`. Unattributed failures keep `run_agent`.
 - Let the Agents SDK finish releasing resources when a caller cancels a
   pending stream read. Repeated cancellation during cleanup could
   interrupt a computer provider's `dispose` callback.
@@ -34,8 +38,10 @@ publishes to PyPI.
   `0.57.0` for the demo and browser checks.
 - Refresh the lockfile to urllib3 `2.8.1`, PyYAML `6.0.5`, sse-starlette
   `4.0.1` and platformdirs `4.15.1`.
-- Include input checks, handoffs and restored approvals in the focused
-  SDK tests. The Agents SDK stays at `0.27.0`.
+- Pin development builds to [Agents SDK commit `459fa52`](https://github.com/openai/openai-agents-python/commit/459fa525129d34dbfebe025669888b609bea59de)
+  for streamed failure reporting and approval fixes. The PyPI package with
+  the same version number lacks these changes. Include input checks, handoffs
+  and restored approvals in the focused SDK tests.
 
 ### Documentation
 

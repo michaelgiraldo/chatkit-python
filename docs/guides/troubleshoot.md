@@ -80,7 +80,8 @@ investigation to one step. For example, `thread.read` includes separate
 | `convert_input` | Check the caller's current access to files and entities. A failed conversion leaves a retry's original answer intact. A new message may already be saved. |
 | `load_model_history` | Check the conversation store and the scoped history query. |
 | `agent_model`, `agent_tool` | The Agents SDK identified a model or tool failure. Check the exception type, deadlines and external receipts. |
-| `run_agent` | The source is uncertain. A plain timeout can come from a model, tool or guardrail. Check your app's traces and any external actions before retrying. |
+| `agent_input_guardrail`, `agent_output_guardrail` | A check failed to finish. Inspect the check and its dependencies. A parallel input check can fail after the model starts. Verify any side effects before retrying. |
+| `run_agent` | The SDK could not identify the source. Check callbacks, tools and external receipts before retrying. |
 | `validate_policy`, `agent_guardrail` | Check delivery settings for a configuration error. A guardrail tripwire means a check rejected the run, potentially after a tool ran. |
 | `normalize_model_exchange` | Check the SDK's history conversion and any required Responses ID. The exchange could not be prepared for persistence. |
 | `start_turn`, `finish_turn` | Read the turn and verify the current owner. A start or finish failure can leave an accepted or running turn. |

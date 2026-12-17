@@ -40,6 +40,14 @@ itself. The [JSON formatter](observability.md) uses unprefixed field names.
 | `recovery` | Recommended next step. See [how to investigate](../../guides/troubleshoot.md#investigate-by-operation). |
 | `retry_safe` | Always `False` in version 1. An app can separately authorize a visitor retry through a [public error](errors.md#choose-what-visitors-can-see). |
 
+For a failed agent stream, use `stage` alongside `exception_type`. A
+`TimeoutError` from the model can report `agent_model`. If an input check
+calls a model and that call times out, the outer run reports
+`agent_input_guardrail`. The same rule applies to `agent_output_guardrail`.
+These failed checks use `agent.execution_failed`. A check that deliberately
+rejects the run uses `agent_guardrail` with `agent.guardrail_rejected`.
+When the source is unclear, Turnspan keeps `run_agent`.
+
 ## Interpret completion
 
 `RequestOutcome` adds `http_status` and `delivery`. A direct Python call has

@@ -14,7 +14,7 @@ The scripted demo opens `chatkit-demo.db` on the first valid request to
 `/chatkit`. The model demo opens `chatkit-model.db` at startup. Opening
 either file can upgrade its schema.
 
-Install `uv` and `make`, then run this command from the root of the checkout.
+Install Git, `uv` and `make`, then run this command from the root of the checkout.
 
 ```sh
 make demo
