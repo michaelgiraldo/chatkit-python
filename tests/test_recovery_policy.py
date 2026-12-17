@@ -1,5 +1,6 @@
 """An agent may have performed an external action before delivery fails."""
 
+import asyncio
 import sqlite3
 from contextlib import closing
 
@@ -12,7 +13,7 @@ from agents import (
     input_guardrail,
     output_guardrail,
 )
-from agents.testing import ScriptedModel, assistant_message, function_call
+from agents.testing import ModelStep, ScriptedModel, assistant_message, function_call
 
 from tests.test_native_history import OWNER, allow_text, message, run
 from turnspan import Server
@@ -135,7 +136,15 @@ async def test_recovery_uses_persisted_outcome_not_exception(tmp_path, fault):
 async def test_guardrail_error_differs_from_rejection(
     tmp_path, caplog, delivery, check, failure, operation, code, recovery
 ):
+    started = asyncio.Event()
+
+    async def respond(call):
+        started.set()
+        return [assistant_message("Answer")]
+
     async def review(ctx, agent, data):
+        if check == "parallel_input":
+            await started.wait()
         if failure == "timeout":
             raise TimeoutError("private guardrail detail")
         return GuardrailFunctionOutput(
@@ -144,7 +153,7 @@ async def test_guardrail_error_differs_from_rejection(
 
     path = tmp_path / "guardrail.db"
     reports: list[Diagnostic] = []
-    model = ScriptedModel([[assistant_message("Answer")]])
+    model = ScriptedModel([ModelStep(responder=respond)])
     server = Server(
         Agent(
             name="test",
@@ -163,13 +172,14 @@ async def test_guardrail_error_differs_from_rejection(
     )
     stream = await server.execute(CreateThread(input=message("Hello")), OWNER)
     assert isinstance(stream, StreamingResult)
-    events = await run(stream, TurnState.FAILED)
+    async with asyncio.timeout(5):
+        events = await run(stream, TurnState.FAILED)
     (error,) = [event for event in events if isinstance(event, ErrorEvent)]
     (report,) = reports
     assert report.stage == operation and report.code is code
     if check == "blocking_input":
         assert not model.calls
-    elif check == "output":
+    else:
         assert len(model.calls) == 1
     assert report.recovery is recovery and report.request_id == stream.request_id
     assert not error.allow_retry
