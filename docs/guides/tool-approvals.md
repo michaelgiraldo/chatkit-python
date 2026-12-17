@@ -11,6 +11,18 @@ Start with the [server setup](respond-to-user-message.md) and its `server`,
 Your app supplies the review UI and authenticated endpoints. The Python
 methods below are separate from the ChatKit request protocol.
 
+## Check the input before review
+
+The agent's input guardrails and the human reviewer answer different
+questions. A guardrail can check whether the request is allowed. The
+reviewer decides whether to perform the proposed action.
+
+If a required parallel input check is cancelled, Turnspan fails the turn
+before it offers a review. A nested agent tool must also satisfy its own
+input checks. To finish a check before the first model call, configure
+`@input_guardrail(run_in_parallel=False)`. To check a message before saving
+it, use [`prepare_user_message`](respond-to-user-message.md).
+
 ## Identify the waiting turn
 
 When the SDK pauses for approval, Turnspan saves the private checkpoint
@@ -123,7 +135,55 @@ without events. Your app can read the recorded state by successor ID.
 continuation conflict through your app's usual error handling when using
 that shortcut.
 
+## Avoid repeating a hosted tool request
+
+An approval receipt prevents a repeated decision from starting a second
+turn. A single turn can still involve multiple HTTP attempts. The
+[Agents SDK change in Turnspan 17](https://github.com/openai/openai-agents-python/pull/6663)
+disables automatic OpenAI client retries for requests with a hosted MCP
+tool or approval response. The PyPI 0.27.0 build can resend those
+requests after a timeout or HTTP 503. [Verify the installed SDK commit](pin-the-fork.md#verify-the-turnspan-17-sdk)
+when upgrading.
+
+If the tool can change data and repeating it would be unsafe, pass an
+`AsyncOpenAI(max_retries=0)` client to `OpenAIResponsesModel` for that agent.
+Leave model retries disabled too. After a lost response, check the remote
+service for a receipt before trying again. A failed turn alone cannot tell
+you whether the service acted.
+
 ## Recover after a restart
+
+Turnspan verifies saved input results before it shows a review, accepts a
+new decision or opens a continuation. It checks again when execution starts.
+If a required result is missing or the policy no longer matches, handle
+`ApprovalError` from `turnspan.errors`. Show a safe explanation, check any
+actions already taken and obtain fresh validation before requesting another
+decision. Keep private tool arguments and checkpoint data out of responses.
+See [recovering reviews from Turnspan 16](../migrations/16-to-17.md#recover-older-reviews).
+
+### A worker no longer has a pending tool
+
+For local functions, Turnspan checks the registration on the agent that
+paused. A tool with the same name in another namespace or on another agent
+cannot substitute for it. A missing, disabled or ambiguous registration
+raises `ApprovalError` before formatting summaries, accepting a new approval
+or starting its stream. The diagnostic stage is `verify_checkpoint`.
+
+- If the turn is `WAITING`, restore the original tool and request the
+  summaries again. No new decision was recorded.
+- If the successor is `ACCEPTED`, restore the tool and call
+  `continue_approval` with the same successor ID. Check the saved state
+  first if another worker could have started it.
+- If you already have the review IDs, you can reject all calls without
+  the missing local function. A batch that approves any call requires
+  all its pending local registrations. Completed calls are excluded.
+
+The check covers static registrations. The SDK resolves MCP tools, custom
+tool inventories and callable enablement rules at runtime. A matching name
+does not prove the implementation is unchanged. Keep the original tool
+behavior available until outstanding reviews have finished.
+
+### Recover a lost receipt
 
 If the response was lost, submit the same decisions for the original
 waiting turn to recover the receipt. If the new turn already started,

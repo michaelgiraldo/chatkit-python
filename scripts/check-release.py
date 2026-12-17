@@ -12,6 +12,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 from urllib.request import urlopen
@@ -21,9 +22,6 @@ GITHUB_REPO = "https://github.com/michaelgiraldo/chatkit-python"
 CI_RUN_PATTERN = rf"{re.escape(GITHUB_REPO)}/actions/runs/[0-9]+"
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE_PYTHONS = ("3.14", "3.15")
-# Pin the last schema-2 writer independently of the moving stable install link.
-SQLITE_V2_VERSION = "1.6.6+turnspan.15"
-SQLITE_V2_SHA256 = "c4741853012ba5a231b785cd84004300b5ed3eab26d0bc7354660eb6cff340e5"
 RELEASE_VERSION = r"[0-9]+\.[0-9]+\.[0-9]+\+turnspan\.[1-9][0-9]*"
 COMMIT_PATTERN = r"[0-9a-f]{40}"
 SHA256_PATTERN = r"[0-9a-f]{64}"
@@ -40,18 +38,46 @@ SMOKE_TESTS = (
     "tests/test_reviewed_delivery.py",
 )
 PACKAGED_APPROVAL_TEST = "tests/test_packaged_approval.py"
+
+
+@dataclass(frozen=True)
+class Migration:
+    """A published writer and a test that reads its data with the candidate."""
+
+    version: str
+    digest: str
+    module: str
+    dependencies: tuple[str, ...] = ()
+
+
+# Keep historical writers independent of the moving stable install link.
+SQLITE_V2 = Migration(
+    "1.6.6+turnspan.15",
+    "c4741853012ba5a231b785cd84004300b5ed3eab26d0bc7354660eb6cff340e5",
+    "tests.migrate_sqlite",
+)
+GUARDED_APPROVALS = Migration(
+    "1.6.6+turnspan.16",
+    "8d8771da10a319b37a0f6062e21007fcea2cf9261e9f7d2c0bc92c7df1eaeda4",
+    "tests.migrate_approvals",
+    # Reproduce the saved state from before the SDK's parallel input fix.
+    ("openai==3.68.0", "openai-agents==0.27.0"),
+)
+BROWSER_CALLBACKS = replace(GUARDED_APPROVALS, module="tests.migrate_callbacks")
 CONSUMER_CHECK = """
 import json
 import platform
 import subprocess
 import sys
+import tomllib
 from importlib.metadata import distribution, version
 from pathlib import Path
 from urllib.parse import unquote
 
 import pytest
+from packaging.requirements import Requirement
 
-expected_python, expected_version, expected_url, extras, migration_db, smoke_modules, *tests = sys.argv[1:]
+expected_python, expected_version, expected_url, project_file, extras, migrations, smoke_modules, *tests = sys.argv[1:]
 python = platform.python_version()
 if not python.startswith(f"{expected_python}."):
     raise SystemExit(f"Expected Python {expected_python}, found {python}")
@@ -65,13 +91,27 @@ if package.version != expected_version or not same_source:
     raise SystemExit(
         f"Unexpected Turnspan install: {package.version} from {direct_url.get('url')}"
     )
+requirements = list(map(Requirement, package.requires or ()))
+with open(project_file, "rb") as manifest:
+    declared = tomllib.load(manifest)["project"]["dependencies"]
+for dependency in map(Requirement, declared):
+    if dependency not in requirements:
+        raise SystemExit(f"Wheel does not declare the project requirement: {dependency}")
+agents = distribution("openai-agents")
+agents_version = agents.version
+agents_url, = [req.url for req in requirements if req.name == "openai-agents"]
+if agents_url:
+    origin = agents.origin
+    vcs = getattr(origin, "vcs_info", None)
+    if not vcs or vcs.vcs != "git" or f"git+{origin.url}@{vcs.commit_id}" != agents_url:
+        raise SystemExit(f"Installed Agents SDK does not match the wheel pin {agents_url}")
+    agents_version += f" @ {vcs.commit_id}"
+    print(f"Verified Agents SDK {agents_version}", flush=True)
 if "opentelemetry" in extras.split(","):
     # Other packages can pull in the tracing API. Verify the wheel's own
     # contract instead of inferring optionality from an import succeeding.
-    from packaging.requirements import Requirement
-
     telemetry = [
-        requirement for requirement in map(Requirement, package.requires or ())
+        requirement for requirement in requirements
         if requirement.name == "opentelemetry-api"
     ]
     if (
@@ -82,15 +122,15 @@ if "opentelemetry" in extras.split(","):
         or not telemetry[0].marker.evaluate({"extra": "opentelemetry"})
     ):
         raise SystemExit("The wheel must expose opentelemetry-api as an optional extra.")
-if migration_db:
-    subprocess.run([sys.executable, "-m", "tests.migrate_sqlite", "read", migration_db], check=True)
-    print(f"Turnspan 15 SQLite migration passed on Python {python}", flush=True)
+for writer, module, database in json.loads(migrations):
+    subprocess.run([sys.executable, "-m", module, "read", database], check=True)
+    print(f"{module} from {writer} passed on Python {python}", flush=True)
 for module in filter(None, smoke_modules.split(",")):
     subprocess.run([sys.executable, "-m", module], check=True)
 Path("consumer-versions.json").write_text(json.dumps({
     "python": python,
     "openai": version("openai"),
-    "openai-agents": version("openai-agents"),
+    "openai-agents": agents_version,
 }), encoding="utf-8")
 raise SystemExit(pytest.main([
     "-q", "-p", "no:cacheprovider", "--import-mode=importlib",
@@ -132,7 +172,7 @@ def check_consumer(
     *,
     python: str,
     browser: bool,
-    previous_wheel: Path | None,
+    migrations: dict[Migration, Path],
 ) -> dict[str, str]:
     url = wheel.as_uri()
     consumer = scratch / f"consumer-{python}"
@@ -156,7 +196,16 @@ def check_consumer(
     if (source / "turnspan").is_dir():
         tests = (
             *tests,
+            "tests/test_agent_input.py",
             "tests/test_native_history.py",
+            "tests/test_callback_history.py",
+            "tests/test_provider_replay.py",
+            "tests/test_provider_streams.py",
+            "tests/test_replay_diagnostics.py",
+            "tests/test_guarded_approvals.py",
+            "tests/test_approval_recovery.py",
+            "tests/test_approval_tools.py",
+            "tests/test_approval_handoffs.py",
             "tests/test_model_handoffs.py",
             "tests/test_agents.py",
             "tests/test_agent_stream_lifecycle.py",
@@ -224,25 +273,29 @@ def check_consumer(
         "--default-index",
         "https://pypi.org/simple",
     ]
-    migration_db = ""
-    if previous_wheel is not None:
-        migration_db = str(consumer / "upgrade.db")
+    readers = []
+    for migration, writer in migrations.items():
+        database = str(consumer / f"{migration.module}.db")
+        requirements = [
+            f"openai-chatkit[sqlite] @ {writer.as_uri()}",
+            *migration.dependencies,
+        ]
         subprocess.run(
             [
                 *run_uv,
-                "--with",
-                f"openai-chatkit[sqlite] @ {previous_wheel.as_uri()}",
+                *[option for package in requirements for option in ("--with", package)],
                 "python",
                 "-m",
-                "tests.migrate_sqlite",
+                migration.module,
                 "write",
-                migration_db,
+                database,
             ],
             check=True,
             cwd=consumer,
             env=env,
             stdout=sys.stderr,
         )
+        readers.append((migration.version, migration.module, database))
     result = subprocess.run(
         [
             *run_uv,
@@ -253,8 +306,9 @@ def check_consumer(
             python,
             version,
             url,
+            str(source / "pyproject.toml"),
             extras,
-            migration_db,
+            json.dumps(readers),
             ",".join(smoke_modules),
             *tests,
         ],
@@ -508,14 +562,19 @@ def package_versions(source: Path) -> tuple[str, dict[str, str]]:
     return version, locked
 
 
-def sqlite_v2_wheel(scratch: Path) -> Path:
+def migration_wheel(scratch: Path, migration: Migration) -> Path:
     """Verify the published writer before installing it in either environment."""
-    wheel = scratch / wheel_name(SQLITE_V2_VERSION)
-    url = release_asset(SQLITE_V2_VERSION, wheel.name)
+    # Until the version bump, the candidate can have the writer's filename.
+    writers = scratch / "writers"
+    writers.mkdir(exist_ok=True)
+    wheel = writers / wheel_name(migration.version)
+    url = release_asset(migration.version, wheel.name)
     with urlopen(url, timeout=30) as response, wheel.open("xb") as output:
         shutil.copyfileobj(response, output)
-    if sha256(wheel) != SQLITE_V2_SHA256:
-        raise ValueError("Turnspan 15 migration wheel failed SHA-256 verification.")
+    if sha256(wheel) != migration.digest:
+        raise ValueError(
+            f"{migration.version} migration wheel failed SHA-256 verification."
+        )
     return wheel
 
 
@@ -528,9 +587,14 @@ def check_supported_installs(
     *,
     browser: bool,
 ) -> list[dict[str, str]]:
-    previous = (
-        sqlite_v2_wheel(scratch) if int(version.rsplit(".", 1)[1]) >= 16 else None
-    )
+    release = int(version.rsplit(".", 1)[1])
+    migrations = {}
+    if release >= 16:
+        migrations[SQLITE_V2] = migration_wheel(scratch, SQLITE_V2)
+    if release >= 17:
+        # Independent SQLite databases, one verified Turnspan 16 download.
+        migrations[GUARDED_APPROVALS] = migration_wheel(scratch, GUARDED_APPROVALS)
+        migrations[BROWSER_CALLBACKS] = migrations[GUARDED_APPROVALS]
     return [
         check_consumer(
             source,
@@ -540,7 +604,7 @@ def check_supported_installs(
             locked,
             python=python,
             browser=browser,
-            previous_wheel=previous,
+            migrations=migrations,
         )
         for python in RELEASE_PYTHONS
     ]
@@ -701,7 +765,7 @@ python -m pip install 'openai-chatkit[{extras}] @ {wheel_url}#sha256={digest}'
 
 - {verification}
 - Verified wheel SHA-256 `{digest}`.
-- Locked versions in the SDK repository were OpenAI Python `{locked["openai"]}` and Agents SDK `{locked["openai-agents"]}`.
+- The Turnspan lockfile selects OpenAI Python `{locked["openai"]}` and Agents SDK `{locked["openai-agents"]}`.
 
 Both Python environments installed the same wheel and tested FastAPI routes,
 attachments and saved tool approvals. The tests simulated model responses.

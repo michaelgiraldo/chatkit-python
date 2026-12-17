@@ -140,8 +140,10 @@ or structured input can use `ThreadStore` directly.
 Keep the browser's `ClientToolCallItem` in the transcript and the
 `ClientToolInvocation` in private storage, keyed by the same authenticated
 owner, thread, and item ID. The private record holds the original turn ID,
-provider call ID, and any native model data. Apply your application's
-model-history access and retention rules to that record.
+provider call ID, and any native model data. Round-trip the complete
+`model_continuation`, including its `exchange`. Treat the versioned payload
+as opaque. Apply your application's model-history access and retention
+rules to that record.
 
 - In `register_client_tool_call`, verify the originating turn is current
   and running, then insert both records and the pending status in one
@@ -191,6 +193,13 @@ Keep checkpoint payloads in trusted server storage. Use
 [`Server.pending_reviews`](tool-approvals.md)
 to format calls for an authorized reviewer. Recheck ownership and the
 pending state inside `claim_approval` before accepting a new decision.
+
+The server supplies the keyword-only `expected_checkpoint` it verified.
+Look up an existing receipt first. For a new claim, compare the complete
+stored checkpoint with that value within the write transaction. A stale
+value or `None` must raise `ConflictError` without creating a successor.
+A value of `None` permits only an existing receipt to be returned.
+[Port a Turnspan 16 store](../migrations/16-to-17.md#port-a-custom-approval-store).
 
 Require one boolean per review ID. Save the decisions, receipt and accepted
 successor together. Return the original successor and its current state for

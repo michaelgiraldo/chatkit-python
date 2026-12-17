@@ -90,6 +90,8 @@ class Stage(StrEnum):
     NORMALIZE_MODEL_EXCHANGE = "normalize_model_exchange", FailureCode.AGENT
     AGENT_MODEL = "agent_model", FailureCode.MODEL
     AGENT_TOOL = "agent_tool", FailureCode.TOOL
+    AGENT_INPUT_GUARDRAIL = "agent_input_guardrail", FailureCode.AGENT
+    AGENT_OUTPUT_GUARDRAIL = "agent_output_guardrail", FailureCode.AGENT
     AGENT_GUARDRAIL = "agent_guardrail", FailureCode.GUARDRAIL
     COMMIT_MODEL_REPLY = "commit_model_reply", FailureCode.COMMIT
     FINISH_TURN = "finish_turn", FailureCode.SETTLEMENT
@@ -224,6 +226,7 @@ class RequestOutcome(_Record):
     failure_id: str | None
     delivery: Delivery
     http_status: int | None
+    reused_tool_call_id_count: int = 0
 
 
 type DiagnosticHandler = Callable[[Diagnostic], None]

@@ -187,6 +187,7 @@ def test_quickstart_slow_reply_streams_text_before_finishing(monkeypatch, tmp_pa
     ("setting", "override", "expected"),
     [
         (None, None, "gpt-6.2-sol"),
+        ("gpt-6.1-terra", None, "gpt-6.1-terra"),
         ("gpt-6.3-astra", None, "gpt-6.3-astra"),
         ("gpt-6.3-astra", "gpt-6-luna", "gpt-6-luna"),
     ],
@@ -261,11 +262,15 @@ async def test_model_quickstart_streams_and_reuses_saved_history(
                 base_url="http://test",
             ) as client,
         ):
+            # The demo routes using server configuration even if a browser
+            # submits its own model selection after a restart.
+            follow_up = _message("Follow-up")
+            follow_up["inference_options"]["model"] = "browser-selection"
             second = await client.post(
                 "/chatkit",
                 json={
                     "type": "threads.add_user_message",
-                    "params": {"thread_id": thread.id, "input": _message("Follow-up")},
+                    "params": {"thread_id": thread.id, "input": follow_up},
                 },
             )
             assert second.status_code == 200

@@ -66,7 +66,7 @@ def _publish[T: (Diagnostic, RequestOutcome)](
         else:
             log(
                 level,
-                "%s %s delivery=%s state=%s request_id=%s turn_id=%s http_status=%s failure_id=%s",
+                "%s %s delivery=%s state=%s request_id=%s turn_id=%s http_status=%s failure_id=%s reused_tool_call_id_count=%s",
                 event.operation,
                 event.outcome,
                 event.delivery,
@@ -75,6 +75,7 @@ def _publish[T: (Diagnostic, RequestOutcome)](
                 event.turn_id,
                 event.http_status,
                 event.failure_id,
+                event.reused_tool_call_id_count,
                 extra=extra,
             )
         if handler is not None:
@@ -188,5 +189,6 @@ def finish_request(
         delivery=delivery,
         failure_id=failure.failure_id if failure else None,
         http_status=http_status,
+        reused_tool_call_id_count=scope.reused_tool_call_id_count,
     )
     _publish(event, scope.finished, logging.INFO)

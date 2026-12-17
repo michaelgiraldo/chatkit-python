@@ -1,7 +1,6 @@
 """Project native SDK events into public ChatKit output and private checkpoints."""
 
 import asyncio
-from collections import defaultdict
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
 from contextlib import aclosing, contextmanager
 from dataclasses import dataclass
@@ -19,35 +18,29 @@ from agents import (
     RawResponsesStreamEvent,
     RunResultStreaming,
     StreamEvent,
-    ToolCallOutputItem,
     ToolInputGuardrailTripwireTriggered,
     ToolOutputGuardrailTripwireTriggered,
     ToolTimeoutError,
 )
-from openai.types.responses import ResponseFunctionToolCall
 from pydantic import (
     ConfigDict,
     JsonValue,
     TypeAdapter,
-    ValidationError,
 )
 
 from ._agent_checkpoints import create_approval_checkpoint
 from ._agent_output import _CHAT_COMPLETIONS_PLACEHOLDER_ID, _StreamedOutput
-from ._openai_continuation import (
-    LocalContinuation,
-    ResponsesContinuation,
-    encode_continuation,
-)
+from ._approval_inputs import ApprovalInputs
+from ._openai_continuation import capture_continuation
 from ._recovery import PublicStreamFailure, ReportedFailure
 from ._request import failure_stage
 from ._stream import _close_stream
+from ._tasks import settle_task
 from ._web_search import _WebSearchProgress
 from .agents import (
     _CLIENT_TOOL_CONFLICT,
     AgentContext,
     ResponseStreamConverter,
-    _ClientToolRequest,
 )
 from .diagnostics import Stage
 from .errors import ConfigurationError, CustomStreamError, ErrorCode, StreamError
@@ -61,6 +54,7 @@ from .events import (
     WorkflowTaskUpdated,
 )
 from .logger import log_failure
+from .memory import HistoryBoundary, ModelHistory
 from .models import (
     AssistantMessageContent,
     AssistantMessageItem,
@@ -72,7 +66,6 @@ from .models import (
 )
 from .turns import (
     ApprovalRequired,
-    ClientToolContinuation,
     ClientToolRequest,
     PersistWorkflow,
     _RejectedAgentOutput,
@@ -84,123 +77,106 @@ _CONTINUATION_ITEMS = TypeAdapter(
 )
 
 
-def _capture_model_continuation(
-    request: _ClientToolRequest, result: RunResultStreaming
-) -> ClientToolContinuation:
-    if not result.is_complete or not result.raw_responses or result.interruptions:
-        raise ValueError("The Agents SDK run did not finish on the browser tool call.")
-
-    calls = [
-        item
-        for item in result.raw_responses[-1].output
-        if isinstance(item, ResponseFunctionToolCall)
-    ]
-    call_ids = {item.call_id for item in calls}
-    if request.call_id not in call_ids or len(call_ids) != len(calls):
-        raise ValueError("The browser tool must stop the Agents SDK run at its call.")
-
-    try:
-        if request.continuation == "local":
-            items = _CONTINUATION_ITEMS.validate_python(
-                result.to_input_list(mode="normalized"), strict=True
-            )
-        else:
-            items = _CONTINUATION_ITEMS.validate_python(
-                [
-                    item.to_input_item()
-                    for item in result.new_items
-                    if isinstance(item, ToolCallOutputItem) and item.call_id in call_ids
-                ],
-                strict=True,
-            )
-    except ValidationError:
-        raise ValueError(
-            "The Agents SDK did not provide JSON continuation items."
-        ) from None
-
-    output_positions: dict[str, list[int]] = defaultdict(list)
-    for position, item in enumerate(items):
-        if item.get("type") == "function_call" and isinstance(
-            call_id := item.get("call_id"), str
-        ):
-            output_positions[call_id].clear()
-        if (
-            item.get("type") == "function_call_output"
-            and isinstance(call_id := item.get("call_id"), str)
-            and call_id in call_ids
-        ):
-            if not isinstance(item.get("output"), (str, list)):
-                raise ValueError("The Agents SDK provided an invalid function output.")
-            output_positions[call_id].append(position)
-    if any(len(output_positions[call_id]) != 1 for call_id in call_ids):
-        raise ValueError(
-            "The Agents SDK did not provide one output for each pending function call."
-        )
-
-    if request.continuation == "local":
-        replayed = [
-            position
-            for position, item in enumerate(items)
-            if item.get("type") == "function_call"
-            and item.get("call_id") == request.call_id
-        ]
-        original = next(item for item in calls if item.call_id == request.call_id)
-        if (
-            not replayed
-            or replayed[-1] >= output_positions[request.call_id][0]
-            or any(
-                items[replayed[-1]].get(key) != value
-                for key, value in {
-                    "name": original.name,
-                    "arguments": original.arguments,
-                    "namespace": original.namespace,
-                }.items()
-            )
-        ):
-            raise ValueError(
-                "The Agents SDK did not preserve the original browser function call."
-            )
-        return encode_continuation(LocalContinuation(items=items))
-
-    response_id = result.last_response_id
-    if not response_id or response_id == _CHAT_COMPLETIONS_PLACEHOLDER_ID:
-        raise ValueError(
-            "Responses continuation requires a real OpenAI Responses response ID."
-        )
-    if len(items) != len(call_ids):
-        raise ValueError("Responses continuation may contain only function outputs.")
-    return encode_continuation(
-        ResponsesContinuation(response_id=response_id, items=items)
+@failure_stage(Stage.NORMALIZE_MODEL_EXCHANGE)
+def native_exchange(
+    result: RunResultStreaming,
+    boundary: HistoryBoundary | None,
+    memory: Literal["local", "responses"],
+) -> ModelHistory:
+    """Normalize the run once, cutting off the already persisted history prefix."""
+    normalized = _CONTINUATION_ITEMS.validate_python(
+        result.to_input_list(mode="normalized"), strict=True
     )
+    response_id = None
+    if memory == "responses":
+        response_id = result.last_response_id
+        if not response_id or response_id == _CHAT_COMPLETIONS_PLACEHOLDER_ID:
+            raise ValueError("Provider-managed history requires a real Responses ID.")
+    return (boundary or HistoryBoundary()).exchange(normalized, response_id)
+
+
+_TRIPWIRES = (
+    InputGuardrailTripwireTriggered,
+    OutputGuardrailTripwireTriggered,
+    ToolInputGuardrailTripwireTriggered,
+    ToolOutputGuardrailTripwireTriggered,
+)
+
+
+def _sdk_failure_stage(
+    error: Exception, stream: RunResultStreaming | None
+) -> Stage | None:
+    # Use the outer run's operation even if a nested model timed out in a check.
+    reported = stream.failure_stage if stream is not None else None
+    if reported == "model":
+        return Stage.AGENT_MODEL
+    if reported == "input_guardrail":
+        if isinstance(error, InputGuardrailTripwireTriggered):
+            return Stage.AGENT_GUARDRAIL
+        return Stage.AGENT_INPUT_GUARDRAIL
+    if reported == "output_guardrail":
+        if isinstance(error, OutputGuardrailTripwireTriggered):
+            return Stage.AGENT_GUARDRAIL
+        return Stage.AGENT_OUTPUT_GUARDRAIL
+
+    # The SDK does not label tool failures. Keep their explicit signals.
+    if isinstance(
+        error,
+        (ToolInputGuardrailTripwireTriggered, ToolOutputGuardrailTripwireTriggered),
+    ):
+        return Stage.AGENT_GUARDRAIL
+    if isinstance(error, (ToolTimeoutError, MCPToolCancellationError)):
+        return Stage.AGENT_TOOL
+    # A stream with no reported stage may have failed in a hook before the
+    # first model call. Only infer a model failure outside the event reader.
+    if stream is None and isinstance(
+        error, (ModelBehaviorError, ModelRefusalError, ModelTimeoutError)
+    ):
+        return Stage.AGENT_MODEL
+    if isinstance(error, _TRIPWIRES):
+        # A hook can re-raise a previous rejection. Keep the output private
+        # without reporting a new decision by an input or output guardrail.
+        return Stage.RUN_AGENT
+    return None
 
 
 @contextmanager
-def sdk_call() -> Iterator[None]:
-    """Use only explicit SDK signals. A plain timeout could be any callback."""
+def sdk_call(*, stream: RunResultStreaming | None = None) -> Iterator[None]:
+    """Consult failure_stage only for errors reading the SDK's event iterator."""
     try:
         yield
-    except ModelBehaviorError, ModelRefusalError, ModelTimeoutError:
-        with failure_stage(Stage.AGENT_MODEL):
+    except StopAsyncIteration:
+        raise
+    except Exception as error:
+        stage = _sdk_failure_stage(error, stream)
+        if stage is None:
             raise
-    except ToolTimeoutError, MCPToolCancellationError:
-        with failure_stage(Stage.AGENT_TOOL):
+        with failure_stage(stage):
             raise
 
 
 async def _merge_generators[T1, T2](
-    a: AsyncIterator[T1],
-    b: AsyncIterator[T2],
+    agent_events: AsyncIterator[T1],
+    context_events: AsyncIterator[T2],
     *,
-    on_abort: Callable[[BaseException], None] | None = None,
+    on_abort: Callable[[BaseException], bool] | None = None,
+    result: RunResultStreaming | None = None,
 ) -> AsyncGenerator[T1 | T2]:
     async def read(source: AsyncIterator[T1 | T2]) -> T1 | T2:
-        with sdk_call():
+        if source is context_events:
+            return await anext(source)
+        with sdk_call(stream=result):
             return await anext(source)
 
     pending_tasks: dict[asyncio.Task[T1 | T2], AsyncIterator[T1 | T2]] = {
-        asyncio.create_task(read(a), name="chatkit-agent-event"): a,
-        asyncio.create_task(read(b), name="chatkit-context-event"): b,
+        asyncio.create_task(
+            read(agent_events), name="chatkit-agent-event"
+        ): agent_events,
+        asyncio.create_task(
+            read(context_events), name="chatkit-context-event"
+        ): context_events,
     }
+    drain_agent = False
     try:
         while True:
             done, _ = await asyncio.wait(
@@ -231,13 +207,23 @@ async def _merge_generators[T1, T2](
                 ] = source
     except BaseException as error:
         if on_abort is not None:
-            on_abort(error)
+            drain_agent = on_abort(error)
         raise
     finally:
-        for task in pending_tasks:
-            if not task.done():
+        # After result.cancel(), the pending SDK read lets the runner finish
+        # disposal. Cancelling that read again would interrupt the cleanup.
+        for task, source in pending_tasks.items():
+            if not task.done() and not (drain_agent and source is agent_events):
                 task.cancel()
-        await asyncio.gather(*pending_tasks, return_exceptions=True)
+        settled = asyncio.gather(*pending_tasks, return_exceptions=True)
+        if drain_agent:
+            try:
+                await asyncio.wait((settled,))
+            except asyncio.CancelledError:
+                await settle_task(settled)
+                raise
+        else:
+            await settled
 
 
 class _EventWrapper:
@@ -339,6 +325,10 @@ async def stream_agent_response(
     converter: ResponseStreamConverter = _DEFAULT_RESPONSE_STREAM_CONVERTER,
     delivery: Literal["streaming", "reviewed_text"] = "streaming",
     turn_id: str | None = None,
+    approval_inputs: ApprovalInputs | None = None,
+    resuming: bool = False,
+    boundary: HistoryBoundary | None = None,
+    memory: Literal["local", "responses"] = "local",
 ) -> AsyncGenerator[_RunEvent]:
     """
     Convert a streamed Agents SDK run into ChatKit thread stream events.
@@ -356,6 +346,10 @@ async def stream_agent_response(
             Agents SDK output guardrails pass. Reviewed text excludes intermediate events,
             annotations, app UI events and browser tool handoffs.
         turn_id: The durable turn identifier for cleanup diagnostics.
+        approval_inputs: Input policy of the starting agent and its run configuration.
+        resuming: A restored SDK state carries the first turn’s guardrail results.
+        boundary: The history already stored before this run.
+        memory: Whether the exchange keeps its provider response ID.
 
     Returns:
         An async iterator that yields thread stream events representing the run result.
@@ -372,15 +366,18 @@ async def stream_agent_response(
         )
         log_failure(stage, error, turn_id=turn_id, parent=parent)
 
-    def cancel_run(primary: BaseException) -> None:
+    def cancel_run(primary: BaseException) -> bool:
+        """Return whether an active runner will settle its pending event read."""
         nonlocal cancel_requested
         if cancel_requested or result.is_complete:
-            return
+            return False
         cancel_requested = True
         try:
             result.cancel()
         except (Exception, asyncio.CancelledError) as error:
             report_cleanup(Stage.CANCEL_AGENT_RUN, error, primary)
+            return False
+        return result.run_loop_task is not None and not result.run_loop_task.done()
 
     cleanup_streams: tuple[AsyncIterator, ...] = ()
     reviewed_phases: dict[str, AssistantMessagePhase] = {}
@@ -389,7 +386,7 @@ async def stream_agent_response(
         with sdk_call():
             model_events = aiter(result.stream_events())
         merged_events = _merge_generators(
-            model_events, queue_iterator, on_abort=cancel_run
+            model_events, queue_iterator, on_abort=cancel_run, result=result
         )
         cleanup_streams = (merged_events, model_events)
         if delivery == "reviewed_text":
@@ -426,7 +423,14 @@ async def stream_agent_response(
         if result.interruptions:
             if context._client_tool_request is not None:
                 raise ValueError("A paused run cannot also hand off a browser tool.")
-            yield ApprovalRequired(create_approval_checkpoint(result, delivery))
+            with failure_stage(Stage.VERIFY_CHECKPOINT):
+                inputs = approval_inputs or ApprovalInputs.capture(
+                    result.last_agent, None
+                )
+                if not resuming:
+                    inputs.verify_fresh(result)
+                checkpoint = create_approval_checkpoint(result, delivery, inputs)
+            yield ApprovalRequired(checkpoint)
             return
         if delivery == "reviewed_text":
             if context._client_tool_request is not None:
@@ -448,7 +452,9 @@ async def stream_agent_response(
                     created_at=datetime.now(UTC),
                 ),
                 call_id=request.call_id,
-                model_continuation=_capture_model_continuation(request, result),
+                model_continuation=capture_continuation(
+                    request, result, native_exchange(result, boundary, memory)
+                ),
             )
     except BaseException as error:
         cancel_run(error)
@@ -458,15 +464,7 @@ async def stream_agent_response(
                 await _close_stream(stream)
             except (Exception, asyncio.CancelledError) as cleanup_error:
                 report_cleanup(Stage.CLOSE_AGENT_STREAM, cleanup_error, error)
-        if isinstance(
-            error,
-            (
-                InputGuardrailTripwireTriggered,
-                OutputGuardrailTripwireTriggered,
-                ToolInputGuardrailTripwireTriggered,
-                ToolOutputGuardrailTripwireTriggered,
-            ),
-        ):
+        if isinstance(error, _TRIPWIRES):
             raise _RejectedAgentOutput(error, produced_items) from error
         if isinstance(error, (CustomStreamError, StreamError)):
             # A guardrail or provider callback can include the unreviewed candidate.

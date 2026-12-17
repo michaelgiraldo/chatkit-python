@@ -23,7 +23,7 @@ from turnspan.turns import ApprovalCheckpoint, TurnState
 OWNER = RequestContext(user_id="example-owner")
 CHECKPOINT = ApprovalCheckpoint(
     sdk_version="1.0.0",
-    payload="opaque example",
+    payload='{"input_guardrail_results": []}',
     pending_review_ids=("example-review",),
     review_binding="0" * 64,
     delivery="streaming",
@@ -59,11 +59,21 @@ async def test_invalid_or_stale_claim_does_not_consume_approval(approval_store):
     )
     with pytest.raises(InvalidOperationError):
         await store.claim_approval(
-            thread.id, "original", {}, context, next_turn_id="next"
+            thread.id,
+            "original",
+            {},
+            context,
+            expected_checkpoint=CHECKPOINT,
+            next_turn_id="next",
         )
     with pytest.raises(ConflictError, match="already reserved"):
         await store.claim_approval(
-            thread.id, "original", DECISIONS, context, next_turn_id="original"
+            thread.id,
+            "original",
+            DECISIONS,
+            context,
+            expected_checkpoint=CHECKPOINT,
+            next_turn_id="original",
         )
     assert (
         await store.load_pending_approval(thread.id, "original", context)
@@ -73,7 +83,12 @@ async def test_invalid_or_stale_claim_does_not_consume_approval(approval_store):
     await store.begin_turn(thread.id, "newer-message", context)
     with pytest.raises(ConflictError):
         await store.claim_approval(
-            thread.id, "original", DECISIONS, context, next_turn_id="next"
+            thread.id,
+            "original",
+            DECISIONS,
+            context,
+            expected_checkpoint=CHECKPOINT,
+            next_turn_id="next",
         )
     with pytest.raises(TurnSupersededError):
         await store.pause_for_approval(thread.id, "original", CHECKPOINT, context)
@@ -119,15 +134,30 @@ async def test_sqlite_approval_allows_exactly_one_successor_across_connections(
         await first.load_pending_approval(thread.id, "original", outsider)
     with pytest.raises(NotFoundError):
         await first.claim_approval(
-            thread.id, "original", DECISIONS, outsider, next_turn_id="outside"
+            thread.id,
+            "original",
+            DECISIONS,
+            outsider,
+            expected_checkpoint=CHECKPOINT,
+            next_turn_id="outside",
         )
 
     receipts = await asyncio.gather(
         first.claim_approval(
-            thread.id, "original", DECISIONS, OWNER, next_turn_id="first"
+            thread.id,
+            "original",
+            DECISIONS,
+            OWNER,
+            expected_checkpoint=CHECKPOINT,
+            next_turn_id="first",
         ),
         second.claim_approval(
-            thread.id, "original", DECISIONS, OWNER, next_turn_id="second"
+            thread.id,
+            "original",
+            DECISIONS,
+            OWNER,
+            expected_checkpoint=CHECKPOINT,
+            next_turn_id="second",
         ),
     )
     assert receipts[0] == receipts[1]
@@ -146,6 +176,7 @@ async def test_sqlite_approval_allows_exactly_one_successor_across_connections(
             "original",
             {"example-review": False},
             OWNER,
+            expected_checkpoint=CHECKPOINT,
             next_turn_id="changed",
         )
 
@@ -163,7 +194,12 @@ async def test_sqlite_approval_allows_exactly_one_successor_across_connections(
     assert starts.count(None) == 1
     assert sum(isinstance(result, ConflictError) for result in starts) == 1
     replay = await reopened.claim_approval(
-        thread.id, "original", DECISIONS, OWNER, next_turn_id="ignored"
+        thread.id,
+        "original",
+        DECISIONS,
+        OWNER,
+        expected_checkpoint=None,
+        next_turn_id="ignored",
     )
     assert (replay.turn_id, replay.state) == (receipt.turn_id, TurnState.RUNNING)
     with pytest.raises(ConflictError, match="no longer accepted"):
@@ -190,7 +226,12 @@ async def test_migrating_pre_package_store_preserves_a_pending_review(tmp_path: 
         == CHECKPOINT.pending_review_ids
     )
     receipt = await migrated.claim_approval(
-        thread.id, "original", DECISIONS, OWNER, next_turn_id="after-upgrade"
+        thread.id,
+        "original",
+        DECISIONS,
+        OWNER,
+        expected_checkpoint=CHECKPOINT,
+        next_turn_id="after-upgrade",
     )
     assert receipt.turn_id == "after-upgrade"
     assert (
@@ -216,7 +257,12 @@ async def test_cancelled_approval_write_has_a_durable_outcome(
     await store.pause_for_approval(thread.id, "original", CHECKPOINT, OWNER)
     if starting:
         await store.claim_approval(
-            thread.id, "original", DECISIONS, OWNER, next_turn_id="accepted"
+            thread.id,
+            "original",
+            DECISIONS,
+            OWNER,
+            expected_checkpoint=CHECKPOINT,
+            next_turn_id="accepted",
         )
 
     loop = asyncio.get_running_loop()
@@ -237,7 +283,12 @@ async def test_cancelled_approval_write_has_a_durable_outcome(
     else:
         task = asyncio.create_task(
             store.claim_approval(
-                thread.id, "original", DECISIONS, OWNER, next_turn_id="accepted"
+                thread.id,
+                "original",
+                DECISIONS,
+                OWNER,
+                expected_checkpoint=CHECKPOINT,
+                next_turn_id="accepted",
             )
         )
     try:
@@ -251,7 +302,12 @@ async def test_cancelled_approval_write_has_a_durable_outcome(
 
     reopened = SQLiteThreadStore[RequestContext](path)
     receipt = await reopened.claim_approval(
-        thread.id, "original", DECISIONS, OWNER, next_turn_id="ignored"
+        thread.id,
+        "original",
+        DECISIONS,
+        OWNER,
+        expected_checkpoint=None,
+        next_turn_id="ignored",
     )
     assert receipt.turn_id == "accepted"
     if starting:

@@ -47,9 +47,21 @@ OpenAI client's HTTP retry limit (`max_retries`) or the Agents SDK's
 model retry policy (`ModelSettings.retry`). Check both when one turn
 produces several provider requests.
 
+With OpenAI Python, attach `on_retry` and `on_call_finished` to your
+`AsyncOpenAI` client to count HTTP attempts. A retry event describes a
+planned wait. The call summary reports actual sends. For example, an HTTP
+429 response with a `Retry-After` delay above 120 seconds can end the call
+with `stop_reason="retry_delay_exceeded"` before any retry is sent.
+
+For a streaming call, the client can report success before Turnspan reads
+the first event. If that read fails, the turn can still fail. Use Turnspan's
+[`on_request_finished`](#connect-an-application-observer) for the request
+outcome and check the saved turn separately.
+
 Turnspan does not replay tools automatically. A transaction can undo local
 writes only. Use an idempotency key or durable receipt for each external
 action. A key lets the receiving service recognize a repeated operation.
+For hosted tools, [check the client's retry settings](tool-approvals.md#avoid-repeating-a-hosted-tool-request).
 
 ## Investigate by operation
 
@@ -68,12 +80,14 @@ investigation to one step. For example, `thread.read` includes separate
 | `convert_input` | Check the caller's current access to files and entities. A failed conversion leaves a retry's original answer intact. A new message may already be saved. |
 | `load_model_history` | Check the conversation store and the scoped history query. |
 | `agent_model`, `agent_tool` | The Agents SDK identified a model or tool failure. Check the exception type, deadlines and external receipts. |
-| `run_agent` | The source is uncertain. A plain timeout can come from a model, tool or guardrail. Check your app's traces and any external actions before retrying. |
+| `agent_input_guardrail`, `agent_output_guardrail` | A check failed to finish. Inspect the check and its dependencies. A parallel input check can fail after the model starts. Verify any side effects before retrying. |
+| `run_agent` | The SDK could not identify the source. Check callbacks, tools and external receipts before retrying. |
 | `validate_policy`, `agent_guardrail` | Check delivery settings for a configuration error. A guardrail tripwire means a check rejected the run, potentially after a tool ran. |
 | `normalize_model_exchange` | Check the SDK's history conversion and any required Responses ID. The exchange could not be prepared for persistence. |
 | `start_turn`, `finish_turn` | Read the turn and verify the current owner. A start or finish failure can leave an accepted or running turn. |
 | `commit_model_reply`, `pause_for_approval` | Check the confirmed state and reload the saved reply or pending review when available. If `reconcile_turn` also failed, restore store access and repeat the read. |
-| `load_pending_checkpoint`, `verify_checkpoint`, `format_review` | Distinguish a store read failure from an invalid saved binding or a failing summary formatter. Preserve the pending decision while investigating. |
+| `load_pending_checkpoint`, `format_review` | Check the store read or the application's summary formatter. Preserve the pending decision while investigating. |
+| `verify_checkpoint` | Check for an unfinished input guardrail, changed policy, mismatched review IDs or a [missing tool](tool-approvals.md#a-worker-no-longer-has-a-pending-tool). [Verify the saved approval](tool-approvals.md#recover-after-a-restart) before repeating any action. |
 | `claim_approval`, `load_accepted_approval` | [Recover the receipt](tool-approvals.md#recover-after-a-restart) with the original decisions. Check the new turn's state before opening a stream. |
 | `retract_agent_output` | Check whether the rejected output is still visible in the thread. A failed deletion can leave previously streamed items in storage. |
 | `on_turn_finished` | Recover the observer's work from the settled outcome. Leave the agent run alone. |

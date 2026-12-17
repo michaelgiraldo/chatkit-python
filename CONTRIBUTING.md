@@ -14,7 +14,7 @@ Bug reports, documentation fixes, examples and code changes are welcome.
 1. Fork [Turnspan](https://github.com/michaelgiraldo/chatkit-python), clone
    your fork and branch from the latest `main`. Maintainers working directly
    in this repository use a `codex/` branch from `origin/main`.
-2. Install `uv` and `make`, then run `make sync` from the repository root.
+2. Install Git, `uv` and `make`, then run `make sync` from the repository root.
 3. Keep the change focused. For a bug, [find the relevant code and tests](#find-the-code-and-a-regression-test)
    and add a test that fails before the fix and passes afterward. For a
    documentation change, follow the [manual checks](#update-the-manual).
@@ -48,17 +48,22 @@ and local links. Choose additional checks based on what changed.
   checks for updates and known vulnerabilities.
 - `make sdk-min-check` checks direct minimums and runs the full suite with
   all runtime extras.
-- Try a specific SDK pair with
-  `make sdk-check OPENAI_VERSION=3.68.0 AGENTS_VERSION=0.27.0`.
-  For `sdk-check`, omit either SDK to use its locked version. Add `FULL=1`
-  to run the full suite for that pair.
+- Run `make sdk-check OPENAI_VERSION=3.72.0` to test the client with the
+  [pinned Agents SDK commit](docs/maintainers/upstream.md#sdk-checks-for-turnspan-17).
+  The commit and the older PyPI build both report `0.27.0`. Omit
+  `AGENTS_VERSION` to keep the Git source. Set it to test a published
+  candidate and add `FULL=1` to run the full suite. The
+  [published SDK upgrade](docs/maintainers/upstream.md#check-the-next-agents-release)
+  is planned for Turnspan 18.
 
 ### Wheels and browser tests
 
 - `make wheel-check` checks imports, types and extras in a wheel built
   from the working tree.
-- `make candidate-check` also tests the installed app and the
-  [Turnspan 15 database upgrade](tests/migrate_sqlite.py) on Python 3.14 and 3.15.
+- `make candidate-check` also tests the installed app, the
+  [Turnspan 15 database upgrade](tests/migrate_sqlite.py), and Turnspan 16
+  recovery for [approvals](tests/migrate_approvals.py) and
+  [browser callbacks](tests/migrate_callbacks.py) on Python 3.14 and 3.15.
 - Run `make browser-install` once to install Chromium. Use `make browser-check`
   to test the installed app from the working tree or `make release-check`
   to verify the wheel built from committed `HEAD` in Chromium.
@@ -78,7 +83,7 @@ that also exist on GitHub.
 Add new pages to [zensical.toml](zensical.toml) and stage them before
 `make docs-check`. The [link checker](scripts/check-docs-links.py) uses the
 Git index to detect links to files missing from a commit. For breaking
-changes, update the [migration guide](docs/migrations/15-to-16.md) and
+changes, update the [migration guide](docs/migrations/16-to-17.md) and
 [changelog](docs/release.md). Follow the [release guide](docs/maintainers/releasing.md)
 to verify the exact commit and advance the published manual. Use
 `make stable-docs` to check the published manual and install link.
@@ -121,7 +126,13 @@ and [event delivery](turnspan/_turn_events.py).
   Test [visibility](tests/test_visible_history.py) and [paging](tests/test_server_history.py).
 - **A follow-up forgets a tool result.**
   Check the [agent runtime](turnspan/_agent_runtime.py) and [model history](turnspan/memory.py).
-  Test [native history](tests/test_native_history.py) and [handoffs](tests/test_model_handoffs.py).
+  Test [native history](tests/test_native_history.py),
+  [browser callbacks](tests/test_callback_history.py) and [handoffs](tests/test_model_handoffs.py).
+- **A provider drops or mixes up tool results.**
+  [Check call IDs and stream indexes](docs/concepts/model-memory.md#keep-tool-results-distinct).
+  The SDK and installed-wheel checks exercise [replay](tests/test_provider_replay.py),
+  [parallel streams](tests/test_provider_streams.py) and [request counts](tests/test_replay_diagnostics.py)
+  with synthetic inputs. Test your own adapter separately.
 - **A retry selects the wrong message or loses later replies.**
   Check the [store contract](turnspan/store.py) and [SQLite](turnspan/sqlite.py).
   Test [retry admission](tests/test_retry_admission.py) and [ordering](tests/test_turn_order.py).

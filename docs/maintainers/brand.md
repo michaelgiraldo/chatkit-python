@@ -2,7 +2,7 @@
 
 Use **Turnspan** in prose, `turnspan` for Python imports and
 `openai-chatkit` for the distribution. Write the release number separately,
-as in **Turnspan 16**. Turnspan is an independently maintained fork of
+as in **Turnspan 17**. Turnspan is an independently maintained fork of
 [OpenAI’s ChatKit Python SDK](https://github.com/openai/chatkit-python).
 
 ## Choose an asset

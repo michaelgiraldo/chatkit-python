@@ -1,6 +1,6 @@
 """Drive the Agents SDK from an admitted Turnspan turn and its model history."""
 
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
 from dataclasses import KW_ONLY, dataclass, field, replace
 from typing import (
@@ -17,26 +17,25 @@ from agents import (
 from openai.types.responses import ResponseInputItemParam
 
 from ._agent_checkpoints import restore_approval_checkpoint
-from ._agent_output import _CHAT_COMPLETIONS_PLACEHOLDER_ID
 from ._agent_stream import (
-    _CONTINUATION_ITEMS,
     _DEFAULT_RESPONSE_STREAM_CONVERTER,
+    native_exchange,
     sdk_call,
     stream_agent_response,
 )
+from ._approval_inputs import ApprovalInputs
 from ._openai_continuation import (
     ClientToolRunInput,
-    _apply_browser_output,
     prepare_client_tool_run,
 )
-from ._request import failure_stage
+from ._request import current_request, failure_stage
 from ._responses_policy import ResponsesPolicy, validate_reviewed_text
 from .agent_input import InputConverter
 from .agents import AgentContext, ResponseStreamConverter
 from .diagnostics import Stage
 from .errors import ConfigurationError, InvalidOperationError
 from .events import ThreadItemAddedEvent, ThreadItemDoneEvent
-from .memory import HistoryBoundary, ModelHistory
+from .memory import HistoryBoundary
 from .models import AssistantMessageItem
 from .store import ThreadStore
 from .turns import (
@@ -53,6 +52,28 @@ from .turns import (
     _CompletedModelReply,
     _RunEvent,
 )
+
+
+def _count_reused_tool_call_ids(items: Sequence[object]) -> int:
+    """Count distinct function call IDs seen again after a matching output."""
+    calls: set[str] = set()
+    completed: set[str] = set()
+    reused: set[str] = set()
+    for item in items:
+        # Only inspect plain history data. Never coerce a custom converter's values.
+        if type(item) is not dict:
+            continue
+        kind = item.get("type")
+        call_id = item.get("call_id")
+        if type(kind) is not str or type(call_id) is not str or not call_id:
+            continue
+        if kind == "function_call":
+            if call_id in completed:
+                reused.add(call_id)
+            calls.add(call_id)
+        elif kind == "function_call_output" and call_id in calls:
+            completed.add(call_id)
+    return len(reused)
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,17 +146,8 @@ class _AgentRuntime[TContext]:
         if isinstance(trigger, ClientToolTurn):
             if trigger.invocation.continuation_turn_id != turn.id:
                 raise ValueError("The browser result belongs to another turn.")
-            native = prepare_client_tool_run(trigger)
-            continuation = trigger.invocation.model_continuation
-            if continuation is None or continuation.exchange is None:
-                raise InvalidOperationError(
-                    "This callback predates native model history."
-                )
-            exchange = continuation.exchange.model_copy(deep=True)
-            _apply_browser_output(
-                exchange.items, trigger.invocation.call_id, trigger.tool_call.output
-            )
-            if "previous_response_id" in native:
+            exchange, native = prepare_client_tool_run(trigger)
+            if native is not None:
                 return native, HistoryBoundary.for_input(
                     native["input"],
                     prepend=exchange.items,
@@ -196,6 +208,7 @@ class _AgentRuntime[TContext]:
         )
         context._client_tools_allowed = delivery == "streaming"
         context._client_tool_continuation = self.client_tool_continuation
+        approval_inputs = ApprovalInputs.capture(self.agent, self.run_config)
         if isinstance(turn.input, ApprovalTurn):
             checkpoint = turn.input.checkpoint
             if checkpoint.history_boundary is None:
@@ -204,7 +217,11 @@ class _AgentRuntime[TContext]:
                 )
             with failure_stage(Stage.VERIFY_CHECKPOINT):
                 state = await restore_approval_checkpoint(
-                    self.agent, context, checkpoint, turn.input.decisions
+                    self.agent,
+                    context,
+                    checkpoint,
+                    turn.input.decisions,
+                    inputs=approval_inputs,
                 )
             boundary = checkpoint.history_boundary
             with failure_stage(Stage.RUN_AGENT), sdk_call():
@@ -220,28 +237,27 @@ class _AgentRuntime[TContext]:
                     "Reviewed text delivery cannot continue a browser tool request."
                 )
             run_input, boundary = await self._new_run_input(store, turn)
+            policy = self._responses_policy
+            if policy is None and "previous_response_id" in run_input:
+                # A saved Responses callback can outlive the worker's defaults.
+                # Check this run without enabling storage for future local turns.
+                with failure_stage(Stage.VALIDATE_POLICY):
+                    policy = ResponsesPolicy(self.run_config or RunConfig())
+                    policy.validate(self.agent)
+            # A repeated pair may be a correction. Observe the local replay
+            # before SDK normalization without changing the model input.
+            if "previous_response_id" not in run_input and (scope := current_request()):
+                scope.reused_tool_call_id_count = _count_reused_tool_call_ids(
+                    run_input["input"]
+                )
             with failure_stage(Stage.RUN_AGENT), sdk_call():
                 result = Runner.run_streamed(
                     self.agent,
                     context=context,
                     run_config=self.run_config,
-                    hooks=self._responses_policy,
+                    hooks=policy,
                     **run_input,
                 )
-
-        @failure_stage(Stage.NORMALIZE_MODEL_EXCHANGE)
-        def native_exchange() -> ModelHistory:
-            normalized = _CONTINUATION_ITEMS.validate_python(
-                result.to_input_list(mode="normalized"), strict=True
-            )
-            response_id = None
-            if self.memory == "responses":
-                response_id = result.last_response_id
-                if not response_id or response_id == _CHAT_COMPLETIONS_PLACEHOLDER_ID:
-                    raise ValueError(
-                        "Provider-managed history requires a real Responses ID."
-                    )
-            return boundary.exchange(normalized, response_id)
 
         pending_reply: AssistantMessageItem | None = None
         async with aclosing(
@@ -251,6 +267,10 @@ class _AgentRuntime[TContext]:
                 converter=self.stream_converter,
                 delivery=delivery,
                 turn_id=turn.id,
+                approval_inputs=approval_inputs,
+                resuming=isinstance(turn.input, ApprovalTurn),
+                boundary=boundary,
+                memory=self.memory,
             )
         ) as events:
             while True:
@@ -286,20 +306,17 @@ class _AgentRuntime[TContext]:
                         raise ValueError(
                             "An agent browser tool requires a native continuation."
                         )
-                    continuation = event.model_continuation.model_copy(
-                        update={"exchange": native_exchange()}
-                    )
-                    yield replace(event, model_continuation=continuation)
+                    yield event
                     return
                 yield event
+        exchange = native_exchange(result, boundary, self.memory)
         if pending_reply is not None:
             yield _CompletedModelReply(
                 pending_reply,
-                native_exchange(),
+                exchange,
                 finish_turn=not isinstance(turn.input, ActionPromptTurn),
             )
             return
-        exchange = native_exchange()
         with failure_stage(Stage.STAGE_MODEL_EXCHANGE):
             await store.stage_model_exchange(
                 turn.thread.id, turn.id, exchange, turn.context

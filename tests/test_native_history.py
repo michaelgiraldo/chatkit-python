@@ -14,6 +14,7 @@ from agents import (
     GuardrailFunctionOutput,
     OpenAIResponsesModel,
     RunConfig,
+    RunResultStreaming,
     StopAtTools,
     function_tool,
     output_guardrail,
@@ -432,8 +433,19 @@ async def test_native_callback_history_survives_restart_between_each_step(
     tmp_path: Path,
     memory: Literal["local", "responses"],
     callback_memory: Literal["local", "responses"],
+    monkeypatch: pytest.MonkeyPatch,
 ):
     requests = []
+    normalizations = 0
+    original = RunResultStreaming.to_input_list
+
+    def count_normalizations(self, *args, **kwargs):
+        nonlocal normalizations
+        if kwargs.get("mode") == "normalized":
+            normalizations += 1
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(RunResultStreaming, "to_input_list", count_normalizations)
 
     def provider(request: httpx2.Request):
         requests.append(json.loads(request.content))
@@ -484,6 +496,7 @@ async def test_native_callback_history_survives_restart_between_each_step(
         assert isinstance(first, StreamingResult) and first.thread_id
         thread = first.thread_id
         await run(first)
+        normalizations = 0
         pending = await reopen(memory).execute(
             AddUserMessage(thread_id=thread, input=message("Consult tools")), OWNER
         )
@@ -495,6 +508,17 @@ async def test_native_callback_history_survives_restart_between_each_step(
             if event.type == "thread.item.done"
             and event.item.type == "client_tool_call"
         )
+        assert normalizations == 1
+        invocation = await SQLiteThreadStore[RequestContext](
+            tmp_path / "db"
+        ).load_client_tool_invocation(thread, pending_id, OWNER)
+        saved = invocation.model_continuation
+        assert saved is not None and saved.exchange is not None
+        assert saved.version == 2
+        assert "Original context" not in invocation.model_dump_json()
+        assert invocation.model_dump_json().count("private sibling") == 1
+        assert json.loads(saved.payload)["type"] == callback_memory
+        assert "items" not in json.loads(saved.payload)
         resumed = await reopen(memory).execute(
             ResumeClientTool(
                 thread_id=thread,

@@ -2,7 +2,9 @@
 
 Run the local demo to send a message, try an interactive widget, and reopen a
 conversation in ChatKit. The demo runs a scripted agent and needs no model
-API key. To install a wheel in an app, use the command from the
+API key. To install a wheel in an app, check the
+[Turnspan 17 SDK requirements](guides/pin-the-fork.md#verify-the-turnspan-17-sdk)
+and use the command from the
 [corresponding GitHub release](https://github.com/michaelgiraldo/chatkit-python/releases).
 
 <!-- release-checkout -->
@@ -14,7 +16,7 @@ The scripted demo opens `chatkit-demo.db` on the first valid request to
 `/chatkit`. The model demo opens `chatkit-model.db` at startup. Opening
 either file can upgrade its schema.
 
-Install `uv` and `make`, then run this command from the root of the checkout.
+Install Git, `uv` and `make`, then run this command from the root of the checkout.
 
 ```sh
 make demo
@@ -30,7 +32,7 @@ the same component in your own frontend, use `@openai/chatkit` for TypeScript
 definitions or `@openai/chatkit-react` for React bindings.
 [Browser setup](https://openai.github.io/chatkit-js/quickstart/)
 
-You can also install the checkout into a Python 3.14 or 3.15 virtual
+You can also install the checkout into a fresh Python 3.14 or 3.15 virtual
 environment and start the demo with pip.
 
 ```sh
@@ -107,9 +109,10 @@ access to load the component.
 Stop the scripted demo before starting the [model-backed example](examples/model_quickstart.py)
 on port 8000. Set `OPENAI_API_KEY` in your environment. This example sends
 requests to your configured provider and can incur usage charges.
-The demo defaults to `gpt-6.2-sol`. To try GPT-6.3 Astra, set
-`TURNSPAN_DEMO_MODEL=gpt-6.3-astra` in the server environment before
-starting Uvicorn. Use a model your project can access. An explicit
+The demo defaults to `gpt-6.2-sol`. Set `TURNSPAN_DEMO_MODEL` before
+starting Uvicorn to try `gpt-6.3-astra`, `gpt-6.1-terra` or `gpt-6-luna`.
+Choose a [model](https://developers.openai.com/api/docs/guides/model-selection)
+your project can access. An explicit
 `create_app(model=...)` argument takes precedence over the environment.
 This setting affects only the demo.
 

@@ -40,7 +40,7 @@ and merged pull requests alongside open issues and pull requests. Update the
 reviewed commit above after checking the range. Record each behavior change
 and its regression in the corresponding commit or PR.
 
-Check the published ChatKit JS types alongside the Python SDK. For Turnspan 16
+Check the published ChatKit JS types alongside the Python SDK. For Turnspan 17
 the references are [ChatKit JS 1.9.0](https://github.com/openai/chatkit-js/releases/tag/%40openai%2Fchatkit%401.9.0)
 and [the React wrapper 1.6.1](https://github.com/openai/chatkit-js/releases/tag/%40openai%2Fchatkit-react%401.6.1).
 The demo loads the web component from OpenAI's CDN. Run the installed-wheel
@@ -52,61 +52,70 @@ before changing the guidance for affected versions.
 
 ## SDK checks for Turnspan 17
 
-Turnspan 16 tests OpenAI Python `3.68.0` and Agents SDK `0.27.0`. On
-December 13, 2026, [OpenAI Python 3.69.0](https://github.com/openai/openai-python/pull/4405)
-and [Agents SDK 0.28.0](https://github.com/openai/openai-agents-python/pull/6642)
-were release candidates. Recheck the published packages before raising
-either minimum or changing the Agents SDK upper bound.
+Turnspan 17 pairs [OpenAI Python 3.72.0](https://github.com/openai/openai-python/releases/tag/v3.72.0)
+with [Agents SDK commit `459fa52`](https://github.com/openai/openai-agents-python/commit/459fa525129d34dbfebe025669888b609bea59de)
+from upstream `main`. The snapshot and the [published 0.27.0 package](https://github.com/openai/openai-agents-python/releases/tag/v0.27.0)
+report the same version. Keep the full Git revision in `pyproject.toml`,
+`uv.lock` and the wheel requirement. Check the installed SDK's
+[`direct_url.json`](../guides/pin-the-fork.md#verify-the-turnspan-17-sdk)
+after a clean install and an upgrade from Turnspan 16.
 
-### What the previews showed
+The client's agent session outcomes describe the hosted Sessions API.
+For a Turnspan request, check the [provider's HTTP attempts](../guides/troubleshoot.md#decide-whether-to-repeat-an-action),
+Turnspan's delivery outcome and the saved turn separately.
 
-Local wheels built from [OpenAI Python `5d1ec2d`](https://github.com/openai/openai-python/commit/5d1ec2d1d893af05b06352d2871dba59eb4a0328)
-and [Agents SDK `53c5256`](https://github.com/openai/openai-agents-python/commit/53c5256b37d485e7d45465da967488dfdbe6bf4c)
-passed all 670 Turnspan tests on Python 3.14 and 3.15, both independently
-and together. The other dependencies stayed locked. Both previews together
-also resumed waiting and accepted approvals saved by the Turnspan 16 SDK
-pair, in streaming and reviewed-text delivery.
+### Check the next Agents release
 
-The [nested approval regression](https://github.com/openai/openai-agents-python/pull/6657)
-showed a difference the Turnspan suite did not cover. After restoring JSON,
-the output extractor received `agent_tool_invocation=None` on 0.27.0.
-The preview preserved the tool name, call ID and arguments on approval and
-rejection, with both streamed and non-streamed resume. Keep the
-[0.27.0 warning](../migrations/14-to-15.md#check-tools-that-pause-for-approval)
-for apps running that version.
+**Target Turnspan 18 for the published Agents SDK 0.28 upgrade.**
+Start with a Turnspan 17 worker on the pinned revision. Save a pending
+review, an accepted decision and a waiting browser callback. Reopen each
+with the candidate SDK and verify that only one successor runs. Keep
+the Turnspan 16 migration fixtures on their original dependencies.
 
-### Before adopting the published SDKs
+- **Tool history.** Verify [independent calls and corrections](../concepts/model-memory.md#keep-tool-results-distinct)
+  through both Responses and Chat Completions. If results disappear,
+  check where the IDs first coincide. Before revisiting
+  [Agents SDK #6444](https://github.com/openai/openai-agents-python/issues/6444#issuecomment-7461898605),
+  establish how the provider distinguishes a new call from a replay.
+- **Saved approvals.** Check [nested invocation metadata](https://github.com/openai/openai-agents-python/pull/6657)
+  after approval and rejection. Verify the outer tool name, call ID and
+  arguments survive a restart. Keep the
+  [0.27.0 warning](../migrations/14-to-15.md#check-tools-that-pause-for-approval)
+  for apps still on that version.
+- **Input checks.** Recheck [unfinished guardrails](https://github.com/openai/openai-agents-python/pull/6662)
+  with both fresh runs and waiting or accepted Turnspan 16 checkpoints.
+  Older runs can lack evidence of a cancelled check. Keep Turnspan's
+  verification and test the SDK attributes used by `_approval_inputs.py`
+  for delegated tools and wrapped handoffs.
+- **Hosted tools.** After a timeout or HTTP 503, count sends on both
+  initial requests and resumed approvals. Even with one HTTP retry allowed,
+  expect [one send for hosted MCP](https://github.com/openai/openai-agents-python/pull/6663).
+  Check external receipts separately.
+- **Local tools.** Exercise [local MCP approvals](https://github.com/openai/openai-agents-python/pull/6660)
+  with and without prefetched tools. A per-agent policy can write SDK
+  state schema 1.27, which the published 0.27.0 build cannot read. Upgrade all
+  workers before enabling it. Turnspan's SQLite schema is independent.
+- **Failure attribution.** The [streaming diagnostic change](https://github.com/openai/openai-agents-python/pull/6727)
+  adds `RunResultStreaming.failure_stage`. Read it only when
+  `stream_events()` raises. Verify model, input and output guardrail
+  timeouts. Keep ambiguous failures unclassified and test a second
+  cancellation during [cleanup](https://github.com/openai/openai-agents-python/pull/6644).
 
-1. **Approvals and guardrails.** Add the nested regression to Turnspan's
-   restart tests. Check that an [unfinished input guardrail](https://github.com/openai/openai-agents-python/pull/6662)
-   prevents a resumed tool from running. Verify the original review IDs,
-   delivery mode and execution count with checkpoints saved by Turnspan 16.
-2. **Tool retries.** Exercise [local MCP approvals](https://github.com/openai/openai-agents-python/pull/6660)
-   with prefetched tools and [hosted MCP replay rules](https://github.com/openai/openai-agents-python/pull/6663)
-   after a lost response. Check that a repeated approval or transport retry
-   cannot repeat a completed side effect.
-3. **Diagnostics.** Evaluate [retry and call observers](https://github.com/openai/openai-python/pull/4404)
-   for counts and wait times. A provider call can finish when the SDK
-   hands back the stream. Keep Turnspan's delivery outcome separate. A plain
-   timeout still needs [reliable attribution](https://github.com/openai/openai-agents-python/issues/6708)
-   before labeling it a model, tool or guardrail failure.
-4. **Cancellation.** Test a second cancellation during [SDK cleanup](https://github.com/openai/openai-agents-python/pull/6644).
-   Check for one request outcome, released resources and a usable next turn.
-
-Repeat the comparison with the published versions on both Python series.
-For example, if the versions above ship unchanged, run these commands from
-the Turnspan 16 checkout before updating its dependency declarations.
+For Turnspan 18, test [Agents 0.28.0](https://github.com/openai/openai-agents-python/pull/6642)
+from PyPI with the locked client once available. Use the actual published
+version if the release number changes.
 
 ```sh
 for py in 3.14 3.15; do
-  make sdk-check FULL=1 TURNSPAN_PYTHON="$py" OPENAI_VERSION=3.69.0 || exit 1
   make sdk-check FULL=1 TURNSPAN_PYTHON="$py" AGENTS_VERSION=0.28.0 || exit 1
-  make sdk-check FULL=1 TURNSPAN_PYTHON="$py" OPENAI_VERSION=3.69.0 AGENTS_VERSION=0.28.0 || exit 1
 done
 ```
 
-After updating the dependency ranges and lockfile, repeat the
+After verifying the published SDK, replace the direct Git requirement
+with the tested version range, regenerate `uv.lock` and repeat the
 [installed-wheel and migration checks](releasing.md#prepare-the-candidate-locally).
+Update the Turnspan 18 migration guide, install commands and changelog.
+Keep the Turnspan 17 instructions tied to its original Git dependency.
 
 ## Questions to revisit
 
@@ -114,6 +123,8 @@ After updating the dependency ranges and lockfile, repeat the
 | --- | --- |
 | [Filtered handoffs](https://github.com/openai/openai-agents-python/issues/6408#issuecomment-7639318101) | The SDK intentionally rejects a checkpoint with a missing completed tool result. If retention is permitted, keep the call and result together in saved history and filter each model request with `call_model_input_filter`. Test the resumed run and the next turn. |
 | [Duplicated streamed assistant text](https://github.com/openai/chatkit-python/pull/141) | When upstream changes accumulation, test a retained content part through delivery, disconnect, and reload. Compare the result with Turnspan's stream lifecycle regression before removing its fix. |
+| [Browser tool call IDs](https://github.com/openai/chatkit-python/pull/145) | Compare the client and server tool IDs through callback and reload in `test_openai_sdk_stream.py` before adapting an upstream patch. |
+| [Mention labels](https://github.com/openai/chatkit-python/pull/144) | Check that mentions sharing a display label resolve by their distinct IDs in `test_agent_input.py`. |
 | [Inline PDF and provider storage](https://github.com/openai/chatkit-python/issues/109) | A mocked transport shows what leaves the server. To establish what the provider retains, use provider-side evidence and a synthetic document. |
 | [Source typing with mypy](https://github.com/openai/chatkit-python/pull/7) | Turnspan checks the source and installed wheel with Pyright. Revisit if a consuming app identifies a concrete problem with the published types. |
 

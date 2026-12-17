@@ -26,6 +26,7 @@ from turnspan.errors import (
 from . import operations
 from ._agent_checkpoints import summarize_pending_reviews
 from ._agent_runtime import _AgentRuntime
+from ._approval_inputs import ApprovalInputs
 from ._browser_output import (
     browser_thread,
     require_visible_page,
@@ -97,6 +98,7 @@ from .store import ApprovalReceipt, ThreadPatch, ThreadStore, _require_approval_
 from .turns import (
     ActionPromptTurn,
     ActionResult,
+    ApprovalCheckpoint,
     ApprovalTurn,
     ClientToolTurn,
     PreviewWidget,
@@ -453,6 +455,17 @@ class Server[TContext = Any]:
         for changed in self._local_responses.get(thread_id, ()):
             changed.set()
 
+    def _verify_approval_checkpoint(
+        self,
+        checkpoint: ApprovalCheckpoint,
+        turn_id: str,
+        decisions: Mapping[str, bool] | None = None,
+    ) -> None:
+        with _report_operation_errors(Stage.VERIFY_CHECKPOINT, turn_id=turn_id):
+            ApprovalInputs.capture(
+                self._runtime.agent, self._runtime.run_config
+            ).verify_checkpoint(checkpoint, decisions)
+
     @scoped(Operation.REVIEW_LIST)
     async def pending_reviews(
         self,
@@ -467,12 +480,14 @@ class Server[TContext = Any]:
         Authorize the reviewer before calling this server-only method. The
         synchronous formatter receives private call details and must return
         nonempty text safe for that reviewer. Reading never claims the turn.
+        A missing or ambiguous local tool raises ApprovalError before formatting.
         """
         store = _require_approval_store(self.store)
         with _report_operation_errors(Stage.LOAD_PENDING_CHECKPOINT):
             checkpoint = await store.load_pending_checkpoint(
                 thread_id, approval_turn_id, context
             )
+        self._verify_approval_checkpoint(checkpoint, approval_turn_id)
         with _report_operation_errors(
             Stage.VERIFY_CHECKPOINT, turn_id=approval_turn_id
         ):
@@ -493,15 +508,33 @@ class Server[TContext = Any]:
         Call this from an application endpoint after authenticating and
         authorizing the reviewer. Key the decisions by the IDs returned by
         `pending_reviews`. Retrying the same decisions returns the same successor.
+        Approving any call requires the pending local tools to be available.
+        Rejecting every call still requires a verified input policy.
         """
         store = _require_approval_store(self.store)
         review = MappingProxyType(dict(decisions))
+        with _report_operation_errors(Stage.LOAD_PENDING_CHECKPOINT):
+            try:
+                expected = await store.load_pending_checkpoint(
+                    thread_id, approval_turn_id, context
+                )
+            except ConflictError:
+                # An earlier attempt may have committed and lost its response.
+                # In this case the store may only return an existing receipt.
+                expected = None
+        if expected is not None:
+            self._verify_approval_checkpoint(expected, approval_turn_id, review)
         next_turn_id = uuid4().hex
         async with admission(
             store, thread_id, next_turn_id, context, Stage.CLAIM_APPROVAL
         ):
             receipt = await store.claim_approval(
-                thread_id, approval_turn_id, review, context, next_turn_id=next_turn_id
+                thread_id,
+                approval_turn_id,
+                review,
+                context,
+                next_turn_id=next_turn_id,
+                expected_checkpoint=expected,
             )
         # An identical replay returns the original successor, not our proposed ID.
         bind_turn(receipt.turn_id, receipt.state)
@@ -512,11 +545,18 @@ class Server[TContext = Any]:
     async def continue_approval(
         self, thread_id: str, turn_id: str, context: TContext
     ) -> StreamingResult:
-        """Open an accepted approval successor in the caller's thread scope."""
+        """Open an accepted approval successor in the caller's thread scope.
+
+        Tool checks run on open and before the first read claims the turn.
+        Restore missing registrations and retry with the same accepted turn ID.
+        """
         store = _require_approval_store(self.store)
         with _report_operation_errors(Stage.LOAD_ACCEPTED_APPROVAL):
             thread = await self._load_thread(thread_id, context)
             approval = await store.load_accepted_approval(thread_id, turn_id, context)
+        self._verify_approval_checkpoint(
+            approval.checkpoint, turn_id, approval.decisions
+        )
         with _report_operation_errors(Stage.VALIDATE_POLICY, turn_id=turn_id):
             self._runtime.validate_delivery(approval.checkpoint.delivery)
         return self._respond_to_turn(Turn(thread, approval, context, turn_id))

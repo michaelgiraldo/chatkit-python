@@ -24,7 +24,7 @@ from turnspan.turns import TurnState
 @pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
 @pytest.mark.parametrize(
     "stage",
-    ["prepare_user_message", "convert_input", "load_model_history", "run_agent"],
+    ["prepare_user_message", "convert_input", "load_model_history", "agent_model"],
 )
 async def test_distinguish_timeouts(
     tmp_path: Path,
@@ -84,11 +84,11 @@ async def test_distinguish_timeouts(
             "prepare_user_message": FailureCode.PREPARATION,
             "convert_input": FailureCode.INPUT,
             "load_model_history": FailureCode.HISTORY,
-            "run_agent": FailureCode.AGENT,
+            "agent_model": FailureCode.MODEL,
         }[stage]
     )
     assert "private" not in repr(report)
-    assert bool(model.calls) == (stage == "run_agent")
+    assert bool(model.calls) == (stage == "agent_model")
 
 
 async def test_direct_file_verification_reports_stage(

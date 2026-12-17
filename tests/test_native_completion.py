@@ -95,7 +95,7 @@ async def test_close_on_final_done_with_queued_tool_events(
 ):
     # Force the SDK stream to win the race. The real tool queue then drains
     # after the final response.output_item.done, independent of scheduling.
-    def model_first(model_events, context_events, *, on_abort):
+    def model_first(model_events, context_events, *, on_abort, result):
         return model_events
 
     monkeypatch.setattr("turnspan._agent_stream._merge_generators", model_first)

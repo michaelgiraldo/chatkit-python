@@ -16,6 +16,7 @@ from agents import (
 from agents import __version__ as _AGENTS_SDK_VERSION
 from pydantic import BaseModel
 
+from ._approval_inputs import ApprovalInputs
 from ._request import failure_stage
 from .diagnostics import Stage
 from .errors import ApprovalError, InvalidOperationError
@@ -67,19 +68,23 @@ def _bind_review_ids(
 
 
 def create_approval_checkpoint(
-    result: RunResultStreaming, delivery: Literal["streaming", "reviewed_text"]
+    result: RunResultStreaming,
+    delivery: Literal["streaming", "reviewed_text"],
+    inputs: ApprovalInputs,
 ) -> ApprovalCheckpoint:
     state = result.to_state()
     approvals = state.get_interruptions()
     review_ids = tuple(f"review_{uuid4().hex}" for _ in approvals)
     # The application restores the live, request-scoped context when resuming.
-    return ApprovalCheckpoint(
+    saved = state.to_json(context_serializer=lambda _: {})
+    checkpoint = ApprovalCheckpoint(
         sdk_version=_AGENTS_SDK_VERSION,
-        payload=state.to_string(context_serializer=lambda _: {}),
+        payload=json.dumps(saved),
         pending_review_ids=review_ids,
         review_binding=_bind_review_ids(approvals, review_ids),
         delivery=delivery,
     )
+    return checkpoint.model_copy(update={"input_binding": inputs.binding(checkpoint)})
 
 
 async def _restore_bound_approvals[TContext](
@@ -137,6 +142,8 @@ async def restore_approval_checkpoint[TContext](
     context: TContext,
     checkpoint: ApprovalCheckpoint,
     decisions: Mapping[str, bool],
+    *,
+    inputs: ApprovalInputs | None = None,
 ) -> RunState:
     review_ids = checkpoint.pending_review_ids
     if decisions.keys() != set(review_ids) or any(
@@ -144,6 +151,9 @@ async def restore_approval_checkpoint[TContext](
     ):
         raise ApprovalError("Provide one boolean decision for each pending review ID.")
 
+    (inputs or ApprovalInputs.capture(agent, None)).verify_checkpoint(
+        checkpoint, decisions
+    )
     state, approvals = await _restore_bound_approvals(
         agent, checkpoint, context=context
     )

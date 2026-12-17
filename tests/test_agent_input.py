@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from datetime import datetime
 
@@ -7,15 +8,12 @@ from openai.types.responses import (
 )
 from pydantic import JsonValue
 
-from turnspan._openai_continuation import (
-    LocalContinuation,
-    ResponsesContinuation,
-    encode_continuation,
-    prepare_client_tool_run,
-)
+from turnspan._openai_continuation import prepare_client_tool_run
 from turnspan.agent_input import (
     InputConverter,
 )
+from turnspan.errors import InvalidOperationError
+from turnspan.memory import ModelHistory
 from turnspan.models import (
     ClientToolCallItem,
     InferenceOptions,
@@ -29,6 +27,7 @@ from turnspan.models import (
     UserMessageTextContent,
 )
 from turnspan.turns import (
+    ClientToolContinuation,
     ClientToolInvocation,
     ClientToolTurn,
 )
@@ -144,7 +143,7 @@ async def test_input_item_converter_user_input_with_tags_throws_by_default():
         await InputConverter().convert(items[0])
 
 
-def test_client_tool_continuation_replaces_only_the_deferred_output():
+def test_client_tool_continuation_requires_matching_completed_call():
     call = ClientToolCallItem(
         id="tc_example",
         thread_id=_THREAD_ID,
@@ -170,73 +169,174 @@ def test_client_tool_continuation_replaces_only_the_deferred_output():
     with pytest.raises(ValueError, match="no captured native model continuation"):
         prepare_client_tool_run(turn)
 
+
+def _callback(saved: ClientToolContinuation) -> ClientToolTurn:
+    return ClientToolTurn(
+        ClientToolCallItem(
+            id="tc_example",
+            thread_id=_THREAD_ID,
+            created_at=datetime.now(),
+            name="browser_tool",
+            arguments={},
+            status="completed",
+            output=None,
+        ),
+        ClientToolInvocation(
+            item_id="tc_example",
+            thread_id=_THREAD_ID,
+            turn_id="origin",
+            call_id="browser",
+            continuation_turn_id="callback",
+            model_continuation=saved,
+        ),
+    )
+
+
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("provider", [False, True])
+def test_client_tool_replaces_only_the_latest_deferred_output(
+    version: int, provider: bool
+):
+    call: dict[str, JsonValue] = {"type": "function_call", "call_id": "browser"}
     deferred: dict[str, JsonValue] = {
         "type": "function_call_output",
-        "call_id": invocation.call_id,
+        "call_id": "browser",
         "output": "None",
     }
     sibling: dict[str, JsonValue] = {
-        "type": "function_call_output",
-        "call_id": "call_sibling",
+        **deferred,
+        "call_id": "server",
         "output": "server result",
     }
-    continuation = encode_continuation(LocalContinuation(items=[sibling, deferred]))
-    turn = replace(
-        turn,
-        invocation=turn.invocation.model_copy(
-            update={"model_continuation": continuation}
+    history = ModelHistory(
+        items=[
+            call,
+            {**deferred, "output": "previous result"},
+            call,
+            {**call, "call_id": "server"},
+            sibling,
+            deferred,
+        ]
+    )
+    route: dict[str, object] = {"type": "local"}
+    if provider:
+        route = {"type": "responses", "response_id": "resp_example"}
+        if version == 2:
+            route["call_ids"] = ["server", "browser"]
+    if version == 1:
+        route["items"] = [sibling, deferred] if provider else history.items
+    saved = ClientToolContinuation(
+        adapter="openai.responses",
+        version=version,
+        payload=json.dumps(route),
+        exchange=history,
+    )
+    turn = _callback(saved)
+    before = saved.model_dump_json()
+    resolved = {**deferred, "output": "null"}
+    for _ in range(2):
+        exchange, native = prepare_client_tool_run(turn)
+        assert exchange.items == [*history.items[:-1], resolved]
+        if provider:
+            assert native == {
+                "input": [sibling, resolved],
+                "previous_response_id": "resp_example",
+            }
+        else:
+            assert native is None
+        exchange.items[-1]["output"] = "caller changed its copy"
+        assert saved.model_dump_json() == before
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"adapter": "example.provider"}, "Unsupported"),
+        ({"version": 3}, "Unsupported"),
+        ({"payload": "private-invalid-payload"}, "Invalid OpenAI"),
+        ({"payload": '{"type":"local","items":[]}'}, "Invalid OpenAI"),
+        (
+            {
+                "version": 1,
+                "payload": '{"type":"responses","response_id":"resp_1","items":[{}]}',
+            },
+            "Invalid OpenAI",
+        ),
+        (
+            {
+                "payload": '{"type":"responses","response_id":"__fake_id__","call_ids":["browser"]}'
+            },
+            "Invalid Responses parent",
+        ),
+        (
+            {
+                "payload": '{"type":"responses","response_id":"resp_2","call_ids":["browser"]}'
+            },
+            "Invalid Responses parent",
+        ),
+        (
+            {
+                "payload": '{"type":"responses","response_id":"resp_1","call_ids":["other"]}'
+            },
+            "do not match",
+        ),
+        (
+            {
+                "payload": '{"type":"responses","response_id":"resp_1","call_ids":["browser","browser"]}'
+            },
+            "do not match",
+        ),
+        (
+            {
+                "payload": '{"type":"responses","response_id":"resp_1","call_ids":["browser","other"]}'
+            },
+            "missing",
+        ),
+    ],
+)
+def test_client_tool_rejects_invalid_routes(fields: dict, message: str):
+    saved = ClientToolContinuation(
+        adapter="openai.responses",
+        version=2,
+        payload='{"type":"local"}',
+        exchange=ModelHistory(
+            response_id="resp_1",
+            items=[
+                {"type": "function_call", "call_id": "browser"},
+                {
+                    "type": "function_call_output",
+                    "call_id": "browser",
+                    "output": "None",
+                },
+            ],
         ),
     )
-    expected = [sibling, {**deferred, "output": "null"}]
-    assert prepare_client_tool_run(turn) == {"input": expected}
-    assert prepare_client_tool_run(turn) == {"input": expected}
-
-    response = encode_continuation(
-        ResponsesContinuation(response_id="resp_example", items=[sibling, deferred])
-    )
-    response_turn = replace(
-        turn,
-        invocation=turn.invocation.model_copy(update={"model_continuation": response}),
-    )
-    assert prepare_client_tool_run(response_turn) == {
-        "input": expected,
-        "previous_response_id": "resp_example",
-    }
-
-    for fields in ({"adapter": "example.provider"}, {"version": 2}):
-        unsupported = response.model_copy(update=fields)
-        unsupported_turn = replace(
-            turn,
-            invocation=turn.invocation.model_copy(
-                update={"model_continuation": unsupported}
-            ),
-        )
-        with pytest.raises(
-            ValueError, match="Unsupported OpenAI client tool continuation format"
-        ):
-            prepare_client_tool_run(unsupported_turn)
-
-    corrupt = response.model_copy(update={"payload": "private-invalid-payload"})
-    corrupt_turn = replace(
-        turn,
-        invocation=turn.invocation.model_copy(update={"model_continuation": corrupt}),
-    )
-    with pytest.raises(
-        ValueError, match="Invalid OpenAI client tool continuation payload"
-    ) as error:
-        prepare_client_tool_run(corrupt_turn)
+    with pytest.raises(ValueError, match=message) as error:
+        prepare_client_tool_run(_callback(saved.model_copy(update=fields)))
     assert "private-invalid-payload" not in str(error.value)
 
-    for invalid_items in ([sibling], [deferred, deferred]):
-        invalid = turn.invocation.model_copy(
-            update={
-                "model_continuation": encode_continuation(
-                    LocalContinuation(items=invalid_items)
+
+def test_client_tool_requires_one_call_and_output_in_the_saved_exchange():
+    saved = ClientToolContinuation(
+        adapter="openai.responses", version=2, payload='{"type":"local"}'
+    )
+    with pytest.raises(InvalidOperationError, match="predates"):
+        prepare_client_tool_run(_callback(saved))
+    call = {"type": "function_call", "call_id": "browser"}
+    output = {"type": "function_call_output", "call_id": "browser", "output": "None"}
+    for items, message in [
+        ([output], "missing"),
+        ([call], "one output"),
+        ([output, call], "one output"),
+        ([call, output, output], "one output"),
+        ([call, {**output, "output": None}], "invalid function output"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            prepare_client_tool_run(
+                _callback(
+                    saved.model_copy(update={"exchange": ModelHistory(items=items)})
                 )
-            }
-        )
-        with pytest.raises(ValueError, match="exactly one matching output"):
-            prepare_client_tool_run(replace(turn, invocation=invalid))
+            )
 
 
 async def test_input_item_converter_with_structured_input():

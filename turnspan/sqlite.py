@@ -883,6 +883,7 @@ class SQLiteThreadStore[TContext: UserContext](
         context: TContext,
         *,
         next_turn_id: str,
+        expected_checkpoint: ApprovalCheckpoint | None,
     ) -> ApprovalReceipt:
         return await _run_sqlite(
             self._operations,
@@ -893,6 +894,7 @@ class SQLiteThreadStore[TContext: UserContext](
                 dict(decisions),
                 context,
                 next_turn_id=next_turn_id,
+                expected_checkpoint=expected_checkpoint,
             ),
         )
 
@@ -904,6 +906,7 @@ class SQLiteThreadStore[TContext: UserContext](
         context: TContext,
         *,
         next_turn_id: str,
+        expected_checkpoint: ApprovalCheckpoint | None,
     ) -> ApprovalReceipt:
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -926,6 +929,10 @@ class SQLiteThreadStore[TContext: UserContext](
                 return ApprovalReceipt(turn_id, existing[0], TurnState(existing[2]))
 
             checkpoint = self._require_pending_approval(conn, *scope, turn_id)
+            if checkpoint != expected_checkpoint:
+                raise ConflictError(
+                    "The pending approval changed before it could be claimed."
+                )
             validate_approval_decisions(checkpoint, decisions)
             self._set_current_turn(conn, *scope, next_turn_id, continuing=True)
             conn.execute(

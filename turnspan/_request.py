@@ -49,6 +49,7 @@ class RequestScope:
     state: TurnState | None = None
     terminal: Diagnostic | None = None
     error_event: bool = False
+    reused_tool_call_id_count: int = field(default=0, init=False)
     ended: bool = False
     _failures: dict[object, Failure] = field(
         default_factory=dict, init=False, repr=False

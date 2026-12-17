@@ -556,17 +556,23 @@ async def test_duplicate_client_tool_requests_fail_the_handoff():
         await all_events(stream_agent_response(context, result))
 
 
+@pytest.mark.parametrize("mode", ["local", "responses"])
 @pytest.mark.parametrize(
     ("defect", "message"),
     [
         ("continued", "must stop"),
+        ("changed_name", "preserve the original"),
+        ("changed_namespace", "preserve the original"),
         ("changed_arguments", "preserve the original"),
         ("duplicate_output", "one output"),
         ("chat_completions", "real OpenAI Responses response ID"),
     ],
 )
 async def test_client_tool_handoff_requires_native_continuation(
-    defect: str, message: str, monkeypatch: pytest.MonkeyPatch
+    mode: Literal["local", "responses"],
+    defect: str,
+    message: str,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     context = AgentContext(
         thread=thread, store=mock_store, request_context=None, resume_from=None
@@ -585,9 +591,7 @@ async def test_client_tool_handoff_requires_native_continuation(
         tool_call_id=call.call_id,
         tool_call=call,
     )
-    context._client_tool_continuation = (
-        "responses" if defect == "chat_completions" else "local"
-    )
+    context._client_tool_continuation = mode
     context.request_client_tool(
         tool_context,
         name="read_canvas_selection",
@@ -612,6 +616,10 @@ async def test_client_tool_handoff_requires_native_continuation(
         ToolCallOutputItem(agent=Agent(name="example"), raw_item=output, output=None)
     ]
     replay_call = call.model_dump(mode="json", exclude_none=True)
+    if defect == "changed_name":
+        replay_call["name"] = "other"
+    if defect == "changed_namespace":
+        replay_call["namespace"] = "other"
     if defect == "changed_arguments":
         replay_call["arguments"] = '{"kind": "selection"}'
     items = [replay_call, output]
@@ -620,6 +628,10 @@ async def test_client_tool_handoff_requires_native_continuation(
     monkeypatch.setattr(result, "to_input_list", Mock(return_value=items))
     result.done()
 
+    if defect == "chat_completions" and mode == "local":
+        # Local replay does not require a provider-managed response.
+        assert await all_events(stream_agent_response(context, result))
+        return
     with pytest.raises(ValueError, match=message):
         await all_events(stream_agent_response(context, result))
 

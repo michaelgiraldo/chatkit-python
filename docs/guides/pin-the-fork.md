@@ -9,6 +9,9 @@ notes. The release manifest identifies the source commit that produced the
 wheel. For development checkouts and older releases, pin the full source
 commit.
 
+For Turnspan 17, install in a fresh environment with Git and access to
+GitHub. [Check the SDK source](#verify-the-turnspan-17-sdk) when upgrading.
+
 ## Choose install extras
 
 The brackets in `openai-chatkit[fastapi,sqlite]` list optional dependencies
@@ -67,21 +70,64 @@ manifest before committing the lockfile. Commit both
 your build so it installs the reviewed dependency graph.
 
 Before changing the pin on an existing app, follow the migration for the
-version you are adopting. See [Migrate from 15 to 16](../migrations/15-to-16.md),
-[Migrate from 14 to 15](../migrations/14-to-15.md), or look up an
+version you are adopting. See [Migrate from 16 to 17](../migrations/16-to-17.md),
+[Migrate from 15 to 16](../migrations/15-to-16.md), or look up an
 [earlier release](../release.md).
+
+## Verify the Turnspan 17 SDK
+
+The Turnspan 17 wheel requires [Agents SDK commit `459fa52`](https://github.com/openai/openai-agents-python/commit/459fa525129d34dbfebe025669888b609bea59de).
+The installer fetches it from GitHub. Both the commit and the PyPI release
+report `openai-agents 0.27.0`. An in-place pip upgrade can keep the older
+SDK even when `pip check` passes. Run this check with the Python interpreter
+that serves your app.
+
+```sh
+python - <<'PYTHON'
+from importlib.metadata import distribution
+
+sdk = distribution("openai-agents")
+origin = sdk.origin
+vcs = getattr(origin, "vcs_info", None)
+expected = "459fa525129d34dbfebe025669888b609bea59de"
+if (
+    origin is None
+    or origin.url != "https://github.com/openai/openai-agents-python.git"
+    or vcs is None
+    or vcs.vcs != "git"
+    or vcs.commit_id != expected
+):
+    raise SystemExit("Could not verify the Turnspan 17 Agents SDK source.")
+print(f"Verified openai-agents {sdk.version} at {vcs.commit_id}")
+PYTHON
+```
+
+If the check fails after installing Turnspan 17 with pip, rebuild the
+environment or reinstall just the SDK. Run the source check again afterward.
+
+```sh
+python -m pip install --force-reinstall --no-deps 'openai-agents @ git+https://github.com/openai/openai-agents-python.git@459fa525129d34dbfebe025669888b609bea59de'
+python -m pip check
+```
+
+Use this repair only after the full install has resolved the dependencies.
+For a uv project, [update the app lockfile](#pin-turnspan-as-a-dependency)
+and sync from it. If your build installs repackaged wheels without Git
+metadata, verify the SDK commit in the build record before deployment.
 
 ## Try a local Turnspan candidate
 
 Review the [changelog](../release.md) in the checkout you want to test. Run
 these commands in your app directory to install its locked dependencies in
-a temporary environment and replace Turnspan with the local checkout.
+a temporary environment, then install the checkout and its requirements.
+The installer uses Git to fetch the [pinned Agents SDK](../migrations/16-to-17.md#update-dependency-pins).
 
 ```sh
 turnspan_checkout=/absolute/path/to/turnspan
 candidate_env="$(mktemp -d)/venv"
 UV_PROJECT_ENVIRONMENT="$candidate_env" uv sync --locked
-uv pip install --python "$candidate_env/bin/python" --no-deps --reinstall --editable "$turnspan_checkout"
+uv pip install --python "$candidate_env/bin/python" \
+  --reinstall-package openai-chatkit --editable "$turnspan_checkout"
 "$candidate_env/bin/python" -c 'import turnspan; print(turnspan.__file__)'
 "$candidate_env/bin/python" -m pytest
 ```
@@ -92,9 +138,12 @@ Run `uv pip check --python "$candidate_env/bin/python"` to inspect the candidate
 dependency requirements. An exact app pin to a released version may report
 a mismatch because the temporary environment uses the candidate. Investigate
 missing packages or incompatible runtime dependencies reported by the check.
-The temporary environment tests the candidate with your existing dependency
-graph. Before adopting a release, update the version and source pin, regenerate
-the lockfile, and verify it with a fresh `uv sync --locked`.
+
+The candidate can replace packages in the temporary environment. Install
+its dependencies and [verify the Agents SDK source](#verify-the-turnspan-17-sdk)
+with the temporary environment's Python. Before adopting a release, update
+the version and source pin, regenerate the lockfile, and run `uv sync --locked`
+again.
 
 ## Verify the installed build
 
@@ -137,7 +186,8 @@ PY
 1. Follow the live route or alias to each serving revision. Record the
    resolved artifact, such as the image digest.
 2. For a direct GitHub install, run the verification snippet with the app's
-   Python interpreter inside that exact artifact. You can inspect a matching
+   Python interpreter inside that exact artifact. For Turnspan 17, also
+   [verify the Agents SDK commit](#verify-the-turnspan-17-sdk). You can inspect a matching
    container image offline without starting the service. For an index or
    locally copied wheel, the metadata may omit the original URL. Verify
    the digest and source commit against the build record for that artifact.

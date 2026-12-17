@@ -1,5 +1,6 @@
 """An agent may have performed an external action before delivery fails."""
 
+import asyncio
 import sqlite3
 from contextlib import closing
 
@@ -7,12 +8,13 @@ import pytest
 from agents import (
     Agent,
     GuardrailFunctionOutput,
+    ModelTimeoutError,
     RunConfig,
     function_tool,
     input_guardrail,
     output_guardrail,
 )
-from agents.testing import ScriptedModel, assistant_message, function_call
+from agents.testing import ModelStep, ScriptedModel, assistant_message, function_call
 
 from tests.test_native_history import OWNER, allow_text, message, run
 from turnspan import Server
@@ -124,18 +126,29 @@ async def test_recovery_uses_persisted_outcome_not_exception(tmp_path, fault):
 
 
 @pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
+@pytest.mark.parametrize("check", ["blocking_input", "parallel_input", "output"])
 @pytest.mark.parametrize(
     ("failure", "operation", "code", "recovery"),
     [
-        ("timeout", "run_agent", FailureCode.AGENT, Recovery.VERIFY),
+        ("timeout", None, FailureCode.AGENT, Recovery.VERIFY),
+        ("nested_model_timeout", None, FailureCode.AGENT, Recovery.VERIFY),
         ("tripwire", "agent_guardrail", FailureCode.GUARDRAIL, Recovery.REVIEW),
     ],
 )
-async def test_input_guardrail_error_differs_from_rejection(
-    tmp_path, caplog, delivery, failure, operation, code, recovery
+async def test_guardrail_error_differs_from_rejection(
+    tmp_path, caplog, delivery, check, failure, operation, code, recovery
 ):
-    @input_guardrail(run_in_parallel=True)
-    async def check_input(ctx, agent, data):
+    started = asyncio.Event()
+
+    async def respond(call):
+        started.set()
+        return [assistant_message("Answer")]
+
+    async def review(ctx, agent, data):
+        if check == "parallel_input":
+            await started.wait()
+        if failure == "nested_model_timeout":
+            raise ModelTimeoutError(1)
         if failure == "timeout":
             raise TimeoutError("private guardrail detail")
         return GuardrailFunctionOutput(
@@ -144,12 +157,17 @@ async def test_input_guardrail_error_differs_from_rejection(
 
     path = tmp_path / "guardrail.db"
     reports: list[Diagnostic] = []
+    model = ScriptedModel([ModelStep(responder=respond)])
     server = Server(
         Agent(
             name="test",
-            model=ScriptedModel([[assistant_message("Answer")]]),
-            input_guardrails=[check_input],
-            output_guardrails=[allow_text],
+            model=model,
+            input_guardrails=[]
+            if check == "output"
+            else [input_guardrail(run_in_parallel=check == "parallel_input")(review)],
+            output_guardrails=[
+                output_guardrail(review) if check == "output" else allow_text
+            ],
         ),
         store=SQLiteThreadStore(path),
         delivery=delivery,
@@ -158,10 +176,19 @@ async def test_input_guardrail_error_differs_from_rejection(
     )
     stream = await server.execute(CreateThread(input=message("Hello")), OWNER)
     assert isinstance(stream, StreamingResult)
-    events = await run(stream, TurnState.FAILED)
+    async with asyncio.timeout(5):
+        events = await run(stream, TurnState.FAILED)
     (error,) = [event for event in events if isinstance(event, ErrorEvent)]
     (report,) = reports
+    if operation is None:
+        operation = (
+            "agent_output_guardrail" if check == "output" else "agent_input_guardrail"
+        )
     assert report.stage == operation and report.code is code
+    if check == "blocking_input":
+        assert not model.calls
+    else:
+        assert len(model.calls) == 1
     assert report.recovery is recovery and report.request_id == stream.request_id
     assert not error.allow_retry
     assert error.message and stream.request_id in error.message

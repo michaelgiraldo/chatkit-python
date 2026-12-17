@@ -6,6 +6,91 @@ The distribution is `openai-chatkit`. Turnspan publishes fork builds with a
 `+turnspan.N` suffix on GitHub. The [upstream project](https://github.com/openai/chatkit-python)
 publishes to PyPI.
 
+## Turnspan 17 (`1.6.6+turnspan.17`)
+
+Turnspan 17 checks tool approvals before review and again after a restart,
+stores each browser tool exchange once and reports where a streamed run
+failed. The ChatKit web component and SQLite schema stay the same.
+
+### Upgrading from Turnspan 16
+
+**Stop older workers before writing new approvals or browser callbacks.**
+Back up the store and follow the [migration guide](migrations/16-to-17.md).
+The built-in SQLite store needs no schema upgrade. In a
+[custom approval store](migrations/16-to-17.md#port-a-custom-approval-store),
+add the required keyword-only argument `expected_checkpoint` to `claim_approval`.
+Compare it with the saved checkpoint in the transaction that records a new decision.
+
+Use Python 3.14 or later. Install in a fresh environment with Git and
+access to GitHub. Turnspan 17 pins [Agents SDK commit `459fa52`](https://github.com/openai/openai-agents-python/commit/459fa525129d34dbfebe025669888b609bea59de).
+An in-place pip upgrade can retain the older PyPI build because both report
+`0.27.0`. [Verify the installed commit](guides/pin-the-fork.md#verify-the-turnspan-17-sdk)
+before resuming work.
+
+### Tool approvals
+
+- Check required agent and run-level input guardrails before offering a
+  review. A cancelled check fails the turn without saving an approval.
+- Verify the saved policy and input results again when listing, accepting
+  or continuing a review, including after a restart. Check delegated tools
+  against the child agent's own configuration. A saved review distinguishes
+  tools with the same name in different namespaces, even after a restart.
+- Check pending local functions before showing a review, accepting an
+  approval and starting the stream. If a worker lacks the original tool,
+  [restore the registration](guides/tool-approvals.md#a-worker-no-longer-has-a-pending-tool)
+  and resume the saved review or receipt.
+
+### Browser tools
+
+- Save the current exchange once per browser callback. Local replay reuses
+  the thread's history. Responses continuation selects the pending tool
+  outputs from that exchange. [Resume Turnspan 16 callbacks](migrations/16-to-17.md#resume-browser-tools)
+  after stopping older workers.
+
+### Model memory
+
+- Report [`reused_tool_call_id_count`](api/turnspan/diagnostics.md#interpret-completion)
+  on request completion. Use it to investigate [missing tool results](concepts/model-memory.md#keep-tool-results-distinct)
+  during local replay. Turnspan keeps the original IDs and retry behavior.
+
+### Streaming
+
+- Report [where an agent run failed](guides/troubleshoot.md#investigate-by-operation)
+  in both delivery modes. The SDK can identify a timeout in the model
+  (`agent_model`) or a check (`agent_input_guardrail` or `agent_output_guardrail`).
+  Rejections keep `agent_guardrail`. Unattributed failures keep `run_agent`,
+  including a callback that raises a model exception before any model call.
+- Let the Agents SDK finish releasing resources when a caller cancels a
+  pending stream read. Repeated cancellation during cleanup could
+  interrupt a computer provider's `dispose` callback.
+
+### Dependencies and checks
+
+- Test [approval and callback recovery from Turnspan 16](maintainers/releasing.md#verify-sqlite-upgrades)
+  with the published wheel on both Python versions. Keep the Turnspan 15
+  database upgrade check.
+- Require OpenAI Python `3.72.0` or later in the 3.x series. Test
+  [HTTP retries](guides/troubleshoot.md#decide-whether-to-repeat-an-action)
+  separately from the final turn outcome in both delivery modes.
+- Raise the FastAPI minimum to `0.168.2` and the OpenTelemetry API minimum
+  to `1.46.2` in their respective extras. Use Uvicorn `0.58.0` for the demo
+  and browser checks.
+- Refresh the lockfile to urllib3 `2.8.1`, PyYAML `6.0.5`, sse-starlette
+  `4.0.1`, platformdirs `4.15.1`, jiter `0.20.1` and python-multipart `0.0.36`.
+- Use uv `0.13.17` in CI and release checks. Update the Pages artifact
+  upload action to `5.0.1`.
+- Check the Agents SDK revision in the wheel and both installed environments.
+  Exercise input checks, handoffs, restored approvals, tool history and parallel
+  streams in the focused SDK tests.
+
+### Documentation
+
+- Include GPT-6.1 Terra for visual reasoning in the [model picker example](guides/let-users-pick-tools-and-models.md#configure-the-model-picker-in-the-composer).
+  The model demo still defaults to GPT-6.2 Sol.
+- Redesign the manual overview and navigation. Build the manual with
+  PyMdown Extensions 14.0, Zensical `0.1.7` and Zensical UI `0.0.46` for
+  improved keyboard access to mobile navigation and search.
+
 ## Turnspan 16 (`1.6.6+turnspan.16`)
 
 Turnspan 16 saves the final reply and the agent's history together. It checks

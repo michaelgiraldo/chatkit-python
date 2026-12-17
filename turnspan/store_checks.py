@@ -778,6 +778,7 @@ async def check_approval_store[TContext](
                 parent,
                 {review_id: True},
                 fresh(other_context),
+                expected_checkpoint=checkpoint,
                 next_turn_id=str(uuid4()),
             )
         except NotFoundError:
@@ -786,12 +787,34 @@ async def check_approval_store[TContext](
             raise AssertionError("Another owner can claim the approval")
         try:
             await peer.claim_approval(
-                thread.id, parent, {}, new_context(), next_turn_id=str(uuid4())
+                thread.id,
+                parent,
+                {},
+                new_context(),
+                expected_checkpoint=checkpoint,
+                next_turn_id=str(uuid4()),
             )
         except InvalidOperationError:
             pass
         else:
             raise AssertionError("Missing decisions must leave the approval unclaimed")
+
+        # The outstanding review can change while the server checks the SDK
+        # state. A replay-only claim cannot create a receipt, either.
+        for stale in (None, checkpoint.model_copy(update={"payload": "changed"})):
+            try:
+                await peer.claim_approval(
+                    thread.id,
+                    parent,
+                    {review_id: True},
+                    new_context(),
+                    expected_checkpoint=stale,
+                    next_turn_id=str(uuid4()),
+                )
+            except ConflictError:
+                pass
+            else:
+                raise AssertionError("An unverified checkpoint was claimed")
 
         async def claim(backend: ApprovalThreadStore[TContext], decision: bool):
             return await backend.claim_approval(
@@ -799,6 +822,7 @@ async def check_approval_store[TContext](
                 parent,
                 {review_id: decision},
                 new_context(),
+                expected_checkpoint=checkpoint,
                 next_turn_id=str(uuid4()),
             )
 

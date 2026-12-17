@@ -16,6 +16,12 @@ Run `make dependency-check` with the version of uv used in CI. It checks
 direct minimums against `uv.lock`, previews compatible upgrades, shows newer
 direct releases and checks for known vulnerabilities without changing the lockfile.
 
+The wheel checks compare the base requirements in `pyproject.toml` with the
+wheel metadata. When the Agents SDK comes from Git, both installed environments
+must report the commit the wheel requires. Check the revision in both rows
+of the release notes. Include any special installation steps in the
+[changelog](../release.md) so they appear in the generated notes.
+
 Review the changelog and test the candidate before adopting an upgrade.
 Set each direct dependency's minimum in `pyproject.toml` to the tested
 version. Update every declaration, including extras and development
@@ -54,9 +60,10 @@ requirement against the lockfile independently, even when multiple extras
 use the same package. It then tests the runtime minimums with all extras
 together and treats deprecation warnings as errors.
 
-Use `make sdk-check AGENTS_VERSION=VERSION` to test a candidate SDK against
+Use `make sdk-check AGENTS_VERSION=VERSION` to test a published SDK against
 streaming, handoffs, model history, retries and approvals. Add `FULL=1`
-for the complete suite.
+for the complete suite. To keep the locked Agents revision while testing
+the OpenAI client, pass only `OPENAI_VERSION=VERSION`.
 
 ### Preview the release manual
 
@@ -82,16 +89,32 @@ Ctrl+C. Only the separate `build/stable-docs/` directory goes to Pages.
 
 ### Verify SQLite upgrades
 
-Candidate and release checks download the published Turnspan 15 wheel and
-verify its SHA-256 before installation. On each Python version, a separate
-process uses that wheel to create a disposable schema 2 database. The
-candidate opens it and checks schema 3, database integrity and user
-isolation. It retries an earlier message with private tool history and
-resumes pending and accepted approvals in both delivery modes.
+Candidate and release checks verify the SHA-256 of each historical wheel
+before installing it. On each supported Python version, separate processes
+create disposable SQLite databases with the published wheels. The installed
+candidate then opens each database.
 
-Keep the schema 2 writer and digest pinned in `scripts/check-release.py`
-when updating `stable-release.toml`. A future schema change needs a new
-upgrade case. Rehearse each app's [database upgrade](../migrations/15-to-16.md#upgrade-a-sqlite-database)
+| Writer | What the candidate must prove |
+| --- | --- |
+| Turnspan 15 | Upgrade schema 2 to 3, check integrity and user isolation, retry a message with private tool history and resume waiting and accepted approvals. |
+| Turnspan 16 approvals | Restore guarded reviews on schema 3, block incomplete checks, preserve receipts when a local tool is missing and run the approved tool once after restoration. |
+| Turnspan 16 browser tools | Resume waiting and accepted callbacks in all four memory combinations. Verify that the browser and server results each appear once in the next local replay. |
+
+The Turnspan 16 writer uses the released Agents SDK 0.27.0 and OpenAI
+Python 3.68.0. This reproduces checkpoints saved after a cancelled parallel
+check. Eight cases cover both delivery modes, waiting and accepted reviews,
+and successful and cancelled checks. The candidate uses the opposite default
+delivery mode to verify that the saved policy wins.
+
+Eight separate callback cases switch the new worker's callback default,
+check the original response ID or local history, and repeat the same
+submission to verify that the model runs only once.
+
+Keep both writers, their digests and the historical SDK pins in
+`scripts/check-release.py` when updating `stable-release.toml`.
+Add a migration case when persisted behavior changes, even if the database
+schema stays the same. Check [custom approval stores](../migrations/16-to-17.md#port-a-custom-approval-store)
+separately. Rehearse each app's [database upgrade](../migrations/15-to-16.md#upgrade-a-sqlite-database)
 on a backup before deploying.
 
 ## Verify the merged commit
@@ -111,10 +134,10 @@ gh workflow run turnspan-release.yml --repo michaelgiraldo/chatkit-python \
 
 The workflow builds one wheel from the verified commit and tests it on both
 Python versions. Checks include imports, app routes, attachments, browser
-tools, saved approvals and recovery after a restart. The Turnspan 16
+tools, saved approvals and recovery after a restart. The test
 consumer also installs the `opentelemetry` extra to test span events and
 simulates failures in storage, agent execution and HTTP delivery. The
-public FastAPI and SQLite install command stays the same. The Chromium tests
+public install command enables FastAPI and SQLite. The Chromium tests
 also match the error reference shown to a visitor with the response header
 and application report. If the release tag already points to a different
 commit, prepare a new version and verify its merged commit.
