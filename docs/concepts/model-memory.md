@@ -78,9 +78,17 @@ An [approval checkpoint](../guides/tool-approvals.md) saves one paused SDK run.
 The app authorizes the reviewer before the server accepts a decision. A new
 server instance can restore the run and save the completed exchange with its
 tool result.
-A browser tool callback supplies data to its original invocation. Its public
-item carries display information. Private state accounts for function calls,
-sibling tool results and the originating exchange when the callback resumes.
+
+When a browser tool pauses a run, Turnspan saves the in-progress exchange
+once in the private invocation. Earlier completed exchanges stay in the
+thread's model history. The browser's answer fills in one tool result. If
+another tool ran in the same step, its result stays in the exchange. Even
+several browser calls in a row count as one exchange for `max_exchanges`
+when the reply completes.
+
+The [callback setting](../guides/update-client-during-response.md#build-the-next-model-request)
+controls how Turnspan resumes that exchange. Saving a smaller callback record
+does not reduce the context sent to the model during local replay.
 
 A turn can publish private history only while it owns the thread. Rejected
 candidate output and unfinished runs stay outside subsequent model inputs.

@@ -12,7 +12,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 from urllib.request import urlopen
@@ -63,6 +63,7 @@ GUARDED_APPROVALS = Migration(
     # Reproduce the saved state from before the SDK's parallel input fix.
     ("openai==3.68.0", "openai-agents==0.27.0"),
 )
+BROWSER_CALLBACKS = replace(GUARDED_APPROVALS, module="tests.migrate_callbacks")
 CONSUMER_CHECK = """
 import json
 import platform
@@ -189,7 +190,9 @@ def check_consumer(
     if (source / "turnspan").is_dir():
         tests = (
             *tests,
+            "tests/test_agent_input.py",
             "tests/test_native_history.py",
+            "tests/test_callback_history.py",
             "tests/test_guarded_approvals.py",
             "tests/test_approval_recovery.py",
             "tests/test_approval_tools.py",
@@ -581,6 +584,9 @@ def check_supported_installs(
     # Run during development before the version bump, and require it from 17 on.
     if release >= 17 or (source / "tests/migrate_approvals.py").is_file():
         migrations[GUARDED_APPROVALS] = migration_wheel(scratch, GUARDED_APPROVALS)
+        # Independent SQLite databases, one verified Turnspan 16 download.
+        if release >= 17 or (source / "tests/migrate_callbacks.py").is_file():
+            migrations[BROWSER_CALLBACKS] = migrations[GUARDED_APPROVALS]
     return [
         check_consumer(
             source,

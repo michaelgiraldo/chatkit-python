@@ -199,23 +199,38 @@ agent. Keep the provider call ID and native continuation in the authorized store
 | Turnspan `turn.id` | Identifies the server execution that owns writes for the thread. |
 | Provider `invocation.call_id` | Associates a function output with its model tool call. |
 
+If you implement a model provider, give each function call a distinct
+`call_id`. During local replay the Agents SDK can keep only the latest
+output when different calls reuse an ID.
+
 The browser item carries its name, arguments, status, and output. Send only
 display-safe arguments. Treat callback output as untrusted input, including
 when it names a resource that another tool will access.
 
 ### Build the next model request
 
-With local history, Turnspan restores the native input at the exact browser
-tool call, preserves sibling tool outputs, and inserts the browser result
-with the matching provider call ID. The visible thread supplies the UI
-history on reload.
+Choose [`memory`](../concepts/model-memory.md) for new messages and
+`client_tool_continuation` for the browser's answer. Both default to
+`"local"`. The last column shows what Turnspan sends when the browser replies.
 
-For eligible Responses agents that use provider storage, configure
-`client_tool_continuation="responses"` on the server. Turnspan enables response
-storage and sends the recorded response ID with the new tool output. This
-setting controls callbacks. [`memory="responses"`](../concepts/model-memory.md)
-controls ordinary messages. Output guardrails require both settings to use
-local history. Reviewed text delivery cannot issue or resume browser tools.
+| `memory` | `client_tool_continuation` | New message with a saved parent | Browser reply |
+| --- | --- | --- | --- |
+| `local` | `local` | Local history and new input | Local history and the resumed exchange |
+| `local` | `responses` | Local history and new input | Response ID and tool outputs |
+| `responses` | `local` | Parent response ID and new input | Local history and the resumed exchange |
+| `responses` | `responses` | Parent response ID and new input | Response ID and tool outputs |
+
+For example, if a server lookup and a browser selection ran together, the
+resumed exchange includes both results. With Responses continuation, Turnspan
+sends just those outputs with the ID of the response that requested them.
+The saved invocation determines how to resume, even if a new worker has a
+different callback default. Keep a compatible model and storage policy until
+pending Responses callbacks finish. An incompatible worker fails the turn
+before calling the model.
+
+Either `"responses"` setting enables provider storage and requires a compatible
+Responses agent. Output guardrails require both settings to use local history.
+Reviewed text delivery cannot issue or resume browser tools.
 
 ### Know when a callback can complete
 

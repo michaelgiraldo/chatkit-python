@@ -90,18 +90,23 @@ Ctrl+C. Only the separate `build/stable-docs/` directory goes to Pages.
 Candidate and release checks verify the SHA-256 of each historical wheel
 before installing it. On each supported Python version, separate processes
 create disposable SQLite databases with the published wheels. The installed
-candidate then opens both databases.
+candidate then opens each database.
 
 | Writer | What the candidate must prove |
 | --- | --- |
 | Turnspan 15 | Upgrade schema 2 to 3, check integrity and user isolation, retry a message with private tool history and resume waiting and accepted approvals. |
-| Turnspan 16 | Restore guarded reviews on schema 3, block incomplete checks, preserve receipts when a local tool is missing and run the approved tool once after restoration. |
+| Turnspan 16 approvals | Restore guarded reviews on schema 3, block incomplete checks, preserve receipts when a local tool is missing and run the approved tool once after restoration. |
+| Turnspan 16 browser tools | Resume waiting and accepted callbacks in all four memory combinations. Verify that the browser and server results each appear once in the next local replay. |
 
 The Turnspan 16 writer uses the released Agents SDK 0.27.0 and OpenAI
 Python 3.68.0. This reproduces checkpoints saved after a cancelled parallel
 check. Eight cases cover both delivery modes, waiting and accepted reviews,
 and successful and cancelled checks. The candidate uses the opposite default
 delivery mode to verify that the saved policy wins.
+
+Eight separate callback cases switch the new worker's callback default,
+check the original response ID or local history, and repeat the same
+submission to verify that the model runs only once.
 
 Keep both writers, their digests and the historical SDK pins in
 `scripts/check-release.py` when updating `stable-release.toml`.

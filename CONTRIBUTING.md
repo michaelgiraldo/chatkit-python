@@ -59,9 +59,9 @@ and local links. Choose additional checks based on what changed.
 - `make wheel-check` checks imports, types and extras in a wheel built
   from the working tree.
 - `make candidate-check` also tests the installed app, the
-  [Turnspan 15 database upgrade](tests/migrate_sqlite.py) and
-  [Turnspan 16 approval recovery](tests/migrate_approvals.py) on Python
-  3.14 and 3.15.
+  [Turnspan 15 database upgrade](tests/migrate_sqlite.py), and Turnspan 16
+  recovery for [approvals](tests/migrate_approvals.py) and
+  [browser callbacks](tests/migrate_callbacks.py) on Python 3.14 and 3.15.
 - Run `make browser-install` once to install Chromium. Use `make browser-check`
   to test the installed app from the working tree or `make release-check`
   to verify the wheel built from committed `HEAD` in Chromium.
@@ -124,7 +124,8 @@ and [event delivery](turnspan/_turn_events.py).
   Test [visibility](tests/test_visible_history.py) and [paging](tests/test_server_history.py).
 - **A follow-up forgets a tool result.**
   Check the [agent runtime](turnspan/_agent_runtime.py) and [model history](turnspan/memory.py).
-  Test [native history](tests/test_native_history.py) and [handoffs](tests/test_model_handoffs.py).
+  Test [native history](tests/test_native_history.py),
+  [browser callbacks](tests/test_callback_history.py) and [handoffs](tests/test_model_handoffs.py).
 - **A retry selects the wrong message or loses later replies.**
   Check the [store contract](turnspan/store.py) and [SQLite](turnspan/sqlite.py).
   Test [retry admission](tests/test_retry_admission.py) and [ordering](tests/test_turn_order.py).

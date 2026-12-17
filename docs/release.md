@@ -24,6 +24,13 @@ publishes to PyPI.
   keyword in `claim_approval`. Follow the [Turnspan 16 to 17 migration
   guide](migrations/16-to-17.md) before updating workers with pending reviews.
 
+### Browser tools
+
+- Save the current exchange once per browser callback. Local replay reuses
+  the thread's history. Responses continuation selects the pending tool
+  outputs from that exchange. [Resume Turnspan 16 callbacks](migrations/16-to-17.md#resume-browser-tools)
+  after stopping older workers.
+
 ### Streaming
 
 - Report [where an agent run failed](guides/troubleshoot.md#investigate-by-operation)
@@ -37,7 +44,7 @@ publishes to PyPI.
 
 ### Dependencies and checks
 
-- Test [approval recovery from Turnspan 16](maintainers/releasing.md#verify-sqlite-upgrades)
+- Test [approval and callback recovery from Turnspan 16](maintainers/releasing.md#verify-sqlite-upgrades)
   with the published wheel on both Python versions. Keep the Turnspan 15
   database upgrade check.
 - Require OpenAI Python `3.72.0` or later in the 3.x series. Test

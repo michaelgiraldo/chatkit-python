@@ -140,8 +140,10 @@ or structured input can use `ThreadStore` directly.
 Keep the browser's `ClientToolCallItem` in the transcript and the
 `ClientToolInvocation` in private storage, keyed by the same authenticated
 owner, thread, and item ID. The private record holds the original turn ID,
-provider call ID, and any native model data. Apply your application's
-model-history access and retention rules to that record.
+provider call ID, and any native model data. Round-trip the complete
+`model_continuation`, including its `exchange`. Treat the versioned payload
+as opaque. Apply your application's model-history access and retention
+rules to that record.
 
 - In `register_client_tool_call`, verify the originating turn is current
   and running, then insert both records and the pending status in one
