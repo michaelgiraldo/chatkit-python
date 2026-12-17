@@ -124,7 +124,7 @@ async def check_browser(database: Path, page: Page) -> None:
             lambda res: (
                 res.url == f"{url}/chatkit"
                 and res.request.method == "POST"
-                and res.request.post_data_json.get("type")
+                and (res.request.post_data_json or {}).get("type")
                 == "threads.add_client_tool_output"
             )
         ) as response:
@@ -133,6 +133,7 @@ async def check_browser(database: Path, page: Page) -> None:
         assert saved.ok
         await saved.finished()
         callback = saved.request.post_data_json
+        assert callback is not None
         assert callback["params"]["result"]["output"] == {"color": "cobalt"}
         await expect(chat.get_by_text("Selection saved.", exact=True)).to_be_visible()
         await send("Summarize it")
@@ -166,7 +167,8 @@ async def check_browser(database: Path, page: Page) -> None:
             lambda res: (
                 res.url == f"{url}/chatkit"
                 and res.request.method == "POST"
-                and res.request.post_data_json.get("type") == "threads.retry_after_item"
+                and (res.request.post_data_json or {}).get("type")
+                == "threads.retry_after_item"
             )
         ) as response:
             await original_reply.get_by_role(
@@ -324,15 +326,14 @@ async def _delete_thread(
         lambda r: (
             r.url == f"{base_url}/chatkit"
             and r.request.method == "POST"
-            and r.request.post_data_json.get("type") == "threads.delete"
+            and (r.request.post_data_json or {}).get("type") == "threads.delete"
         )
     ) as response:
         await dialog.get_by_role("button", name="Delete", exact=True).click()
     deleted = await response.value
-    assert (
-        deleted.ok
-        and deleted.request.post_data_json["params"]["thread_id"] == thread_id
-    )
+    deletion = deleted.request.post_data_json
+    assert deleted.ok and deletion is not None
+    assert deletion["params"]["thread_id"] == thread_id
     await deleted.finished()
     assert counts() == dict.fromkeys(tables, 0)
     await page.goto(base_url)
@@ -370,7 +371,8 @@ async def check_browser_error(database: Path, page: Page) -> None:
             lambda response: (
                 response.url == f"{url}/chatkit"
                 and response.request.method == "POST"
-                and response.request.post_data_json.get("type") == "threads.create"
+                and (response.request.post_data_json or {}).get("type")
+                == "threads.create"
             )
         ) as pending:
             await composer.press("Enter")

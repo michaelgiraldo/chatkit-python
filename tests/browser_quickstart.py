@@ -68,7 +68,7 @@ async def _check_browser(database: Path) -> None:
                 lambda response: (
                     response.url == f"{url}/chatkit"
                     and response.request.method == "POST"
-                    and response.request.post_data_json.get("type")
+                    and (response.request.post_data_json or {}).get("type")
                     == "threads.custom_action"
                 )
             ) as saved_response:
