@@ -50,6 +50,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 import pytest
+from packaging.requirements import Requirement
 
 expected_python, expected_version, expected_url, extras, migration_db, smoke_modules, *tests = sys.argv[1:]
 python = platform.python_version()
@@ -65,13 +66,22 @@ if package.version != expected_version or not same_source:
     raise SystemExit(
         f"Unexpected Turnspan install: {package.version} from {direct_url.get('url')}"
     )
+requirements = list(map(Requirement, package.requires or ()))
+agents = distribution("openai-agents")
+agents_version = agents.version
+agents_url, = [req.url for req in requirements if req.name == "openai-agents"]
+if agents_url:
+    origin = agents.origin
+    vcs = getattr(origin, "vcs_info", None)
+    if not vcs or vcs.vcs != "git" or f"git+{origin.url}@{vcs.commit_id}" != agents_url:
+        raise SystemExit(f"Installed Agents SDK does not match the wheel pin {agents_url}")
+    agents_version += f" @ {vcs.commit_id}"
+    print(f"Verified Agents SDK {agents_version}", flush=True)
 if "opentelemetry" in extras.split(","):
     # Other packages can pull in the tracing API. Verify the wheel's own
     # contract instead of inferring optionality from an import succeeding.
-    from packaging.requirements import Requirement
-
     telemetry = [
-        requirement for requirement in map(Requirement, package.requires or ())
+        requirement for requirement in requirements
         if requirement.name == "opentelemetry-api"
     ]
     if (
@@ -90,7 +100,7 @@ for module in filter(None, smoke_modules.split(",")):
 Path("consumer-versions.json").write_text(json.dumps({
     "python": python,
     "openai": version("openai"),
-    "openai-agents": version("openai-agents"),
+    "openai-agents": agents_version,
 }), encoding="utf-8")
 raise SystemExit(pytest.main([
     "-q", "-p", "no:cacheprovider", "--import-mode=importlib",

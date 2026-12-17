@@ -2,9 +2,10 @@
 
 import os
 import platform
+import re
 import sys
 import tomllib
-from importlib.metadata import version
+from importlib.metadata import distribution
 from pathlib import Path
 
 SDK_TESTS = [
@@ -30,18 +31,40 @@ SDK_TESTS = [
 ]
 
 
+def git_pins(packages: list[dict]) -> dict[str, str]:
+    """Keep Git sources distinct from index releases with the same version."""
+    pins = {}
+    for package in packages:
+        if url := package.get("source", {}).get("git"):
+            name = package["name"]
+            match = re.fullmatch(r"(https://[^?#]+)\?rev=([0-9a-f]{40})#\2", url)
+            if not match or name in pins:
+                sys.exit(f"Expected one immutable Git revision for {name} in uv.lock.")
+            pins[name] = f"{name} @ git+{match[1]}@{match[2]}"
+    return pins
+
+
+def verify_pin(pin: str) -> None:
+    from packaging.requirements import Requirement
+
+    requirement = Requirement(pin)
+    package = distribution(requirement.name)
+    origin = package.origin
+    vcs = getattr(origin, "vcs_info", None)
+    url = None
+    if origin is not None and vcs is not None and vcs.vcs == "git":
+        url = f"git+{origin.url}@{vcs.commit_id}"
+    if requirement.url != url or package.version not in requirement.specifier:
+        sys.exit(f"Expected {pin}, found {package.version} from {url or 'index'}")
+    print(f"{requirement.name} {package.version} {url or ''}".rstrip(), flush=True)
+
+
 def run_tests(pins: list[str], *, full: bool) -> None:
-    # These dependencies are available inside the candidate environment.
     import pytest
-    from packaging.version import Version
 
     print(f"Python {platform.python_version()}", flush=True)
     for pin in pins:
-        name, expected = pin.split("==")
-        actual = version(name)
-        print(f"{name} {actual}", flush=True)
-        if Version(actual) != Version(expected):
-            sys.exit(f"Expected {name} {expected}, found {actual}")
+        verify_pin(pin)
     tests = ["tests"] if full else SDK_TESTS
     sys.exit(pytest.main(["-W", "error::DeprecationWarning", *tests]))
 
@@ -51,10 +74,11 @@ def sdk_pins(openai: str, agents: str) -> list[str]:
         sys.exit("Pass OPENAI_VERSION or AGENTS_VERSION to make sdk-check.")
     with Path("uv.lock").open("rb") as lock:
         packages = tomllib.load(lock)["package"]
-    locked = {package["name"]: package["version"] for package in packages}
+    locked = {p["name"]: f"{p['name']}=={p['version']}" for p in packages}
+    locked.update(git_pins(packages))
     return [
-        f"openai=={openai or locked['openai']}",
-        f"openai-agents=={agents or locked['openai-agents']}",
+        f"openai=={openai}" if openai else locked["openai"],
+        f"openai-agents=={agents}" if agents else locked["openai-agents"],
     ]
 
 
@@ -89,6 +113,7 @@ def checked_minimums() -> list[str]:
         config = tomllib.load(manifest)
     with Path("uv.lock").open("rb") as lock:
         packages = tomllib.load(lock)["package"]
+    sources = git_pins(packages)
     locked: dict[str, set[Version]] = {}
     for package in packages:
         if "version" in package:
@@ -114,6 +139,14 @@ def checked_minimums() -> list[str]:
                 errors.append(
                     f"{section}: expected one locked version for {name}, found {len(versions)}"
                 )
+                continue
+            if requirement.url or name in sources:
+                pin = f"{name} @ {requirement.url}"
+                if pin != sources.get(name):
+                    errors.append(
+                        f"{section}: Git source for {name} must match uv.lock"
+                    )
+                pins[name] = pin
                 continue
             (version,) = versions
             if version not in requirement.specifier or not any(

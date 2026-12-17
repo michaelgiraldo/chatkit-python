@@ -7,7 +7,7 @@ requires-python = ">=3.14"
 dependencies = [
   "pydantic>=2.14.4,<3",
   "openai>=3.72.0,<4",
-  "openai-agents>=0.27.0,<0.28",
+  "openai-agents @ git+https://github.com/openai/openai-agents-python.git@459fa525129d34dbfebe025669888b609bea59de",
 ]
 
 [project.urls]

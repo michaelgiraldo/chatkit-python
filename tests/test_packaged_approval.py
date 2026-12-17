@@ -1,6 +1,5 @@
 import json
 from collections.abc import Iterator
-from importlib.metadata import version
 from pathlib import Path
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
@@ -307,11 +306,6 @@ async def test_nested_review_separates_reused_provider_call_ids(
         await restarted.continue_approval(thread, receipt.turn_id, requester)
     assert executed == [approved]
     assert sorted(branch for branch, _ in invocations) == ["left", "right"]
-    # SDK 0.27.0 loses both outer invocations on JSON restore (openai-agents-python#6657).
-    if version("openai-agents") == "0.27.0" and all(
-        invocation is None for _, invocation in invocations
-    ):
-        return
     for branch, invocation in invocations:
         assert invocation is not None
         assert invocation.tool_name == branch
