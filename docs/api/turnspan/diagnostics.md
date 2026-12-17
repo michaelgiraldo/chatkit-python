@@ -46,7 +46,9 @@ calls a model and that call times out, the outer run reports
 `agent_input_guardrail`. The same rule applies to `agent_output_guardrail`.
 These failed checks use `agent.execution_failed`. A check that deliberately
 rejects the run uses `agent_guardrail` with `agent.guardrail_rejected`.
-When the source is unclear, Turnspan keeps `run_agent`.
+When the source is unclear, Turnspan keeps `run_agent`. For example, an
+app hook can raise `ModelTimeoutError` before a model request is sent.
+Use the stage to group failures and the exception type to investigate them.
 
 ## Interpret completion
 

@@ -184,8 +184,11 @@ _TRIPWIRES = (
 )
 
 
-def _sdk_failure_stage(error: Exception, reported: str | None) -> Stage | None:
+def _sdk_failure_stage(
+    error: Exception, stream: RunResultStreaming | None
+) -> Stage | None:
     # Use the outer run's operation even if a nested model timed out in a check.
+    reported = stream.failure_stage if stream is not None else None
     if reported == "model":
         return Stage.AGENT_MODEL
     if reported == "input_guardrail":
@@ -205,7 +208,11 @@ def _sdk_failure_stage(error: Exception, reported: str | None) -> Stage | None:
         return Stage.AGENT_GUARDRAIL
     if isinstance(error, (ToolTimeoutError, MCPToolCancellationError)):
         return Stage.AGENT_TOOL
-    if isinstance(error, (ModelBehaviorError, ModelRefusalError, ModelTimeoutError)):
+    # A stream with no reported stage may have failed in a hook before the
+    # first model call. Only infer a model failure outside the event reader.
+    if stream is None and isinstance(
+        error, (ModelBehaviorError, ModelRefusalError, ModelTimeoutError)
+    ):
         return Stage.AGENT_MODEL
     if isinstance(error, _TRIPWIRES):
         # A hook can re-raise a previous rejection. Keep the output private
@@ -222,9 +229,7 @@ def sdk_call(*, stream: RunResultStreaming | None = None) -> Iterator[None]:
     except StopAsyncIteration:
         raise
     except Exception as error:
-        stage = _sdk_failure_stage(
-            error, stream.failure_stage if stream is not None else None
-        )
+        stage = _sdk_failure_stage(error, stream)
         if stage is None:
             raise
         with failure_stage(stage):

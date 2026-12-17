@@ -13,6 +13,7 @@ from agents import (
     AgentHooks,
     GuardrailFunctionOutput,
     InputGuardrailTripwireTriggered,
+    ModelBehaviorError,
     ModelRefusalError,
     ModelSettings,
     ModelTimeoutError,
@@ -125,6 +126,9 @@ async def test_provider_retry_and_stream_handoff_do_not_finish_the_turn(
         ("tool", Stage.AGENT_TOOL, FailureCode.TOOL, "ToolTimeoutError"),
         ("raw_timeout", Stage.AGENT_MODEL, FailureCode.MODEL, "TimeoutError"),
         ("hook", Stage.RUN_AGENT, FailureCode.AGENT, "TimeoutError"),
+        ("hook_timeout", Stage.RUN_AGENT, FailureCode.AGENT, "ModelTimeoutError"),
+        ("hook_refusal", Stage.RUN_AGENT, FailureCode.AGENT, "ModelRefusalError"),
+        ("hook_behavior", Stage.RUN_AGENT, FailureCode.AGENT, "ModelBehaviorError"),
         ("cancelled", Stage.RUN_AGENT, FailureCode.AGENT, "CancelledError"),
     ],
 )
@@ -139,6 +143,12 @@ async def test_classify_only_explicit_sdk_failures(
 ):
     class FailingHook(AgentHooks):
         async def on_start(self, context, agent) -> None:
+            if fault == "hook_timeout":
+                raise ModelTimeoutError(1)
+            if fault == "hook_refusal":
+                raise ModelRefusalError("private refusal")
+            if fault == "hook_behavior":
+                raise ModelBehaviorError("private detail")
             raise TimeoutError("private callback timeout")
 
     @function_tool(timeout=0.01, timeout_behavior="raise_exception")
@@ -167,7 +177,7 @@ async def test_classify_only_explicit_sdk_failures(
             name="Example",
             model=model,
             model_settings=ModelSettings(timeout=0.01 if fault == "model" else None),
-            hooks=FailingHook() if fault == "hook" else None,
+            hooks=FailingHook() if fault.startswith("hook") else None,
             tools=[private_operation],
             output_guardrails=[allow_text],
         ),
@@ -182,6 +192,8 @@ async def test_classify_only_explicit_sdk_failures(
         events = await run(stream, TurnState.FAILED)
     (error,) = [event for event in events if isinstance(event, ErrorEvent)]
     (report,) = reports
+    if fault.startswith("hook"):
+        assert not model.calls
     assert report.stage is stage and report.code is code
     assert report.exception_type == exception_type
     assert report.recovery is Recovery.VERIFY and not error.allow_retry
@@ -206,7 +218,7 @@ async def test_agent_cleanup_links_to_original_failure(
             raise OSError("private close failure")
 
     result = Mock(spec=RunResultStreaming)
-    result.failure_stage = "output_guardrail" if fail_on_open else None
+    result.failure_stage = "output_guardrail" if fail_on_open else "model"
     result.is_complete = False
     expected = {Stage.CANCEL_AGENT_RUN}
     if fail_on_open:
