@@ -110,20 +110,27 @@ class ApprovalInputs:
 
         _verify_results(required, state["input_guardrail_results"])
         for entry in children:
-            child = self._child(owner, entry["tool"]["name"])
+            child = self._child(owner, entry["tool"])
             policy.append(child._verified_policy(entry["agent_run_state"]))
         return policy
 
-    def _child(self, owner: Agent, tool_name: str) -> ApprovalInputs:
-        # Agents 0.27 exposes neither the child agent nor its RunConfig on
-        # the public interruption. Keep that SDK-specific lookup here. Unknown
-        # or ambiguous bindings cannot establish which checks were required.
+    def _child(self, owner: Agent, metadata: dict[str, Any]) -> ApprovalInputs:
+        # Bare and namespaced tools can share a name. A saved namespace must
+        # still identify exactly one delegate on the worker that resumes it.
+        name = metadata["name"]
+        namespace = metadata.get("namespace")
+        qualified = metadata.get("qualifiedName", name)
+        if qualified != (name if namespace is None else f"{namespace}.{name}"):
+            raise ApprovalError("The saved tool namespace does not match its name.")
         tools = [
             tool
             for tool in owner.tools
-            if isinstance(tool, FunctionTool) and tool.name == tool_name
+            if isinstance(tool, FunctionTool)
+            and tool.name == name
+            and tool.qualified_name == qualified
         ]
         if len(tools) == 1:
+            # The public interruption exposes neither the child nor its RunConfig.
             child = getattr(tools[0], "_agent_instance", None)
             resolve = getattr(tools[0], "_resolve_agent_tool_run_config", None)
             if isinstance(child, Agent) and callable(resolve):

@@ -9,6 +9,7 @@ import pytest
 from agents import (
     Agent,
     AgentToolInvocation,
+    FunctionTool,
     GuardrailFunctionOutput,
     ModelSettings,
     OpenAIResponsesModel,
@@ -18,13 +19,19 @@ from agents import (
     RunResultStreaming,
     function_tool,
     output_guardrail,
+    tool_namespace,
 )
 from agents.testing import ScriptedModel, assistant_message, function_call
 
 from tests._types import RequestContext
 from tests.helpers.provider import client_tool_stream, mock_client, responses_stream
 from turnspan.agents import AgentContext
-from turnspan.errors import ConflictError, InvalidOperationError, NotFoundError
+from turnspan.errors import (
+    ApprovalError,
+    ConflictError,
+    InvalidOperationError,
+    NotFoundError,
+)
 from turnspan.events import ThreadItemDoneEvent, ThreadItemUpdatedEvent
 from turnspan.models import (
     AssistantMessageItem,
@@ -180,8 +187,12 @@ async def test_packaged_approval_survives_lost_response_and_reopen(
 
 @pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
 @pytest.mark.parametrize("approved", ["left", "right"])
+@pytest.mark.parametrize("namespaced", [False, True], ids=["bare", "namespaced"])
 async def test_nested_review_separates_reused_provider_call_ids(
-    tmp_path: Path, delivery: Literal["streaming", "reviewed_text"], approved: str
+    tmp_path: Path,
+    delivery: Literal["streaming", "reviewed_text"],
+    approved: str,
+    namespaced: bool,
 ):
     database = tmp_path / "nested.sqlite3"
     requester = RequestContext(user_id="approval-owner")
@@ -206,9 +217,11 @@ async def test_nested_review_separates_reused_provider_call_ids(
     ) -> GuardrailFunctionOutput:
         return GuardrailFunctionOutput(output_info=None, tripwire_triggered=False)
 
-    def reopen(*, resuming: bool) -> Server[RequestContext]:
-        def child(branch: str) -> Agent[AgentContext[RequestContext]]:
-            return Agent(
+    def reopen(
+        *, resuming: bool, branches: tuple[str, ...] = ("left", "right")
+    ) -> Server[RequestContext]:
+        def delegate(branch: str) -> FunctionTool:
+            child = Agent[AgentContext[RequestContext]](
                 name=branch,
                 tools=[record],
                 model=ScriptedModel(
@@ -219,24 +232,28 @@ async def test_nested_review_separates_reused_provider_call_ids(
                     ]
                 ),
             )
+            tool = child.as_tool(
+                tool_name="delegate" if namespaced else branch,
+                tool_description=f"Run the {branch} branch.",
+                custom_output_extractor=extract,
+            )
+            if namespaced:
+                return tool_namespace(name=branch, description=branch, tools=[tool])[0]
+            return tool
 
         agent = Agent[AgentContext[RequestContext]](
             name="Approval router",
-            tools=[
-                child(branch).as_tool(
-                    tool_name=branch,
-                    tool_description=f"Run the {branch} branch.",
-                    custom_output_extractor=extract,
-                )
-                for branch in ("left", "right")
-            ],
+            tools=[delegate(branch) for branch in branches],
             model=ScriptedModel(
                 [[assistant_message("Both reviews processed")]]
                 if resuming
                 else [
                     [
                         function_call(
-                            branch, {"input": branch}, call_id=f"delegate-{branch}"
+                            "delegate" if namespaced else branch,
+                            {"input": branch},
+                            call_id=f"delegate-{branch}",
+                            namespace=branch if namespaced else None,
                         )
                         for branch in ("left", "right")
                     ]
@@ -271,6 +288,16 @@ async def test_nested_review_separates_reused_provider_call_ids(
     assert executed == []
 
     thread, parent = original.thread_id, original.turn_id
+    if namespaced:
+        # A different namespace cannot stand in for a missing or ambiguous route.
+        for branches in (("right",), ("left", "left", "right")):
+            changed = reopen(resuming=True, branches=branches)
+            summarize = Mock(return_value="unused")
+            with pytest.raises(ApprovalError):
+                await changed.pending_reviews(
+                    thread, parent, requester, summarize=summarize
+                )
+            summarize.assert_not_called()
     reviewer = reopen(resuming=True)
     reviews = await reviewer.pending_reviews(
         thread, parent, requester, summarize=lambda call: call.agent_name
@@ -308,7 +335,7 @@ async def test_nested_review_separates_reused_provider_call_ids(
     assert sorted(branch for branch, _ in invocations) == ["left", "right"]
     for branch, invocation in invocations:
         assert invocation is not None
-        assert invocation.tool_name == branch
+        assert invocation.tool_name == ("delegate" if namespaced else branch)
         assert invocation.tool_call_id == f"delegate-{branch}"
         assert json.loads(invocation.tool_arguments) == {"input": branch}
 
