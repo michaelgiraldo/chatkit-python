@@ -609,7 +609,7 @@ async def test_client_tool_handoff_uses_invocation_id_and_survives_reload(
             assert invocation.call_id == f"call_client_read_{turn}"
             assert invocation.model_continuation is not None
             assert invocation.model_continuation.adapter == "openai.responses"
-            assert invocation.model_continuation.version == 1
+            assert invocation.model_continuation.version == 2
             pending_items.append(pending)
             expected_arguments = {"item_id": pending.id, "input": browser_arguments}
             assert pending.arguments == browser_arguments

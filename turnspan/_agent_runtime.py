@@ -17,17 +17,15 @@ from agents import (
 from openai.types.responses import ResponseInputItemParam
 
 from ._agent_checkpoints import restore_approval_checkpoint
-from ._agent_output import _CHAT_COMPLETIONS_PLACEHOLDER_ID
 from ._agent_stream import (
-    _CONTINUATION_ITEMS,
     _DEFAULT_RESPONSE_STREAM_CONVERTER,
+    native_exchange,
     sdk_call,
     stream_agent_response,
 )
 from ._approval_inputs import ApprovalInputs
 from ._openai_continuation import (
     ClientToolRunInput,
-    _apply_browser_output,
     prepare_client_tool_run,
 )
 from ._request import failure_stage
@@ -37,7 +35,7 @@ from .agents import AgentContext, ResponseStreamConverter
 from .diagnostics import Stage
 from .errors import ConfigurationError, InvalidOperationError
 from .events import ThreadItemAddedEvent, ThreadItemDoneEvent
-from .memory import HistoryBoundary, ModelHistory
+from .memory import HistoryBoundary
 from .models import AssistantMessageItem
 from .store import ThreadStore
 from .turns import (
@@ -126,17 +124,8 @@ class _AgentRuntime[TContext]:
         if isinstance(trigger, ClientToolTurn):
             if trigger.invocation.continuation_turn_id != turn.id:
                 raise ValueError("The browser result belongs to another turn.")
-            native = prepare_client_tool_run(trigger)
-            continuation = trigger.invocation.model_continuation
-            if continuation is None or continuation.exchange is None:
-                raise InvalidOperationError(
-                    "This callback predates native model history."
-                )
-            exchange = continuation.exchange.model_copy(deep=True)
-            _apply_browser_output(
-                exchange.items, trigger.invocation.call_id, trigger.tool_call.output
-            )
-            if "previous_response_id" in native:
+            exchange, native = prepare_client_tool_run(trigger)
+            if native is not None:
                 return native, HistoryBoundary.for_input(
                     native["input"],
                     prepend=exchange.items,
@@ -226,28 +215,21 @@ class _AgentRuntime[TContext]:
                     "Reviewed text delivery cannot continue a browser tool request."
                 )
             run_input, boundary = await self._new_run_input(store, turn)
+            policy = self._responses_policy
+            if policy is None and "previous_response_id" in run_input:
+                # A saved Responses callback can outlive the worker's defaults.
+                # Check this run without enabling storage for future local turns.
+                with failure_stage(Stage.VALIDATE_POLICY):
+                    policy = ResponsesPolicy(self.run_config or RunConfig())
+                    policy.validate(self.agent)
             with failure_stage(Stage.RUN_AGENT), sdk_call():
                 result = Runner.run_streamed(
                     self.agent,
                     context=context,
                     run_config=self.run_config,
-                    hooks=self._responses_policy,
+                    hooks=policy,
                     **run_input,
                 )
-
-        @failure_stage(Stage.NORMALIZE_MODEL_EXCHANGE)
-        def native_exchange() -> ModelHistory:
-            normalized = _CONTINUATION_ITEMS.validate_python(
-                result.to_input_list(mode="normalized"), strict=True
-            )
-            response_id = None
-            if self.memory == "responses":
-                response_id = result.last_response_id
-                if not response_id or response_id == _CHAT_COMPLETIONS_PLACEHOLDER_ID:
-                    raise ValueError(
-                        "Provider-managed history requires a real Responses ID."
-                    )
-            return boundary.exchange(normalized, response_id)
 
         pending_reply: AssistantMessageItem | None = None
         async with aclosing(
@@ -259,6 +241,8 @@ class _AgentRuntime[TContext]:
                 turn_id=turn.id,
                 approval_inputs=approval_inputs,
                 resuming=isinstance(turn.input, ApprovalTurn),
+                boundary=boundary,
+                memory=self.memory,
             )
         ) as events:
             while True:
@@ -294,20 +278,17 @@ class _AgentRuntime[TContext]:
                         raise ValueError(
                             "An agent browser tool requires a native continuation."
                         )
-                    continuation = event.model_continuation.model_copy(
-                        update={"exchange": native_exchange()}
-                    )
-                    yield replace(event, model_continuation=continuation)
+                    yield event
                     return
                 yield event
+        exchange = native_exchange(result, boundary, self.memory)
         if pending_reply is not None:
             yield _CompletedModelReply(
                 pending_reply,
-                native_exchange(),
+                exchange,
                 finish_turn=not isinstance(turn.input, ActionPromptTurn),
             )
             return
-        exchange = native_exchange()
         with failure_stage(Stage.STAGE_MODEL_EXCHANGE):
             await store.stage_model_exchange(
                 turn.thread.id, turn.id, exchange, turn.context

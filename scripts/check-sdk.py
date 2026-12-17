@@ -18,6 +18,7 @@ SDK_TESTS = [
     "tests/test_approval_handoffs.py",
     "tests/test_approval_recovery.py",
     "tests/test_approval_tools.py",
+    "tests/test_callback_history.py",
     "tests/test_failure_stages.py",
     "tests/test_guarded_approvals.py",
     "tests/test_model_handoffs.py",

@@ -1,7 +1,6 @@
 """Project native SDK events into public ChatKit output and private checkpoints."""
 
 import asyncio
-from collections import defaultdict
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
 from contextlib import aclosing, contextmanager
 from dataclasses import dataclass
@@ -19,27 +18,20 @@ from agents import (
     RawResponsesStreamEvent,
     RunResultStreaming,
     StreamEvent,
-    ToolCallOutputItem,
     ToolInputGuardrailTripwireTriggered,
     ToolOutputGuardrailTripwireTriggered,
     ToolTimeoutError,
 )
-from openai.types.responses import ResponseFunctionToolCall
 from pydantic import (
     ConfigDict,
     JsonValue,
     TypeAdapter,
-    ValidationError,
 )
 
 from ._agent_checkpoints import create_approval_checkpoint
 from ._agent_output import _CHAT_COMPLETIONS_PLACEHOLDER_ID, _StreamedOutput
 from ._approval_inputs import ApprovalInputs
-from ._openai_continuation import (
-    LocalContinuation,
-    ResponsesContinuation,
-    encode_continuation,
-)
+from ._openai_continuation import capture_continuation
 from ._recovery import PublicStreamFailure, ReportedFailure
 from ._request import failure_stage
 from ._stream import _close_stream
@@ -49,7 +41,6 @@ from .agents import (
     _CLIENT_TOOL_CONFLICT,
     AgentContext,
     ResponseStreamConverter,
-    _ClientToolRequest,
 )
 from .diagnostics import Stage
 from .errors import ConfigurationError, CustomStreamError, ErrorCode, StreamError
@@ -63,6 +54,7 @@ from .events import (
     WorkflowTaskUpdated,
 )
 from .logger import log_failure
+from .memory import HistoryBoundary, ModelHistory
 from .models import (
     AssistantMessageContent,
     AssistantMessageItem,
@@ -74,7 +66,6 @@ from .models import (
 )
 from .turns import (
     ApprovalRequired,
-    ClientToolContinuation,
     ClientToolRequest,
     PersistWorkflow,
     _RejectedAgentOutput,
@@ -86,94 +77,22 @@ _CONTINUATION_ITEMS = TypeAdapter(
 )
 
 
-def _capture_model_continuation(
-    request: _ClientToolRequest, result: RunResultStreaming
-) -> ClientToolContinuation:
-    if not result.is_complete or not result.raw_responses or result.interruptions:
-        raise ValueError("The Agents SDK run did not finish on the browser tool call.")
-
-    calls = [
-        item
-        for item in result.raw_responses[-1].output
-        if isinstance(item, ResponseFunctionToolCall)
-    ]
-    call_ids = {item.call_id for item in calls}
-    if request.call_id not in call_ids or len(call_ids) != len(calls):
-        raise ValueError("The browser tool must stop the Agents SDK run at its call.")
-
-    try:
-        if request.continuation == "local":
-            items = _CONTINUATION_ITEMS.validate_python(
-                result.to_input_list(mode="normalized"), strict=True
-            )
-        else:
-            items = _CONTINUATION_ITEMS.validate_python(
-                [
-                    item.to_input_item()
-                    for item in result.new_items
-                    if isinstance(item, ToolCallOutputItem) and item.call_id in call_ids
-                ],
-                strict=True,
-            )
-    except ValidationError:
-        raise ValueError(
-            "The Agents SDK did not provide JSON continuation items."
-        ) from None
-
-    output_positions: dict[str, list[int]] = defaultdict(list)
-    for position, item in enumerate(items):
-        if item.get("type") == "function_call" and isinstance(
-            call_id := item.get("call_id"), str
-        ):
-            output_positions[call_id].clear()
-        if (
-            item.get("type") == "function_call_output"
-            and isinstance(call_id := item.get("call_id"), str)
-            and call_id in call_ids
-        ):
-            if not isinstance(item.get("output"), (str, list)):
-                raise ValueError("The Agents SDK provided an invalid function output.")
-            output_positions[call_id].append(position)
-    if any(len(output_positions[call_id]) != 1 for call_id in call_ids):
-        raise ValueError(
-            "The Agents SDK did not provide one output for each pending function call."
-        )
-
-    if request.continuation == "local":
-        replayed = [
-            position
-            for position, item in enumerate(items)
-            if item.get("type") == "function_call"
-            and item.get("call_id") == request.call_id
-        ]
-        original = next(item for item in calls if item.call_id == request.call_id)
-        if (
-            not replayed
-            or replayed[-1] >= output_positions[request.call_id][0]
-            or any(
-                items[replayed[-1]].get(key) != value
-                for key, value in {
-                    "name": original.name,
-                    "arguments": original.arguments,
-                    "namespace": original.namespace,
-                }.items()
-            )
-        ):
-            raise ValueError(
-                "The Agents SDK did not preserve the original browser function call."
-            )
-        return encode_continuation(LocalContinuation(items=items))
-
-    response_id = result.last_response_id
-    if not response_id or response_id == _CHAT_COMPLETIONS_PLACEHOLDER_ID:
-        raise ValueError(
-            "Responses continuation requires a real OpenAI Responses response ID."
-        )
-    if len(items) != len(call_ids):
-        raise ValueError("Responses continuation may contain only function outputs.")
-    return encode_continuation(
-        ResponsesContinuation(response_id=response_id, items=items)
+@failure_stage(Stage.NORMALIZE_MODEL_EXCHANGE)
+def native_exchange(
+    result: RunResultStreaming,
+    boundary: HistoryBoundary | None,
+    memory: Literal["local", "responses"],
+) -> ModelHistory:
+    """Normalize the run once, cutting off the already persisted history prefix."""
+    normalized = _CONTINUATION_ITEMS.validate_python(
+        result.to_input_list(mode="normalized"), strict=True
     )
+    response_id = None
+    if memory == "responses":
+        response_id = result.last_response_id
+        if not response_id or response_id == _CHAT_COMPLETIONS_PLACEHOLDER_ID:
+            raise ValueError("Provider-managed history requires a real Responses ID.")
+    return (boundary or HistoryBoundary()).exchange(normalized, response_id)
 
 
 _TRIPWIRES = (
@@ -408,6 +327,8 @@ async def stream_agent_response(
     turn_id: str | None = None,
     approval_inputs: ApprovalInputs | None = None,
     resuming: bool = False,
+    boundary: HistoryBoundary | None = None,
+    memory: Literal["local", "responses"] = "local",
 ) -> AsyncGenerator[_RunEvent]:
     """
     Convert a streamed Agents SDK run into ChatKit thread stream events.
@@ -427,6 +348,8 @@ async def stream_agent_response(
         turn_id: The durable turn identifier for cleanup diagnostics.
         approval_inputs: Input policy of the starting agent and its run configuration.
         resuming: A restored SDK state carries the first turn’s guardrail results.
+        boundary: The history already stored before this run.
+        memory: Whether the exchange keeps its provider response ID.
 
     Returns:
         An async iterator that yields thread stream events representing the run result.
@@ -529,7 +452,9 @@ async def stream_agent_response(
                     created_at=datetime.now(UTC),
                 ),
                 call_id=request.call_id,
-                model_continuation=_capture_model_continuation(request, result),
+                model_continuation=capture_continuation(
+                    request, result, native_exchange(result, boundary, memory)
+                ),
             )
     except BaseException as error:
         cancel_run(error)
