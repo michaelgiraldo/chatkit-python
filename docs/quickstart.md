@@ -107,9 +107,10 @@ access to load the component.
 Stop the scripted demo before starting the [model-backed example](examples/model_quickstart.py)
 on port 8000. Set `OPENAI_API_KEY` in your environment. This example sends
 requests to your configured provider and can incur usage charges.
-The demo defaults to `gpt-6.2-sol`. To try GPT-6.3 Astra, set
-`TURNSPAN_DEMO_MODEL=gpt-6.3-astra` in the server environment before
-starting Uvicorn. Use a model your project can access. An explicit
+The demo defaults to `gpt-6.2-sol`. Set `TURNSPAN_DEMO_MODEL` before
+starting Uvicorn to try `gpt-6.3-astra`, `gpt-6.1-terra` or `gpt-6-luna`.
+Choose a [model](https://developers.openai.com/api/docs/guides/model-selection)
+your project can access. An explicit
 `create_app(model=...)` argument takes precedence over the environment.
 This setting affects only the demo.
 
