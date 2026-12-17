@@ -12,7 +12,7 @@ body:
     attributes:
       label: Turnspan version or commit
       description: For a wheel, include the full version with the `+turnspan.N` suffix.
-      placeholder: 1.6.6+turnspan.16
+      placeholder: 1.6.6+turnspan.17
     validations:
       required: true
   - type: input

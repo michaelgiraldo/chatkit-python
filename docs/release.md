@@ -6,7 +6,24 @@ The distribution is `openai-chatkit`. Turnspan publishes fork builds with a
 `+turnspan.N` suffix on GitHub. The [upstream project](https://github.com/openai/chatkit-python)
 publishes to PyPI.
 
-## Unreleased
+## Turnspan 17 (`1.6.6+turnspan.17`)
+
+Turnspan 17 checks tool approvals before review and again after a restart,
+stores each browser tool exchange once and reports where a streamed run
+failed. The ChatKit web component and SQLite schema stay the same.
+
+### Upgrading from Turnspan 16
+
+**Stop older workers before writing new approvals or browser callbacks.**
+Back up the store and follow the [migration guide](migrations/16-to-17.md).
+Custom approval stores must accept the keyword-only `expected_checkpoint`
+argument in `claim_approval`.
+
+Use Python 3.14 or later. Install in a fresh environment with Git and
+access to GitHub. Turnspan 17 pins [Agents SDK commit `459fa52`](https://github.com/openai/openai-agents-python/commit/459fa525129d34dbfebe025669888b609bea59de).
+An in-place pip upgrade can retain the older PyPI build because both report
+`0.27.0`. [Verify the installed commit](guides/pin-the-fork.md#verify-the-turnspan-17-sdk)
+before resuming work.
 
 ### Tool approvals
 
@@ -20,9 +37,6 @@ publishes to PyPI.
   approval and starting the stream. If a worker lacks the original tool,
   [restore the registration](guides/tool-approvals.md#a-worker-no-longer-has-a-pending-tool)
   and resume the saved review or receipt.
-- **Custom approval stores** must accept the new `expected_checkpoint`
-  keyword in `claim_approval`. Follow the [Turnspan 16 to 17 migration
-  guide](migrations/16-to-17.md) before updating workers with pending reviews.
 
 ### Browser tools
 
@@ -63,10 +77,9 @@ publishes to PyPI.
   `4.0.1`, platformdirs `4.15.1`, jiter `0.20.1` and python-multipart `0.0.36`.
 - Use uv `0.13.17` in CI and release checks. Update the Pages artifact
   upload action to `5.0.1`.
-- Pin development builds to [Agents SDK commit `459fa52`](https://github.com/openai/openai-agents-python/commit/459fa525129d34dbfebe025669888b609bea59de)
-  for streamed failure reporting and approval fixes. The PyPI package with
-  the same version number lacks these changes. Include input checks, handoffs
-  and restored approvals in the focused SDK tests.
+- Check the Agents SDK revision in the wheel and both installed environments.
+  Exercise input checks, handoffs, restored approvals, tool history and parallel
+  streams in the focused SDK tests.
 
 ### Documentation
 

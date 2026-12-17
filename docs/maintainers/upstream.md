@@ -52,18 +52,25 @@ before changing the guidance for affected versions.
 
 ## SDK checks for Turnspan 17
 
-Development builds pair [OpenAI Python 3.72.0](https://github.com/openai/openai-python/releases/tag/v3.72.0)
+Turnspan 17 pairs [OpenAI Python 3.72.0](https://github.com/openai/openai-python/releases/tag/v3.72.0)
 with [Agents SDK commit `459fa52`](https://github.com/openai/openai-agents-python/commit/459fa525129d34dbfebe025669888b609bea59de)
 from upstream `main`. The snapshot and the [published 0.27.0 package](https://github.com/openai/openai-agents-python/releases/tag/v0.27.0)
-report the same version. Check the full Git revision in `pyproject.toml`,
-`uv.lock` and the installed SDK's `direct_url.json`. Wheels built from
-this checkout include the direct Git requirement.
+report the same version. Keep the full Git revision in `pyproject.toml`,
+`uv.lock` and the wheel requirement. Check the installed SDK's
+[`direct_url.json`](../guides/pin-the-fork.md#verify-the-turnspan-17-sdk)
+after a clean install and an upgrade from Turnspan 16.
 
 The client's agent session outcomes describe the hosted Sessions API.
 For a Turnspan request, check the [provider's HTTP attempts](../guides/troubleshoot.md#decide-whether-to-repeat-an-action),
 Turnspan's delivery outcome and the saved turn separately.
 
 ### Check the next Agents release
+
+**Target Turnspan 18 for the published Agents SDK 0.28 upgrade.**
+Start with a Turnspan 17 worker on the pinned revision. Save a pending
+review, an accepted decision and a waiting browser callback. Reopen each
+with the candidate SDK and verify that only one successor runs. Keep
+the Turnspan 16 migration fixtures on their original dependencies.
 
 - **Tool history.** Verify [independent calls and corrections](../concepts/model-memory.md#keep-tool-results-distinct)
   through both Responses and Chat Completions. If results disappear,
@@ -94,9 +101,9 @@ Turnspan's delivery outcome and the saved turn separately.
   timeouts. Keep ambiguous failures unclassified and test a second
   cancellation during [cleanup](https://github.com/openai/openai-agents-python/pull/6644).
 
-When [Agents 0.28.0](https://github.com/openai/openai-agents-python/pull/6642)
-ships, test it with the locked client. Use the actual published version
-if the release number changes.
+For Turnspan 18, test [Agents 0.28.0](https://github.com/openai/openai-agents-python/pull/6642)
+from PyPI with the locked client once available. Use the actual published
+version if the release number changes.
 
 ```sh
 for py in 3.14 3.15; do
@@ -107,8 +114,8 @@ done
 After verifying the published SDK, replace the direct Git requirement
 with the tested version range, regenerate `uv.lock` and repeat the
 [installed-wheel and migration checks](releasing.md#prepare-the-candidate-locally).
-Update the source instructions in the migration guide and changelog before
-publishing Turnspan 17.
+Update the Turnspan 18 migration guide, install commands and changelog.
+Keep the Turnspan 17 instructions tied to its original Git dependency.
 
 ## Questions to revisit
 

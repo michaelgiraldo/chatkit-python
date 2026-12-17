@@ -16,9 +16,11 @@ Run `make dependency-check` with the version of uv used in CI. It checks
 direct minimums against `uv.lock`, previews compatible upgrades, shows newer
 direct releases and checks for known vulnerabilities without changing the lockfile.
 
-Before publishing Turnspan 17, [verify the next Agents SDK release](upstream.md#check-the-next-agents-release)
-and replace the development Git pin. A checkout wheel includes that Git
-requirement even when its package version matches an earlier release.
+The wheel checks compare the base requirements in `pyproject.toml` with the
+wheel metadata. When the Agents SDK comes from Git, both installed environments
+must report the commit the wheel requires. Check the revision in both rows
+of the release notes. Include any special installation steps in the
+[changelog](../release.md) so they appear in the generated notes.
 
 Review the changelog and test the candidate before adopting an upgrade.
 Set each direct dependency's minimum in `pyproject.toml` to the tested
@@ -135,7 +137,7 @@ Python versions. Checks include imports, app routes, attachments, browser
 tools, saved approvals and recovery after a restart. The test
 consumer also installs the `opentelemetry` extra to test span events and
 simulates failures in storage, agent execution and HTTP delivery. The
-public FastAPI and SQLite install command stays the same. The Chromium tests
+public install command enables FastAPI and SQLite. The Chromium tests
 also match the error reference shown to a visitor with the response header
 and application report. If the release tag already points to a different
 commit, prepare a new version and verify its merged commit.

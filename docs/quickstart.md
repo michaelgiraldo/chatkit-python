@@ -2,7 +2,9 @@
 
 Run the local demo to send a message, try an interactive widget, and reopen a
 conversation in ChatKit. The demo runs a scripted agent and needs no model
-API key. To install a wheel in an app, use the command from the
+API key. To install a wheel in an app, check the
+[Turnspan 17 SDK requirements](guides/pin-the-fork.md#verify-the-turnspan-17-sdk)
+and use the command from the
 [corresponding GitHub release](https://github.com/michaelgiraldo/chatkit-python/releases).
 
 <!-- release-checkout -->
@@ -30,7 +32,7 @@ the same component in your own frontend, use `@openai/chatkit` for TypeScript
 definitions or `@openai/chatkit-react` for React bindings.
 [Browser setup](https://openai.github.io/chatkit-js/quickstart/)
 
-You can also install the checkout into a Python 3.14 or 3.15 virtual
+You can also install the checkout into a fresh Python 3.14 or 3.15 virtual
 environment and start the demo with pip.
 
 ```sh

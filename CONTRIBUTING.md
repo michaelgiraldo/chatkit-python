@@ -52,7 +52,9 @@ and local links. Choose additional checks based on what changed.
   [pinned Agents SDK commit](docs/maintainers/upstream.md#sdk-checks-for-turnspan-17).
   The commit and the older PyPI build both report `0.27.0`. Omit
   `AGENTS_VERSION` to keep the Git source. Set it to test a published
-  candidate and add `FULL=1` to run the full suite.
+  candidate and add `FULL=1` to run the full suite. The
+  [published SDK upgrade](docs/maintainers/upstream.md#check-the-next-agents-release)
+  is planned for Turnspan 18.
 
 ### Wheels and browser tests
 

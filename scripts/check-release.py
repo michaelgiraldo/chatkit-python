@@ -69,6 +69,7 @@ import json
 import platform
 import subprocess
 import sys
+import tomllib
 from importlib.metadata import distribution, version
 from pathlib import Path
 from urllib.parse import unquote
@@ -76,7 +77,7 @@ from urllib.parse import unquote
 import pytest
 from packaging.requirements import Requirement
 
-expected_python, expected_version, expected_url, extras, migrations, smoke_modules, *tests = sys.argv[1:]
+expected_python, expected_version, expected_url, project_file, extras, migrations, smoke_modules, *tests = sys.argv[1:]
 python = platform.python_version()
 if not python.startswith(f"{expected_python}."):
     raise SystemExit(f"Expected Python {expected_python}, found {python}")
@@ -91,6 +92,11 @@ if package.version != expected_version or not same_source:
         f"Unexpected Turnspan install: {package.version} from {direct_url.get('url')}"
     )
 requirements = list(map(Requirement, package.requires or ()))
+with open(project_file, "rb") as manifest:
+    declared = tomllib.load(manifest)["project"]["dependencies"]
+for dependency in map(Requirement, declared):
+    if dependency not in requirements:
+        raise SystemExit(f"Wheel does not declare the project requirement: {dependency}")
 agents = distribution("openai-agents")
 agents_version = agents.version
 agents_url, = [req.url for req in requirements if req.name == "openai-agents"]
@@ -300,6 +306,7 @@ def check_consumer(
             python,
             version,
             url,
+            str(source / "pyproject.toml"),
             extras,
             json.dumps(readers),
             ",".join(smoke_modules),
@@ -584,12 +591,10 @@ def check_supported_installs(
     migrations = {}
     if release >= 16:
         migrations[SQLITE_V2] = migration_wheel(scratch, SQLITE_V2)
-    # Run during development before the version bump, and require it from 17 on.
-    if release >= 17 or (source / "tests/migrate_approvals.py").is_file():
-        migrations[GUARDED_APPROVALS] = migration_wheel(scratch, GUARDED_APPROVALS)
+    if release >= 17:
         # Independent SQLite databases, one verified Turnspan 16 download.
-        if release >= 17 or (source / "tests/migrate_callbacks.py").is_file():
-            migrations[BROWSER_CALLBACKS] = migrations[GUARDED_APPROVALS]
+        migrations[GUARDED_APPROVALS] = migration_wheel(scratch, GUARDED_APPROVALS)
+        migrations[BROWSER_CALLBACKS] = migrations[GUARDED_APPROVALS]
     return [
         check_consumer(
             source,
@@ -760,7 +765,7 @@ python -m pip install 'openai-chatkit[{extras}] @ {wheel_url}#sha256={digest}'
 
 - {verification}
 - Verified wheel SHA-256 `{digest}`.
-- Locked versions in the SDK repository were OpenAI Python `{locked["openai"]}` and Agents SDK `{locked["openai-agents"]}`.
+- The Turnspan lockfile selects OpenAI Python `{locked["openai"]}` and Agents SDK `{locked["openai-agents"]}`.
 
 Both Python environments installed the same wheel and tested FastAPI routes,
 attachments and saved tool approvals. The tests simulated model responses.

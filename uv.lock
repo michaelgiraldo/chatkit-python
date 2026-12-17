@@ -811,7 +811,7 @@ dependencies = [
 
 [[package]]
 name = "openai-chatkit"
-version = "1.6.6+turnspan.16"
+version = "1.6.6+turnspan.17"
 source = { editable = "." }
 dependencies = [
     { name = "openai" },

@@ -27,6 +27,9 @@ template: home.html
 
 ## Install in an app
 
+Use a fresh environment with Git and access to GitHub.
+[Verify the Turnspan 17 SDK](guides/pin-the-fork.md#verify-the-turnspan-17-sdk).
+
 --8<-- "docs/_edition.md:label"
 
 <details markdown="1">
@@ -70,6 +73,7 @@ files. [Choose install extras](guides/pin-the-fork.md#choose-install-extras).
 - [Prepare an app for production](guides/prepare-your-app-for-production.md).
 - [Troubleshoot a failed turn](guides/troubleshoot.md).
 - [Look up a Python entry point](api/turnspan/index.md).
-- [Upgrade from Turnspan 14](migrations/14-to-15.md) or read the [changelog](release.md).
+- Upgrade from [Turnspan 15](migrations/15-to-16.md) or [Turnspan 14](migrations/14-to-15.md).
+- Read the [changelog](release.md).
 
 </div>
