@@ -40,9 +40,9 @@ jobs:
       - name: Setup uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.17"
+          version: "0.14.0"
           # uv-x86_64-unknown-linux-gnu.tar.gz
-          checksum: aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c
+          checksum: 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
           require-checksums: true
           enable-cache: true
 
@@ -97,8 +97,8 @@ jobs:
       - name: Setup uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.17"
-          checksum: aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c
+          version: "0.14.0"
+          checksum: 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
           require-checksums: true
           enable-cache: true
 
