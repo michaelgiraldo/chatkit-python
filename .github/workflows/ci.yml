@@ -67,7 +67,7 @@ jobs:
       - name: Build and check the stable manual
         run: make stable-docs
 
-      - name: Verify installed wheels and recover Turnspan 15 and 16 state
+      - name: Verify installed wheels and recover Turnspan 15 through 17 state
         run: make candidate-check
 
       - name: Upload verified stable manual

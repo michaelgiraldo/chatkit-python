@@ -1,10 +1,7 @@
-"""Resume waiting and accepted browser calls written by the Turnspan 16 wheel."""
+"""Resume waiting and accepted browser calls written by Turnspan 16 or 17."""
 
-import argparse
 import asyncio
 import json
-from importlib.metadata import version
-from pathlib import Path
 from typing import Literal
 from unittest import TestCase
 
@@ -14,7 +11,7 @@ from agents.tool_context import ToolContext
 
 from tests._types import RequestContext
 from tests.helpers.provider import client_tool_stream, mock_client, responses_stream
-from tests.migrate_sqlite import OWNER, PRIVATE, consume, message
+from tests.migrate_sqlite import OWNER, PRIVATE, consume, message, migration_args
 from turnspan.agents import AgentContext
 from turnspan.errors import NotFoundError
 from turnspan.models import ClientToolCallItem
@@ -183,13 +180,9 @@ async def exercise(
 
 
 async def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=["write", "read"])
-    parser.add_argument("database", type=Path)
-    args = parser.parse_args()
+    args = migration_args(__doc__)
     writing = args.phase == "write"
     if writing:
-        assert version("openai-chatkit") == "1.6.6+turnspan.16"
         assert not args.database.exists()
     else:
         assert args.database.is_file()

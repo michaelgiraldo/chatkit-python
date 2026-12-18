@@ -63,7 +63,13 @@ GUARDED_APPROVALS = Migration(
     # Reproduce the saved state from before the SDK's parallel input fix.
     ("openai==3.68.0", "openai-agents==0.27.0"),
 )
-BROWSER_CALLBACKS = replace(GUARDED_APPROVALS, module="tests.migrate_callbacks")
+GIT_SDK_APPROVALS = Migration(
+    "1.6.6+turnspan.17",
+    "1a564f17214c268867ae74ab7aa99b72088bf3b7cc0ec38d0f3785503b4cb0dc",
+    "tests.migrate_approvals",
+    # The verified wheel itself pins the historical Agents SDK commit.
+    ("openai==3.72.0",),
+)
 CONSUMER_CHECK = """
 import json
 import platform
@@ -99,14 +105,17 @@ for dependency in map(Requirement, declared):
         raise SystemExit(f"Wheel does not declare the project requirement: {dependency}")
 agents = distribution("openai-agents")
 agents_version = agents.version
-agents_url, = [req.url for req in requirements if req.name == "openai-agents"]
+agents_requirement, = [req for req in requirements if req.name == "openai-agents"]
+agents_url = agents_requirement.url
 if agents_url:
     origin = agents.origin
     vcs = getattr(origin, "vcs_info", None)
     if not vcs or vcs.vcs != "git" or f"git+{origin.url}@{vcs.commit_id}" != agents_url:
         raise SystemExit(f"Installed Agents SDK does not match the wheel pin {agents_url}")
     agents_version += f" @ {vcs.commit_id}"
-    print(f"Verified Agents SDK {agents_version}", flush=True)
+elif agents.origin is not None or agents_version not in agents_requirement.specifier:
+    raise SystemExit(f"Expected an index install of {agents_requirement}, got {agents_version} from {agents.origin}")
+print(f"Verified Agents SDK {agents_version}", flush=True)
 if "opentelemetry" in extras.split(","):
     # Other packages can pull in the tracing API. Verify the wheel's own
     # contract instead of inferring optionality from an import succeeding.
@@ -123,7 +132,7 @@ if "opentelemetry" in extras.split(","):
     ):
         raise SystemExit("The wheel must expose opentelemetry-api as an optional extra.")
 for writer, module, database in json.loads(migrations):
-    subprocess.run([sys.executable, "-m", module, "read", database], check=True)
+    subprocess.run([sys.executable, "-m", module, "read", database, writer], check=True)
     print(f"{module} from {writer} passed on Python {python}", flush=True)
 for module in filter(None, smoke_modules.split(",")):
     subprocess.run([sys.executable, "-m", module], check=True)
@@ -275,7 +284,7 @@ def check_consumer(
     ]
     readers = []
     for migration, writer in migrations.items():
-        database = str(consumer / f"{migration.module}.db")
+        database = str(consumer / f"{migration.version}-{migration.module}.db")
         requirements = [
             f"openai-chatkit[sqlite] @ {writer.as_uri()}",
             *migration.dependencies,
@@ -289,6 +298,7 @@ def check_consumer(
                 migration.module,
                 "write",
                 database,
+                migration.version,
             ],
             check=True,
             cwd=consumer,
@@ -592,9 +602,11 @@ def check_supported_installs(
     if release >= 16:
         migrations[SQLITE_V2] = migration_wheel(scratch, SQLITE_V2)
     if release >= 17:
-        # Independent SQLite databases, one verified Turnspan 16 download.
-        migrations[GUARDED_APPROVALS] = migration_wheel(scratch, GUARDED_APPROVALS)
-        migrations[BROWSER_CALLBACKS] = migrations[GUARDED_APPROVALS]
+        # Each published wheel writes separate approval and callback databases.
+        for writer in (GUARDED_APPROVALS, GIT_SDK_APPROVALS):
+            published = migration_wheel(scratch, writer)
+            migrations[writer] = published
+            migrations[replace(writer, module="tests.migrate_callbacks")] = published
     return [
         check_consumer(
             source,

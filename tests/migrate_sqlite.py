@@ -5,6 +5,7 @@ import asyncio
 import json
 import sqlite3
 from contextlib import closing
+from importlib.metadata import distribution, version
 from pathlib import Path
 from typing import Literal
 from unittest import TestCase
@@ -218,22 +219,39 @@ async def replay_approval(app: Server[RequestContext], pending: Approval) -> Non
         await app.continue_approval(thread, receipt.turn_id, REVIEWER)
 
 
-async def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+def migration_args(description: str | None) -> argparse.Namespace:
+    """Run each writer in its original environment and read with the candidate."""
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("phase", choices=["write", "read"])
     parser.add_argument("database", type=Path)
+    parser.add_argument("writer")
     args = parser.parse_args()
+    if args.phase == "write":
+        assert version("openai-chatkit") == args.writer
+        sdk = distribution("openai-agents")
+        if args.writer == "1.6.6+turnspan.16":
+            assert sdk.version == "0.27.0" and sdk.origin is None
+        elif args.writer == "1.6.6+turnspan.17":
+            # Both builds identify themselves as 0.27.0.
+            vcs = getattr(sdk.origin, "vcs_info", None)
+            assert vcs is not None and vcs.vcs == "git"
+            assert vcs.commit_id == "459fa525129d34dbfebe025669888b609bea59de"
+    return args
+
+
+async def main() -> None:
+    args = migration_args(__doc__)
     path: Path = args.database
     ids = path.with_name(path.name + ".json")
     adapter = TypeAdapter(list[Approval])
     if args.phase == "write":
         if path.exists() or ids.exists():
-            parser.error("Use a new disposable database path.")
+            raise FileExistsError("Use a new disposable database path.")
         approvals = await write(SQLiteThreadStore[RequestContext](path))
         ids.write_bytes(adapter.dump_json(approvals))
     else:
         if not path.is_file() or not ids.is_file():
-            parser.error("Run the write phase first.")
+            raise FileNotFoundError("Run the write phase first.")
         approvals = adapter.validate_json(ids.read_bytes())
         assert len(approvals) == 4
         assert {(item.delivery, item.successor is not None) for item in approvals} == {

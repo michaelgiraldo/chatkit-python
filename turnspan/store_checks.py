@@ -7,6 +7,8 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from uuid import uuid4
 
+from agents import __version__ as _AGENTS_SDK_VERSION
+
 from ._client_tools import require_client_tool_store
 from .errors import (
     ConflictError,
@@ -749,7 +751,7 @@ async def check_approval_store[TContext](
         await store.begin_turn(thread.id, parent, owner)
         await store.start_turn(thread.id, parent, owner)
         checkpoint = ApprovalCheckpoint(
-            sdk_version="0.27.0",
+            sdk_version=_AGENTS_SDK_VERSION,
             payload="opaque synthetic checkpoint",
             pending_review_ids=(review_id,),
             review_binding="0" * 64,
