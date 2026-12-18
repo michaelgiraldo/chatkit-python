@@ -151,7 +151,8 @@ raise SystemExit(pytest.main([
 
 def release_section(source: Path, version: str, sha: str) -> str:
     changelog = (source / "docs/release.md").read_text(encoding="utf-8")
-    heading = rf"^## Turnspan \d+ \(`{re.escape(version)}`\)\n"
+    number = version.rsplit(".", 1)[1]
+    heading = rf"^## Turnspan {number} \(`{re.escape(version)}`\)\n"
     matches = list(re.finditer(heading, changelog, re.MULTILINE))
     if len(matches) != 1:
         raise ValueError(f"Expected one changelog section for {version}")

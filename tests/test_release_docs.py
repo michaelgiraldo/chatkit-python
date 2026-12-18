@@ -8,6 +8,20 @@ from pathlib import Path
 import pytest
 
 
+def test_release_notes_require_matching_turnspan_number(tmp_path: Path):
+    release = import_module("scripts.check-release")
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    version = "1.6.6+turnspan.18"
+    notes = docs / "release.md"
+    notes.write_text(f"## Turnspan 17 (`{version}`)\n\nWrong release.\n")
+    with pytest.raises(ValueError, match="Expected one changelog section"):
+        release.release_section(tmp_path, version, "a" * 40)
+
+    notes.write_text(f"## Turnspan 18 (`{version}`)\n\nCurrent release.\n")
+    assert release.release_section(tmp_path, version, "a" * 40) == "Current release."
+
+
 def _checkout(tmp_path: Path, number: int) -> Path:
     (tmp_path / "README.md").write_text("Current introduction")
     source = tmp_path / "checkout"
