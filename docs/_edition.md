@@ -5,8 +5,8 @@
 <!-- --8<-- [end:cover] -->
 
 <!-- --8<-- [start:upgrade] -->
-- [Upgrade from Turnspan 16](migrations/16-to-17.md)
-  Prepare an existing app for Turnspan 17.
+- [Upgrade from Turnspan 17](migrations/17-to-18.md)
+  Replace the Agents SDK Git pin with the published package.
 <!-- --8<-- [end:upgrade] -->
 
 <!-- --8<-- [start:label] -->

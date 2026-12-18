@@ -272,6 +272,7 @@ async def fetch_article(ctx: RunContextWrapper[AgentContext], article_id: str):
 
 assistant = Agent[AgentContext](
     name="Article assistant",
+    model="gpt-6.2-sol",
     tools=[fetch_article],
 )
 ```

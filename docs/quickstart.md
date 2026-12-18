@@ -2,10 +2,8 @@
 
 Run the local demo to send a message, try an interactive widget, and reopen a
 conversation in ChatKit. The demo runs a scripted agent and needs no model
-API key. To install a wheel in an app, check the
-[Turnspan 17 SDK requirements](guides/pin-the-fork.md#verify-the-turnspan-17-sdk)
-and use the command from the
-[corresponding GitHub release](https://github.com/michaelgiraldo/chatkit-python/releases).
+API key. To [install a wheel in an app](guides/pin-the-fork.md), use the
+command from the [corresponding GitHub release](https://github.com/michaelgiraldo/chatkit-python/releases).
 
 <!-- release-checkout -->
 

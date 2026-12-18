@@ -6,6 +6,35 @@ The distribution is `openai-chatkit`. Turnspan publishes fork builds with a
 `+turnspan.N` suffix on GitHub. The [upstream project](https://github.com/openai/chatkit-python)
 publishes to PyPI.
 
+## Unreleased
+
+### Upgrading from Turnspan 17
+
+- Install [Agents SDK 0.28.0](https://github.com/openai/openai-agents-python/releases/tag/v0.28.0)
+  from PyPI. Remove any app override for the Turnspan 17 Git commit
+  and refresh the lockfile. See the [upgrade guide](migrations/17-to-18.md).
+- A model input filter can now shorten a structured tool result for one
+  request without overwriting the original in [local history](concepts/model-memory.md#control-what-the-agent-can-reuse).
+  Previously shortened data stays shortened.
+- Require OpenAI Python `3.74.0` or later in the 3.x series. This includes
+  [async stream cleanup and retry fixes](https://github.com/openai/openai-python/releases/tag/v3.73.0)
+  and [Responses tool update support](https://github.com/openai/openai-python/releases/tag/v3.74.0).
+- Raise the `fastapi` extra's minimums to FastAPI `0.168.3` and Starlette
+  `1.11.0`. Check [multipart filenames](guides/upload-files.md#direct-upload)
+  if your clients specify a form charset.
+
+### Development and verification
+
+- Reopen pending and accepted approvals and browser callbacks from the
+  published Turnspan 17 wheel on Python 3.14 and 3.15. Keep the existing
+  Turnspan 15 and 16 migration checks.
+- Update the lockfile to jiter `0.21.0`, platformdirs `4.16.0` and
+  python-multipart `0.0.37`. Run CI with uv `0.14.0`, lint with Ruff
+  `0.17.8` and test the web component with Playwright `1.66.1` and
+  Chromium `161.0.8219.4`.
+- Use `gpt-6.2-sol` explicitly in the agent examples to match the
+  [model demo](quickstart.md#generate-model-responses). Apps choose their own model.
+
 ## Turnspan 17 (`1.6.6+turnspan.17`)
 
 Turnspan 17 checks tool approvals before review and again after a restart,
