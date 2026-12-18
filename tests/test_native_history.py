@@ -16,6 +16,7 @@ from agents import (
     RunConfig,
     RunResultStreaming,
     StopAtTools,
+    ToolOutputText,
     function_tool,
     output_guardrail,
 )
@@ -71,6 +72,70 @@ async def run(stream: StreamingResult, expected: TurnState = TurnState.COMPLETED
     if expected != TurnState.FAILED:
         assert not any(isinstance(event, ErrorEvent) for event in events)
     return events
+
+
+@pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
+async def test_model_filter_leaves_structured_tool_history_intact(
+    tmp_path: Path, delivery: Literal["streaming", "reviewed_text"]
+):
+    @function_tool
+    async def lookup() -> list[ToolOutputText]:
+        return [ToolOutputText(text="Full result"), ToolOutputText(text="Detail")]
+
+    def tool_result(items):
+        (output,) = [
+            item["output"]
+            for item in items
+            if item.get("type") == "function_call_output"
+        ]
+        return output
+
+    def shorten(data):
+        if any(i.get("type") == "function_call_output" for i in data.model_data.input):
+            tool_result(data.model_data.input)[0]["text"] = "Summary"
+        return data.model_data
+
+    def reopen(model: ScriptedModel, config: RunConfig):
+        return Server(
+            Agent(
+                name="Memory",
+                model=model,
+                tools=[lookup],
+                output_guardrails=[allow_text],
+            ),
+            store=SQLiteThreadStore[RequestContext](tmp_path / "thread.db"),
+            delivery=delivery,
+            run_config=config,
+        )
+
+    first = ScriptedModel([
+        [function_call("lookup", {}, call_id="lookup")],
+        [assistant_message("Saved.")],
+    ])
+    app = reopen(
+        first, RunConfig(tracing_disabled=True, call_model_input_filter=shorten)
+    )
+    start = await app.execute(CreateThread(input=message("Look up")), OWNER)
+    assert isinstance(start, StreamingResult) and start.thread_id
+    events = await run(start)
+    assert "Full result" not in str(events)
+    assert [part["text"] for part in tool_result(first.calls[-1].input)] == [
+        "Summary",
+        "Detail",
+    ]
+
+    # Reopen without the request filter. The saved output must still be complete.
+    recall = ScriptedModel([[assistant_message("Recalled.")]])
+    restarted = reopen(recall, RunConfig(tracing_disabled=True))
+    replay = await restarted.execute(
+        AddUserMessage(thread_id=start.thread_id, input=message("Recall")), OWNER
+    )
+    assert isinstance(replay, StreamingResult)
+    await run(replay)
+    assert [part["text"] for part in tool_result(recall.calls[0].input)] == [
+        "Full result",
+        "Detail",
+    ]
 
 
 @pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
