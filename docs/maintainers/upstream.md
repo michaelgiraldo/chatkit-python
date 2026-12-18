@@ -77,7 +77,7 @@ done
 
 After updating the requirements and lockfile, run the
 [installed-wheel and migration checks](releasing.md#verify-sqlite-upgrades)
-with the original dependencies for each historical writer.
+using the published wheels and historical SDK pins in `scripts/check-release.py`.
 
 - **Tool history.** Verify [independent calls and corrections](../concepts/model-memory.md#keep-tool-results-distinct)
   through both Responses and Chat Completions. If results disappear,

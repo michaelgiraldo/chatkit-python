@@ -815,7 +815,7 @@ wheels = [
 
 [[package]]
 name = "openai-chatkit"
-version = "1.6.6+turnspan.17"
+version = "1.6.6+turnspan.18"
 source = { editable = "." }
 dependencies = [
     { name = "openai" },

@@ -9,7 +9,7 @@ notes. The release manifest identifies the source commit that produced the
 wheel. For development checkouts and older releases, pin the full source
 commit.
 
-This checkout installs the Agents SDK from PyPI. If your app still uses
+Turnspan 18 installs the Agents SDK from PyPI. If your app still uses
 the Turnspan 17 wheel, it needs Git and access to GitHub.
 [Check that wheel's SDK source](#verify-the-turnspan-17-sdk).
 
@@ -124,12 +124,17 @@ a temporary environment, then install the checkout and its requirements.
 If the app still pins the Turnspan 17 wheel, the first sync uses Git
 to reproduce that environment.
 
+Match the extras in the editable install to your app. The example uses
+`[fastapi,sqlite]`. Omit the brackets for the core server. Installing only
+the core package can leave an app's optional dependencies below the
+candidate's minimum versions.
+
 ```sh
 turnspan_checkout=/absolute/path/to/turnspan
 candidate_env="$(mktemp -d)/venv"
 UV_PROJECT_ENVIRONMENT="$candidate_env" uv sync --locked
 uv pip install --python "$candidate_env/bin/python" \
-  --reinstall-package openai-chatkit --editable "$turnspan_checkout"
+  --reinstall-package openai-chatkit --editable "${turnspan_checkout}[fastapi,sqlite]"
 "$candidate_env/bin/python" -c 'import turnspan; print(turnspan.__file__)'
 "$candidate_env/bin/python" -m pytest
 ```

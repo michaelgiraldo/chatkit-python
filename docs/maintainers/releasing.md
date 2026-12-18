@@ -111,9 +111,10 @@ delivery mode to verify that the saved policy wins.
 The Turnspan 17 writer uses OpenAI Python 3.72.0 and the
 [Agents SDK commit in the published wheel](../guides/pin-the-fork.md#verify-the-turnspan-17-sdk).
 Git and GitHub access are required to reproduce this historical environment.
-The release check verifies the commit because both writers report SDK version
-`0.27.0`. Turnspan 17 cannot save an approval after a cancelled input check,
-so its four cases cover both delivery modes and both review states.
+The release check verifies the commit because the Turnspan 16 and 17
+writers both report SDK version `0.27.0`. Turnspan 17 cannot save an
+approval after a cancelled input check, so its four cases cover both
+delivery modes and both review states.
 
 For Turnspan 16 and 17, eight callback cases per writer switch the worker's default,
 check the original response ID or local history, and repeat the same
@@ -155,8 +156,9 @@ commit, prepare a new version and verify its merged commit.
 
 Publish the bundle from the successful GitHub Actions verification run.
 Use its run ID in place of `RUN_ID`. Download the bundle into a fresh
-directory, then verify it against the same SHA. The manifest records the source commit, passing CI run, wheel
-digest, and SDK versions used by each Python consumer.
+directory, then verify it against the same SHA. The manifest records the
+source commit, passing CI run, wheel digest and SDK versions used by
+each Python consumer.
 
 ```sh
 gh run download RUN_ID --repo michaelgiraldo/chatkit-python \
