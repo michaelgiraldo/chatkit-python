@@ -1,6 +1,6 @@
 # Update with make stable-install-write TURNSPAN_VERSION=VERSION.
-version = "1.6.6+turnspan.17"
-commit = "500714b051ee949f0fa199a1b2217f17ea16acec"
-wheel = "openai_chatkit-1.6.6+turnspan.17-py3-none-any.whl"
-sha256 = "1a564f17214c268867ae74ab7aa99b72088bf3b7cc0ec38d0f3785503b4cb0dc"
+version = "1.6.6+turnspan.18"
+commit = "b885a5599043fdf456f9ed69393253183bbff1ee"
+wheel = "openai_chatkit-1.6.6+turnspan.18-py3-none-any.whl"
+sha256 = "36fabbafb00d42f206de5d8173478a79b4cc652256b0e8315230b443d4ad5be8"
 extras = "fastapi,sqlite"
