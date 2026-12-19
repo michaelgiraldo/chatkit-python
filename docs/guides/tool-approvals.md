@@ -139,11 +139,12 @@ that shortcut.
 
 An approval receipt prevents a repeated decision from starting a second
 turn. A single turn can still involve multiple HTTP attempts. The
-[Agents SDK change in Turnspan 17](https://github.com/openai/openai-agents-python/pull/6663)
-disables automatic OpenAI client retries for requests with a hosted MCP
-tool or approval response. The PyPI 0.27.0 build can resend those
-requests after a timeout or HTTP 503. [Verify the installed SDK commit](pin-the-fork.md#verify-the-turnspan-17-sdk)
-when upgrading.
+[Agents SDK retry policy](https://github.com/openai/openai-agents-python/pull/6663)
+in 0.28.0 disables automatic OpenAI client retries for requests with a
+hosted MCP tool or approval response. The Turnspan 17 Git pin includes this
+fix, but the PyPI 0.27.0 build can resend those requests after a timeout
+or HTTP 503. If you still run Turnspan 17,
+[verify the installed SDK commit](pin-the-fork.md#verify-the-turnspan-17-sdk).
 
 If the tool can change data and repeating it would be unsafe, pass an
 `AsyncOpenAI(max_retries=0)` client to `OpenAIResponsesModel` for that agent.

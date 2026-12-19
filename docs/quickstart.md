@@ -2,10 +2,8 @@
 
 Run the local demo to send a message, try an interactive widget, and reopen a
 conversation in ChatKit. The demo runs a scripted agent and needs no model
-API key. To install a wheel in an app, check the
-[Turnspan 17 SDK requirements](guides/pin-the-fork.md#verify-the-turnspan-17-sdk)
-and use the command from the
-[corresponding GitHub release](https://github.com/michaelgiraldo/chatkit-python/releases).
+API key. To [install a wheel in an app](guides/pin-the-fork.md), use the
+command from the [corresponding GitHub release](https://github.com/michaelgiraldo/chatkit-python/releases).
 
 <!-- release-checkout -->
 
@@ -16,7 +14,7 @@ The scripted demo opens `chatkit-demo.db` on the first valid request to
 `/chatkit`. The model demo opens `chatkit-model.db` at startup. Opening
 either file can upgrade its schema.
 
-Install Git, `uv` and `make`, then run this command from the root of the checkout.
+With `uv` and `make` installed, run this command from the root of the checkout.
 
 ```sh
 make demo
@@ -101,8 +99,9 @@ and the text `Hello, world!`. The deterministic model runs without an API key.
 
 Run `make browser-install` once to install Playwright's Chromium, then run
 `make browser-check` to build a wheel and exercise the official ChatKit
-component against that wheel on Python 3.14 and 3.15. The browser needs network
-access to load the component.
+component against that wheel on Python 3.14 and 3.15. These checks need
+Git to reproduce the Turnspan 17 installation and network access to
+download the historical wheels and load the component.
 
 ## Generate model responses
 

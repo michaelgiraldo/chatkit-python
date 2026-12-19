@@ -6,7 +6,7 @@ app retains. Use a disposable account and synthetic messages for these checks.
 | Check | Evidence to collect |
 | --- | --- |
 | [Installed build](pin-the-fork.md#verify-what-serves-live-traffic) | The serving revision uses the intended wheel and source commit. |
-| [Store migration](../migrations/15-to-16.md) | A backup reloads, history pages are consistent and old workers are stopped before cutover. |
+| Store migration | Rehearse the [SQLite upgrade](../migrations/15-to-16.md#upgrade-a-sqlite-database), [worker cutover](../migrations/16-to-17.md#plan-the-worker-upgrade) and [restart checks](../migrations/17-to-18.md#rehearse-a-restart) that apply to your starting version. |
 | [Access control](#security-and-authentication) | The owner can reopen a thread. Another visitor cannot read it or use its attachments. |
 | [Streaming](#check-thread-history-with-a-signed-visitor-session) | Stop a reply, reopen the partial result and send a follow-up. |
 | [Monitoring](#monitor-logs-and-errors) | A failed request can be traced to its saved outcome without logging content. |

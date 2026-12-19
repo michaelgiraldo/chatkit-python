@@ -106,7 +106,7 @@ class NoticeEvent(BaseModel):
     level: Literal["info", "warning", "danger"]
     message: str
     """
-    Supports markdown e.g. "You've reached your limit of 100 messages. [Upgrade](https://...) to a paid plan."
+    Supports Markdown, such as `You've reached your limit. [Upgrade](https://example.com/plans) to continue.`
     """
     title: str | None = None
 

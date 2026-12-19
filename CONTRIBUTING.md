@@ -48,22 +48,20 @@ and local links. Choose additional checks based on what changed.
   checks for updates and known vulnerabilities.
 - `make sdk-min-check` checks direct minimums and runs the full suite with
   all runtime extras.
-- Run `make sdk-check OPENAI_VERSION=3.72.0` to test the client with the
-  [pinned Agents SDK commit](docs/maintainers/upstream.md#sdk-checks-for-turnspan-17).
-  The commit and the older PyPI build both report `0.27.0`. Omit
-  `AGENTS_VERSION` to keep the Git source. Set it to test a published
-  candidate and add `FULL=1` to run the full suite. The
-  [published SDK upgrade](docs/maintainers/upstream.md#check-the-next-agents-release)
-  is planned for Turnspan 18.
+- Run `make sdk-check AGENTS_VERSION=0.28.0` to test a published Agents SDK
+  against the locked OpenAI client. Set `OPENAI_VERSION` to test a client
+  release and add `FULL=1` for the full suite. See the
+  [SDK checks](docs/maintainers/upstream.md#sdk-checks).
 
 ### Wheels and browser tests
 
 - `make wheel-check` checks imports, types and extras in a wheel built
   from the working tree.
 - `make candidate-check` also tests the installed app, the
-  [Turnspan 15 database upgrade](tests/migrate_sqlite.py), and Turnspan 16
+  [Turnspan 15 database upgrade](tests/migrate_sqlite.py), and Turnspan 16 and 17
   recovery for [approvals](tests/migrate_approvals.py) and
   [browser callbacks](tests/migrate_callbacks.py) on Python 3.14 and 3.15.
+  The historical Turnspan 17 environment needs Git and access to GitHub.
 - Run `make browser-install` once to install Chromium. Use `make browser-check`
   to test the installed app from the working tree or `make release-check`
   to verify the wheel built from committed `HEAD` in Chromium.
@@ -83,7 +81,7 @@ that also exist on GitHub.
 Add new pages to [zensical.toml](zensical.toml) and stage them before
 `make docs-check`. The [link checker](scripts/check-docs-links.py) uses the
 Git index to detect links to files missing from a commit. For breaking
-changes, update the [migration guide](docs/migrations/16-to-17.md) and
+changes, update the [migration guide](docs/migrations/17-to-18.md) and
 [changelog](docs/release.md). Follow the [release guide](docs/maintainers/releasing.md)
 to verify the exact commit and advance the published manual. Use
 `make stable-docs` to check the published manual and install link.

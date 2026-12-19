@@ -9,8 +9,9 @@ notes. The release manifest identifies the source commit that produced the
 wheel. For development checkouts and older releases, pin the full source
 commit.
 
-For Turnspan 17, install in a fresh environment with Git and access to
-GitHub. [Check the SDK source](#verify-the-turnspan-17-sdk) when upgrading.
+Turnspan 18 installs the Agents SDK from PyPI. If your app still uses
+the Turnspan 17 wheel, it needs Git and access to GitHub.
+[Check that wheel's SDK source](#verify-the-turnspan-17-sdk).
 
 ## Choose install extras
 
@@ -70,8 +71,8 @@ manifest before committing the lockfile. Commit both
 your build so it installs the reviewed dependency graph.
 
 Before changing the pin on an existing app, follow the migration for the
-version you are adopting. See [Migrate from 16 to 17](../migrations/16-to-17.md),
-[Migrate from 15 to 16](../migrations/15-to-16.md), or look up an
+version you are adopting. See [Migrate from 17 to 18](../migrations/17-to-18.md),
+[Migrate from 16 to 17](../migrations/16-to-17.md), or look up an
 [earlier release](../release.md).
 
 ## Verify the Turnspan 17 SDK
@@ -120,14 +121,20 @@ metadata, verify the SDK commit in the build record before deployment.
 Review the [changelog](../release.md) in the checkout you want to test. Run
 these commands in your app directory to install its locked dependencies in
 a temporary environment, then install the checkout and its requirements.
-The installer uses Git to fetch the [pinned Agents SDK](../migrations/16-to-17.md#update-dependency-pins).
+If the app still pins the Turnspan 17 wheel, the first sync uses Git
+to reproduce that environment.
+
+Match the extras in the editable install to your app. The example uses
+`[fastapi,sqlite]`. Omit the brackets for the core server. Installing only
+the core package can leave an app's optional dependencies below the
+candidate's minimum versions.
 
 ```sh
 turnspan_checkout=/absolute/path/to/turnspan
 candidate_env="$(mktemp -d)/venv"
 UV_PROJECT_ENVIRONMENT="$candidate_env" uv sync --locked
 uv pip install --python "$candidate_env/bin/python" \
-  --reinstall-package openai-chatkit --editable "$turnspan_checkout"
+  --reinstall-package openai-chatkit --editable "${turnspan_checkout}[fastapi,sqlite]"
 "$candidate_env/bin/python" -c 'import turnspan; print(turnspan.__file__)'
 "$candidate_env/bin/python" -m pytest
 ```
@@ -139,8 +146,8 @@ dependency requirements. An exact app pin to a released version may report
 a mismatch because the temporary environment uses the candidate. Investigate
 missing packages or incompatible runtime dependencies reported by the check.
 
-The candidate can replace packages in the temporary environment. Install
-its dependencies and [verify the Agents SDK source](#verify-the-turnspan-17-sdk)
+The candidate can replace packages in the temporary environment. Check
+the [resolved SDK versions](../migrations/17-to-18.md#check-the-installation)
 with the temporary environment's Python. Before adopting a release, update
 the version and source pin, regenerate the lockfile, and run `uv sync --locked`
 again.

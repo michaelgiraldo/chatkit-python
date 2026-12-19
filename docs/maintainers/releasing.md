@@ -17,9 +17,10 @@ direct minimums against `uv.lock`, previews compatible upgrades, shows newer
 direct releases and checks for known vulnerabilities without changing the lockfile.
 
 The wheel checks compare the base requirements in `pyproject.toml` with the
-wheel metadata. When the Agents SDK comes from Git, both installed environments
-must report the commit the wheel requires. Check the revision in both rows
-of the release notes. Include any special installation steps in the
+wheel metadata. Each clean install must resolve an Agents SDK from the
+declared version range on the package index. For a Git requirement,
+verify the exact commit instead. Check both Python rows in the release notes.
+Include any special installation steps in the
 [changelog](../release.md) so they appear in the generated notes.
 
 Review the changelog and test the candidate before adopting an upgrade.
@@ -98,7 +99,8 @@ candidate then opens each database.
 | --- | --- |
 | Turnspan 15 | Upgrade schema 2 to 3, check integrity and user isolation, retry a message with private tool history and resume waiting and accepted approvals. |
 | Turnspan 16 approvals | Restore guarded reviews on schema 3, block incomplete checks, preserve receipts when a local tool is missing and run the approved tool once after restoration. |
-| Turnspan 16 browser tools | Resume waiting and accepted callbacks in all four memory combinations. Verify that the browser and server results each appear once in the next local replay. |
+| Turnspan 17 approvals | Resume waiting and accepted reviews with the published Agents SDK after a restart. Verify each approved tool runs once. |
+| Turnspan 16 and 17 browser tools | Resume waiting and accepted callbacks in all four memory combinations. Verify that the browser and server results each appear once in the next local replay. |
 
 The Turnspan 16 writer uses the released Agents SDK 0.27.0 and OpenAI
 Python 3.68.0. This reproduces checkpoints saved after a cancelled parallel
@@ -106,11 +108,19 @@ check. Eight cases cover both delivery modes, waiting and accepted reviews,
 and successful and cancelled checks. The candidate uses the opposite default
 delivery mode to verify that the saved policy wins.
 
-Eight separate callback cases switch the new worker's callback default,
+The Turnspan 17 writer uses OpenAI Python 3.72.0 and the
+[Agents SDK commit in the published wheel](../guides/pin-the-fork.md#verify-the-turnspan-17-sdk).
+Git and GitHub access are required to reproduce this historical environment.
+The release check verifies the commit because the Turnspan 16 and 17
+writers both report SDK version `0.27.0`. Turnspan 17 cannot save an
+approval after a cancelled input check, so its four cases cover both
+delivery modes and both review states.
+
+For Turnspan 16 and 17, eight callback cases per writer switch the worker's default,
 check the original response ID or local history, and repeat the same
 submission to verify that the model runs only once.
 
-Keep both writers, their digests and the historical SDK pins in
+Keep all writers, their digests and the historical SDK pins in
 `scripts/check-release.py` when updating `stable-release.toml`.
 Add a migration case when persisted behavior changes, even if the database
 schema stays the same. Check [custom approval stores](../migrations/16-to-17.md#port-a-custom-approval-store)
@@ -146,8 +156,9 @@ commit, prepare a new version and verify its merged commit.
 
 Publish the bundle from the successful GitHub Actions verification run.
 Use its run ID in place of `RUN_ID`. Download the bundle into a fresh
-directory, then verify it against the same SHA. The manifest records the source commit, passing CI run, wheel
-digest, and SDK versions used by each Python consumer.
+directory, then verify it against the same SHA. The manifest records the
+source commit, passing CI run, wheel digest and SDK versions used by
+each Python consumer.
 
 ```sh
 gh run download RUN_ID --repo michaelgiraldo/chatkit-python \

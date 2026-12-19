@@ -6,6 +6,45 @@ The distribution is `openai-chatkit`. Turnspan publishes fork builds with a
 `+turnspan.N` suffix on GitHub. The [upstream project](https://github.com/openai/chatkit-python)
 publishes to PyPI.
 
+## Turnspan 18 (`1.6.6+turnspan.18`)
+
+Turnspan 18 installs the [Agents SDK](https://github.com/openai/openai-agents-python/releases/tag/v0.28.0)
+from PyPI. Installing the Turnspan wheel no longer requires Git. The
+ChatKit web component, Python 3.14 minimum and SQLite schema 3 stay the same.
+
+### Upgrading from Turnspan 17
+
+- Replace the Turnspan wheel, remove any override for Agents SDK commit
+  `459fa52` and refresh the app lockfile. Follow the [migration guide](migrations/17-to-18.md)
+  to check pending approvals and browser callbacks after a restart.
+- Allow `openai-agents>=0.28.0,<0.29` and `openai>=3.74.0,<4` in your app.
+  The updated OpenAI Python client includes
+  [async stream cleanup and retry fixes](https://github.com/openai/openai-python/releases/tag/v3.73.0)
+  and [Responses tool update support](https://github.com/openai/openai-python/releases/tag/v3.74.0).
+- The `fastapi` extra now requires `fastapi>=0.168.3,<1` and
+  `starlette>=1.11.0,<2`. Check [multipart filenames](guides/upload-files.md#direct-upload)
+  if your clients specify a form charset.
+
+### Structured tool results
+
+With `RunConfig.call_model_input_filter`, a request can use a summary
+while the original structured tool result stays in [local history](concepts/model-memory.md#control-what-the-agent-can-reuse).
+A later unfiltered request can see the full result. Remove sensitive
+fields before returning tool output. Upgrading cannot restore details
+already removed from saved exchanges.
+
+### Development and verification
+
+- Reopen pending and accepted approvals and browser callbacks from the
+  published Turnspan 17 wheel on Python 3.14 and 3.15. Keep the existing
+  Turnspan 15 and 16 migration checks.
+- Update the lockfile to jiter `0.21.0`, platformdirs `4.16.0` and
+  python-multipart `0.0.37`. Run CI with uv `0.14.0`, lint with Ruff
+  `0.17.8` and test the web component with Playwright `1.66.1` and
+  Chromium `161.0.8219.4`.
+- Use `gpt-6.2-sol` explicitly in the agent examples to match the
+  [model demo](quickstart.md#generate-model-responses). Apps choose their own model.
+
 ## Turnspan 17 (`1.6.6+turnspan.17`)
 
 Turnspan 17 checks tool approvals before review and again after a restart,

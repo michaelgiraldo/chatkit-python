@@ -1,10 +1,8 @@
-"""Reopen guarded approvals written by the published Turnspan 16 wheel."""
+"""Reopen guarded approvals written by Turnspan 16 or 17."""
 
-import argparse
 import asyncio
 import json
 from contextlib import contextmanager
-from importlib.metadata import version
 from pathlib import Path
 from typing import Literal
 from unittest import TestCase
@@ -27,6 +25,7 @@ from tests.migrate_sqlite import (
     allow,
     consume,
     message,
+    migration_args,
     replay_approval,
 )
 from turnspan.errors import ApprovalError
@@ -171,24 +170,21 @@ async def read(store: SQLiteThreadStore[RequestContext], item: GuardedApproval) 
 
 
 async def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=["write", "read"])
-    parser.add_argument("database", type=Path)
-    args = parser.parse_args()
+    args = migration_args(__doc__)
     path: Path = args.database
     ids = path.with_suffix(".json")
     adapter = TypeAdapter(list[GuardedApproval])
+    # Turnspan 17 refuses to save an approval if the parallel check was cancelled.
+    cancellations = (False, True) if args.writer == "1.6.6+turnspan.16" else (False,)
     cases: list[tuple[Delivery, bool, bool]] = [
         (delivery, accepted, cancelled)
         for delivery in ("streaming", "reviewed_text")
         for accepted in (False, True)
-        for cancelled in (False, True)
+        for cancelled in cancellations
     ]
     if args.phase == "write":
-        assert version("openai-chatkit") == "1.6.6+turnspan.16"
-        assert version("openai-agents") == "0.27.0"
         if path.exists() or ids.exists():
-            parser.error("Use a new disposable database path.")
+            raise FileExistsError("Use a new disposable database path.")
         store = SQLiteThreadStore[RequestContext](path)
         approvals = [await write(store, *case) for case in cases]
         ids.write_bytes(adapter.dump_json(approvals))

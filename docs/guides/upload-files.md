@@ -144,6 +144,10 @@ server-side size and MIME type limits in `upload_to_blob_store`. Use a fresh
 attachment ID for each new upload. Keep a way to reclaim uploaded files whose
 record was never registered.
 
+Send filenames and text fields as UTF-8. [Starlette 1.11](https://github.com/Kludex/starlette/releases/tag/1.11.0)
+ignores the outer multipart `charset` and falls back to Latin-1 when a
+value cannot be decoded as UTF-8. This does not change the uploaded file bytes.
+
 ## Two-phase upload
 
 Provide an async `prepare_upload` callback that returns `PreparedUpload`.

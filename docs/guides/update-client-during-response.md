@@ -124,6 +124,7 @@ async def get_selected_canvas_nodes(ctx: ToolContext[AgentContext]) -> None:
 
 assistant = Agent[AgentContext](
     name="Canvas assistant",
+    model="gpt-6.2-sol",
     tools=[get_selected_canvas_nodes],
     tool_use_behavior=StopAtTools(stop_at_tool_names=[get_selected_canvas_nodes.name]),
 )

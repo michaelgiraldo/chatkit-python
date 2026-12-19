@@ -180,7 +180,7 @@ def _check_names(checks: Sequence[InputGuardrail]) -> list[tuple[str, bool]]:
 def _verify_results(
     required: list[InputGuardrail], results: list[dict[str, Any]]
 ) -> None:
-    # Agents 0.27 writes null for an unnamed check and assigns this placeholder
+    # The SDK writes null for an unnamed check and assigns this placeholder
     # when restoring it. The binding separately records the effective name.
     unnamed = "deserialized_input_guardrail"
     expected = Counter(check.name or unnamed for check in required)

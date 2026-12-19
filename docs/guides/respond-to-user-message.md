@@ -6,7 +6,8 @@ Pass an Agents SDK agent and a conversation store to `Server`. In this
 example FastAPI accepts requests from the ChatKit web component and SQLite
 persists conversations. Install the [`fastapi` and `sqlite` extras](pin-the-fork.md#choose-install-extras).
 Configure your model provider's credentials on the server before sending
-a message.
+a message. Your app chooses the model on the agent. This example uses
+the same model as the [model demo](../quickstart.md#generate-model-responses).
 
 ```python
 from dataclasses import dataclass
@@ -24,7 +25,9 @@ class RequestContext:
 
 
 agent = Agent[AgentContext[RequestContext]](
-    name="Assistant", instructions="Answer the user's question clearly."
+    name="Assistant",
+    model="gpt-6.2-sol",
+    instructions="Answer the user's question clearly.",
 )
 store = SQLiteThreadStore[RequestContext]("threads.db")
 server = Server(agent, store=store)
