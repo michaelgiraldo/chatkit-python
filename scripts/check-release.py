@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
+from scripts.release_api import snapshot
 from scripts.release_bundle import check_bundle, public_tag_target
 from scripts.release_core import (
     APP_EXTRAS,
@@ -488,6 +489,10 @@ def check_release(
             raise ValueError(f"Release tag {tag} points to {target}. Bump the version.")
 
         wheel = build_wheel(source, scratch / "dist", version)
+        if snapshot(wheel) != snapshot(source):
+            raise ValueError(
+                "Built wheel and checkout expose different public declarations."
+            )
         digest = sha256(wheel)
         check_wheel_imports(source, wheel)
         consumers = check_supported_installs(
