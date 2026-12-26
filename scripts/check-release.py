@@ -3,16 +3,13 @@
 import argparse
 import json
 import os
-import posixpath
 import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
-import tomllib
 from pathlib import Path
-from urllib.parse import quote, urlsplit
 from urllib.request import urlopen
 from zipfile import ZipFile
 
@@ -24,7 +21,6 @@ from scripts.release_api import snapshot
 from scripts.release_bundle import check_bundle, public_tag_target
 from scripts.release_core import (
     APP_EXTRAS,
-    CANDIDATE,
     CI_RUN_PATTERN,
     COMMIT_PATTERN,
     GITHUB_REPO,
@@ -33,10 +29,11 @@ from scripts.release_core import (
     RELEASE_PYTHONS,
     Migration,
     install_command,
-    label,
     package_name,
+    package_versions,
     previous,
     release_asset,
+    release_section,
     sha256,
     wheel_name,
 )
@@ -175,35 +172,6 @@ raise SystemExit(pytest.main([
     "-o", "asyncio_default_fixture_loop_scope=function", *tests
 ]))
 """
-
-
-def release_section(source: Path, version: str, sha: str) -> str:
-    changelog = (source / "docs/release.md").read_text(encoding="utf-8")
-    number = label(version)
-    title = (
-        f"Turnspan {number}"
-        if package_name(version) == "turnspan"
-        else f"Turnspan {number} (`{version}`)"
-    )
-    heading = rf"^## {re.escape(title)}\n"
-    matches = list(re.finditer(heading, changelog, re.MULTILINE))
-    if len(matches) != 1:
-        raise ValueError(f"Expected one changelog section for {version}")
-    content = re.split(
-        r"^## ", changelog[matches[0].end() :], maxsplit=1, flags=re.MULTILINE
-    )[0].strip()
-    if not content:
-        raise ValueError(f"The changelog section for {version} is empty")
-
-    def pin_link(match: re.Match[str]) -> str:
-        link = urlsplit(match[1])
-        path = posixpath.normpath(posixpath.join("docs", link.path))
-        target = f"{GITHUB_REPO}/blob/{sha}/{quote(path, safe='/')}"
-        if link.fragment:
-            target += f"#{quote(link.fragment)}"
-        return f"]({target})"
-
-    return re.sub(r"\]\((?![\w+.-]+:|[/#])([^\s)]+)\)", pin_link, content)
 
 
 def check_consumer(
@@ -363,20 +331,6 @@ def check_wheel_imports(source: Path, wheel: Path) -> None:
         check=True,
         stdout=sys.stderr,
     )
-
-
-def package_versions(source: Path) -> tuple[str, dict[str, str]]:
-    project = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))[
-        "project"
-    ]
-    version = project["version"]
-    if project["name"] != "turnspan" or not re.fullmatch(CANDIDATE, version):
-        raise ValueError("The source must declare a canonical Turnspan version.")
-    lockfile = tomllib.loads((source / "uv.lock").read_text(encoding="utf-8"))
-    locked = {package["name"]: package["version"] for package in lockfile["package"]}
-    if locked.get("turnspan") != version:
-        raise ValueError("Update uv.lock to match the source version.")
-    return version, locked
 
 
 def migration_wheel(scratch: Path, migration: Migration) -> Path:

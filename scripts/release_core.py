@@ -2,11 +2,13 @@
 
 import hashlib
 import json
+import posixpath
 import re
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 REPO = "michaelgiraldo/chatkit-python"
 GITHUB_REPO = f"https://github.com/{REPO}"
@@ -140,3 +142,46 @@ def previous(source: Path) -> Migration:
     data = json.loads((source / "release/previous.json").read_bytes())
     record = manifest_record(data)
     return Migration(record["version"], record["sha256"], sdk_matrix(data))
+
+
+def release_section(source: Path, version: str, sha: str) -> str:
+    changelog = (source / "docs/release.md").read_text(encoding="utf-8")
+    number = label(version)
+    title = (
+        f"Turnspan {number}"
+        if package_name(version) == "turnspan"
+        else f"Turnspan {number} (`{version}`)"
+    )
+    heading = rf"^## {re.escape(title)}\n"
+    matches = list(re.finditer(heading, changelog, re.MULTILINE))
+    if len(matches) != 1:
+        raise ValueError(f"Expected one changelog section for {version}")
+    content = re.split(
+        r"^## ", changelog[matches[0].end() :], maxsplit=1, flags=re.MULTILINE
+    )[0].strip()
+    if not content:
+        raise ValueError(f"The changelog section for {version} is empty")
+
+    def pin_link(match: re.Match[str]) -> str:
+        link = urlsplit(match[1])
+        path = posixpath.normpath(posixpath.join("docs", link.path))
+        target = f"{GITHUB_REPO}/blob/{sha}/{quote(path, safe='/')}"
+        if link.fragment:
+            target += f"#{quote(link.fragment)}"
+        return f"]({target})"
+
+    return re.sub(r"\]\((?![\w+.-]+:|[/#])([^\s)]+)\)", pin_link, content)
+
+
+def package_versions(source: Path) -> tuple[str, dict[str, str]]:
+    project = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))[
+        "project"
+    ]
+    version = project["version"]
+    if project["name"] != "turnspan" or not re.fullmatch(CANDIDATE, version):
+        raise ValueError("The source must declare a canonical Turnspan version.")
+    lockfile = tomllib.loads((source / "uv.lock").read_text(encoding="utf-8"))
+    locked = {package["name"]: package["version"] for package in lockfile["package"]}
+    if locked.get("turnspan") != version:
+        raise ValueError("Update uv.lock to match the source version.")
+    return version, locked

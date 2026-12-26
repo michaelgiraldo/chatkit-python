@@ -1,4 +1,4 @@
-.PHONY: sync install format format-check lint pyright test dependency-check sdk-check sdk-min-check build wheel-check demo docs-check preview-docs stable-docs rehearse-release serve-docs check candidate-check api-check release-check browser-install browser-check
+.PHONY: sync install format format-check lint pyright test dependency-check sdk-check sdk-min-check build wheel-check demo docs-check preview-docs stable-docs rehearse-release serve-docs check candidate-check api-check prepare-release release-readiness release-check browser-install browser-check
 
 # Pass the version explicitly because uv --no-config skips .python-version.
 TURNSPAN_PYTHON ?= $(shell cat .python-version)
@@ -75,6 +75,12 @@ serve-docs:
 	$(DOCS_RUN) zensical serve
 
 check: format-check lint pyright test docs-check
+
+prepare-release:
+	$(UV) run --no-project --isolated python -m scripts.prepare_release --version "$$TURNSPAN_VERSION"
+
+release-readiness:
+	$(UV) run --no-project --isolated python -m scripts.prepare_release --check $(if $(filter 1,$(IF_AHEAD)),--if-ahead)
 
 api-check:
 	$(UV) run --no-project --isolated python -m scripts.release_api
