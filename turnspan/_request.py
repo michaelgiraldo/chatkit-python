@@ -1,5 +1,6 @@
 """Request-local correlation shared by admission, stream reads and cleanup."""
 
+import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -127,7 +128,7 @@ def failure_stage(operation: Stage) -> Iterator[None]:
     """Preserve the innermost stage without changing the exception the app catches."""
     try:
         yield
-    except Exception as error:
+    except (Exception, asyncio.CancelledError) as error:
         request = current_request()
         if request is not None:
             failure = request.failure(error)

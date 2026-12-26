@@ -219,6 +219,8 @@ async def test_effect_scope_and_reservation_race(tmp_path: Path):
     [
         ("reserve", Stage.RESERVE_EFFECT),
         ("apply", Stage.AGENT_TOOL),
+        ("sdk_timeout", Stage.AGENT_TOOL),
+        ("app_timeout", Stage.AGENT_TOOL),
         ("resolve", Stage.RESOLVE_EFFECT),
     ],
 )
@@ -236,18 +238,24 @@ async def test_sdk_default_formatter_cannot_hide_uncertain_write(
     async def fail(*args, **kwargs):
         raise OSError("private store detail")
 
-    if fault != "apply":
+    if fault in ("reserve", "resolve"):
         monkeypatch.setattr(store, fault + "_effect", fail)
 
-    @function_tool
+    @function_tool(timeout=0.1 if fault == "sdk_timeout" else None)
     async def mark(ctx: RunContextWrapper[AgentContext[RequestContext]]) -> str:
         async def write(effect_id: str):
             applied.append(effect_id)
             if fault == "apply":
                 raise TimeoutError("private outcome")
+            if fault == "sdk_timeout":
+                await asyncio.Event().wait()
+            if fault == "app_timeout":
+                deadline.reschedule(asyncio.get_running_loop().time())
+                await asyncio.sleep(0)
             return "done"
 
-        return await ctx.context.run_effect("sample", write)
+        async with asyncio.timeout(None) as deadline:
+            return await ctx.context.run_effect("sample", write)
 
     model = ScriptedModel([
         [function_call("mark", {}, call_id="test")],

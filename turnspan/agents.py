@@ -142,7 +142,7 @@ class AgentContext[TContext](BaseModel):
                     *scope, receipt.effect_id, self.request_context, applied=True
                 )
             return result
-        except Exception as error:
+        except (Exception, asyncio.CancelledError) as error:
             # A tool formatter may translate exceptions into a normal result.
             # Retain only a safe marker and the original diagnostic identity.
             if self._effect_failure is None:
@@ -150,6 +150,10 @@ class AgentContext[TContext](BaseModel):
                     "Verify the action before retrying."
                 )
                 share_identity(error, self._effect_failure)
+            # A deadline can convert cancellation into a tool result outside
+            # this frame. Keep the marker, but preserve caller cancellation.
+            if isinstance(error, asyncio.CancelledError):
+                raise
             raise self._effect_failure from None
 
     def request_client_tool(
