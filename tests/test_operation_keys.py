@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 from agents import Agent, RunConfig
 from agents.testing import ScriptedModel, assistant_message
+from pydantic import BaseModel, Field
 
 from tests._types import RequestContext
 from tests.helpers.mock_store import seed_thread
@@ -18,6 +19,7 @@ from tests.helpers.storage_contract import make_thread
 from tests.test_native_history import OWNER, message, run
 from turnspan.actions import IncomingAction
 from turnspan.errors import ConflictError, InvalidOperationError
+from turnspan.models import UserMessageTagContent
 from turnspan.operations import (
     AddUserMessage,
     CreateThread,
@@ -223,6 +225,23 @@ async def test_unsupported_payloads_and_operations_are_rejected(
 ):
     with pytest.raises(InvalidOperationError):
         await submit(worker(tmp_path / "invalid.db"), request_factory())
+
+
+@pytest.mark.parametrize("kind", ["widget", "create", "message"])
+async def test_keyed_json_cannot_hide_fields(tmp_path: Path, kind: str):
+    class Choice(BaseModel):
+        account: int = Field(exclude=True)
+
+    payload = {"choices": [Choice(account=1)]}
+    data = message("Select")
+    data.content.append(UserMessageTagContent(id="id", text="tag", data=payload))
+    operation = {
+        "widget": widget(payload),
+        "create": CreateThread(input=data),
+        "message": AddUserMessage(thread_id="thread", input=data),
+    }[kind]
+    with pytest.raises(InvalidOperationError):
+        await submit(worker(tmp_path / "invalid.db"), operation)
 
 
 @pytest.mark.parametrize("key", ["", "  ", "x" * 257, 3])

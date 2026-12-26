@@ -23,6 +23,7 @@ from .errors import (
 )
 from .execution import OperationBinding
 from .logger import finish_request, log_failure
+from .models import UserMessageTagContent
 from .operations import AddUserMessage, CreateThread, StreamWidgetAction
 from .store import ThreadStore
 
@@ -44,6 +45,13 @@ def bind_operation(
     try:
         # Restrict Any fields to JSON. Coercing keys or special values to
         # strings could conflate distinct action arguments with one another.
+        # Check before model_dump can discard fields from nested models.
+        if isinstance(operation, StreamWidgetAction):
+            _JSON_PAYLOAD.validate_python(operation.action.payload, strict=True)
+        else:
+            for part in operation.input.content:
+                if isinstance(part, UserMessageTagContent):
+                    _JSON_PAYLOAD.validate_python(part.data, strict=True)
         payload = _JSON_PAYLOAD.validate_python(
             operation.model_dump(warnings="error"), strict=True
         )
