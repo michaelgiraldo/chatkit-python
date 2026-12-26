@@ -1,4 +1,4 @@
-.PHONY: sync install format format-check lint pyright test dependency-check sdk-check sdk-min-check build wheel-check demo docs-check preview-docs stable-docs rehearse-release serve-docs check candidate-check api-check prepare-release release-readiness release-check browser-install browser-check
+.PHONY: sync install format format-check lint pyright test dependency-check sdk-check sdk-min-check build wheel-check demo docs-check preview-docs candidate-docs stable-docs rehearse-release serve-docs check candidate-check api-check prepare-release release-readiness release-check browser-install browser-check
 
 # Pass the version explicitly because uv --no-config skips .python-version.
 TURNSPAN_PYTHON ?= $(shell cat .python-version)
@@ -66,6 +66,10 @@ docs-check:
 preview-docs:
 	$(UV) run --no-project --isolated python scripts/build-stable-docs.py --preview
 	$(UV) run --no-project --isolated python scripts/check-docs-links.py --site build/preview-docs
+
+candidate-docs:
+	$(UV) run --no-project --isolated python scripts/build-stable-docs.py --bundle "$$RELEASE_BUNDLE" --expected-sha "$(shell git rev-parse HEAD)"
+	$(UV) run --no-project --isolated python scripts/check-docs-links.py --site build/candidate/stable-docs --stable
 
 stable-docs:
 	$(UV) run --no-project --isolated python scripts/build-stable-docs.py --expected-sha "$$EXPECTED_SHA"

@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
-from scripts.release_bundle import published
+from scripts.release_bundle import check_bundle, published
 from scripts.release_core import GITHUB_REPO as REPOSITORY
 from scripts.release_core import install_command, label, major, package_name
 from scripts.verify_public import page_digests
@@ -93,7 +93,13 @@ cd turnspan-demo
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--bundle",
+        type=Path,
+        help="Rehearse the stable layout against a local verified candidate",
+    )
+    mode.add_argument(
         "--preview", action="store_true", help="Render committed HEAD locally"
     )
     parser.add_argument("--expected-sha", default="")
@@ -102,12 +108,16 @@ def main() -> None:
     if args.preview:
         clone = ["--no-local", str(ROOT)]
         output = ROOT / "build" / "preview-docs"
+    elif args.bundle:
+        record = check_bundle(args.bundle, args.expected_sha)
+        clone = ["--no-local", str(ROOT)]
+        output = ROOT / "build" / "candidate" / "stable-docs"
     else:
         with tempfile.TemporaryDirectory() as download:
             record = published(Path(download), args.expected_sha)
         clone = ["--branch", f"v{record['version']}", REPOSITORY]
         output = ROOT / "build" / "stable-docs"
-    output.parent.mkdir(exist_ok=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         scratch = Path(directory)
         source = scratch / "release"
@@ -136,9 +146,7 @@ def main() -> None:
                 or version != record["version"]
                 or project["project"]["name"] != package_name(version)
             ):
-                raise ValueError(
-                    "Release source does not match the published manifest."
-                )
+                raise ValueError("Release source does not match the verified manifest.")
             command = install_command(version, record["sha256"])
             (source / "stable-install.md").write_text(
                 f"<!-- --8<-- [start:command] -->\n```sh\n{command}\n```\n<!-- --8<-- [end:command] -->\n"

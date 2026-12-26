@@ -1,79 +1,77 @@
 name: Verify Turnspan release
 
 on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
   workflow_dispatch:
     inputs:
+      mode:
+        description: Verify only, resume a release with approval, or redeploy the published manual
+        type: choice
+        required: true
+        default: verify
+        options: [verify, release, docs]
       sha:
-        description: Full commit SHA to verify
+        description: Full main SHA, or the latest published SHA for docs
         required: true
         type: string
 
 permissions: {}
 
-defaults:
-  run:
-    shell: bash
+concurrency:
+  group: turnspan-release
+  cancel-in-progress: false
 
 jobs:
-  verify:
-    name: Verify the release commit
-    if: github.repository == 'michaelgiraldo/chatkit-python' && github.ref == 'refs/heads/main'
+  gate:
+    name: Identify the eligible main commit
+    if: >-
+      github.repository == 'michaelgiraldo/chatkit-python' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.conclusion == 'success'))
     runs-on: ubuntu-latest
-    env:
-      UV_PYTHON_PREFERENCE: only-system
     permissions:
       actions: read
       contents: read
+    outputs:
+      sha: ${{ steps.select.outputs.sha }}
+      ci_url: ${{ steps.select.outputs.ci_url }}
+      mode: ${{ steps.select.outputs.mode }}
     steps:
-      - name: Verify main ancestry and CI
-        id: ci
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: select
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_SHA: ${{ inputs.sha }}
-        run: |
-          if [[ ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo 'Use the full lowercase 40-character Git commit SHA.' >&2
-            exit 1
-          fi
+          RELEASE_SHA: ${{ github.event.workflow_run.head_sha || inputs.sha }}
+          MODE: ${{ github.event_name == 'workflow_run' && 'auto' || inputs.mode }}
+        run: python3 -m scripts.release_gate --sha "$RELEASE_SHA" --mode "$MODE"
 
-          api_headers=(
-            --header 'Accept: application/vnd.github+json'
-            --header 'X-GitHub-Api-Version: 2026-03-10'
-          )
-          merge_base="$(gh api "${api_headers[@]}" "repos/$GITHUB_REPOSITORY/compare/$RELEASE_SHA...main" \
-            --jq '.merge_base_commit.sha')"
-          if [[ "$merge_base" != "$RELEASE_SHA" ]]; then
-            echo 'The release commit must be reachable from main.' >&2
-            exit 1
-          fi
-
-          ci_url="$(
-            gh api "${api_headers[@]}" --paginate --method GET \
-              "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
-              -f branch=main -f head_sha="$RELEASE_SHA" -F per_page=100 \
-              --jq '.workflow_runs[]' |
-              jq -rs --arg sha "$RELEASE_SHA" '
-                map(select(
-                  .head_sha == $sha and .head_branch == "main" and
-                  (.event == "push" or .event == "workflow_dispatch")
-                ))
-                | max_by([.created_at, .id])
-                | select(.status == "completed" and .conclusion == "success")
-                | .html_url
-              '
-          )"
-          if [[ -z "$ci_url" ]]; then
-            echo 'The latest eligible CI run on main must have passed for this exact commit.' >&2
-            exit 1
-          fi
-          printf 'sha=%s\nci_url=%s\n' "$RELEASE_SHA" "$ci_url" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout the verified commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  verify:
+    name: Build and verify one release artifact
+    needs: gate
+    if: needs.gate.outputs.mode == 'release' || needs.gate.outputs.mode == 'verify'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.bundle.outputs.digest }}
+    env:
+      UV_PYTHON_PREFERENCE: only-system
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.ci.outputs.sha }}
           persist-credentials: false
-
+          ref: ${{ needs.gate.outputs.sha }}
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -90,29 +88,167 @@ jobs:
           checksum: 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
           require-checksums: true
 
-      - name: Install the official ChatKit browser journey
+      - name: Check release readiness and install Chromium
         run: |
+          make release-readiness
           uv --no-config run --locked --isolated --no-dev --group browser --python 3.14 playwright install --with-deps chromium
 
-      - name: Build and verify the release bundle
+      - name: Verify the wheel and render its manual before approval
+        id: bundle
         env:
-          RELEASE_SHA: ${{ steps.ci.outputs.sha }}
-          CI_URL: ${{ steps.ci.outputs.ci_url }}
+          RELEASE_SHA: ${{ needs.gate.outputs.sha }}
+          CI_URL: ${{ needs.gate.outputs.ci_url }}
         run: |
           bundle="$RUNNER_TEMP/turnspan-release"
           uv --no-config run --no-project --isolated --python 3.14 python scripts/check-release.py \
             --sha "$RELEASE_SHA" --ci-url "$CI_URL" --output-dir "$bundle" --browser
-          uv --no-config run --no-project --isolated --python 3.14 python scripts/check-release.py \
-            --bundle "$bundle" --expected-sha "$RELEASE_SHA"
-          {
-            printf '## Release notes\n\n%s\n' '````markdown'
-            cat "$bundle/turnspan-release-notes.md"
-            printf '%s\n' '````'
-          } >> "$GITHUB_STEP_SUMMARY"
+          make candidate-docs RELEASE_BUNDLE="$bundle"
+          echo "digest=$(sha256sum "$bundle/turnspan-release.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          cat "$bundle/turnspan-release-notes.md" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload the verified wheel, manifest, and notes
+      - name: Keep the verified wheel, manifest and notes
+        id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: turnspan-release-${{ steps.ci.outputs.sha }}
+          name: turnspan-release-${{ needs.gate.outputs.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/turnspan-release
           if-no-files-found: error
+
+  draft:
+    name: Stage the verified wheel and manifest
+    needs: [gate, verify]
+    if: needs.gate.outputs.mode == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.gate.outputs.sha }}
+      - name: Download this run's exact verified artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/verified
+      - name: Validate and draft the verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.gate.outputs.sha }}
+          MANIFEST_SHA: ${{ needs.verify.outputs.digest }}
+        run: |
+          python3 -m scripts.promote_release draft --bundle "$RUNNER_TEMP/verified" \
+            --sha "$RELEASE_SHA" --digest "$MANIFEST_SHA"
+
+  publish:
+    name: Publish the approved draft
+    needs: [gate, verify, draft]
+    runs-on: ubuntu-latest
+    environment: turnspan-publish
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.gate.outputs.sha }}
+      - name: Download this run's exact verified artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/verified
+      - name: Validate and publish the verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.gate.outputs.sha }}
+          MANIFEST_SHA: ${{ needs.verify.outputs.digest }}
+        run: |
+          python3 -m scripts.promote_release publish --bundle "$RUNNER_TEMP/verified" \
+            --sha "$RELEASE_SHA" --digest "$MANIFEST_SHA"
+
+  manual:
+    name: Build the verified public manual
+    needs: [gate, publish]
+    if: >-
+      !cancelled() && needs.gate.result == 'success' &&
+      (needs.publish.result == 'success' || needs.gate.outputs.mode == 'docs')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      proof: ${{ steps.build.outputs.proof }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: |
+            3.15
+            3.14
+          check-latest: true
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+          # uv-x86_64-unknown-linux-gnu.tar.gz
+          checksum: 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
+          require-checksums: true
+
+      - name: Check the public tag, wheel and release manual
+        id: build
+        env:
+          EXPECTED_SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          make stable-docs
+          echo "proof=$(cat build/stable-release.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: build/stable-docs
+
+  deploy:
+    name: Deploy the verified manual
+    needs: manual
+    if: "!cancelled() && needs.manual.result == 'success'"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Confirm the release is still latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_TAG: v${{ fromJSON(needs.manual.outputs.proof).version }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$EXPECTED_TAG"
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  live:
+    name: Compare the live installation and migration pages
+    needs: [gate, manual, deploy]
+    if: "!cancelled() && needs.deploy.result == 'success'"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the deployed pages against the published release
+        env:
+          PROOF: ${{ needs.manual.outputs.proof }}
+          EXPECTED_SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          mkdir -p build
+          printf '%s\n' "$PROOF" > build/stable-release.json
+          python3 -m scripts.verify_public --live-only --expected-sha "$EXPECTED_SHA"

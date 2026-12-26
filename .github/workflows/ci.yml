@@ -67,17 +67,11 @@ jobs:
       - name: Build and check the stable manual
         run: make stable-docs
 
-      - name: Verify installed wheels and recover Turnspan 18 state
-        run: make candidate-check
+      - name: Check the release notes, migration and API for new final versions
+        run: make release-readiness IF_AHEAD=1
 
-      - name: Upload verified stable manual
-        if: >-
-          github.repository == 'michaelgiraldo/chatkit-python' &&
-          github.ref == 'refs/heads/main' &&
-          (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
-        with:
-          path: build/stable-docs
+      - name: Verify installed wheels and recover the previous release's state
+        run: make candidate-check
 
   test-python-315:
     name: Tests (Python 3.15)
@@ -107,22 +101,3 @@ jobs:
 
       - name: Check dependency minimums against uv.lock and test all extras
         run: make sdk-min-check TURNSPAN_PYTHON=3.15
-
-  deploy-docs:
-    name: Deploy docs
-    needs: [ci, test-python-315]
-    if: >-
-      github.repository == 'michaelgiraldo/chatkit-python' &&
-      github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy stable manual
-        id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
