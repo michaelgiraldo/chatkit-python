@@ -1,74 +1,26 @@
 """Own the outer request once and reconcile ambiguous turn writes."""
 
 import asyncio
-import json
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from copy import copy
 from functools import wraps
-from hashlib import sha256
 from typing import TYPE_CHECKING, Any, Concatenate
-
-from pydantic import JsonValue, TypeAdapter
 
 from ._recovery import ReportedFailure
 from ._request import bind_turn, current_request, request_scope
-from .diagnostics import Delivery, Diagnostic, Operation, Outcome, Stage, _command_name
+from .diagnostics import Delivery, Diagnostic, Operation, Outcome, Stage
 from .errors import (
     BaseStreamError,
     ConflictError,
-    InvalidOperationError,
     NotFoundError,
     RequestError,
 )
-from .execution import OperationBinding
 from .logger import finish_request, log_failure
-from .models import UserMessageTagContent
-from .operations import AddUserMessage, CreateThread, StreamWidgetAction
 from .store import ThreadStore
 
 if TYPE_CHECKING:
     from .server import Server
-
-
-_JSON_PAYLOAD = TypeAdapter(JsonValue)
-
-
-def bind_operation(
-    operation: CreateThread | AddUserMessage | StreamWidgetAction, key: str
-) -> OperationBinding:
-    """Fingerprint typed inputs before assigning IDs or running application hooks."""
-    if not isinstance(key, str) or not key.strip() or len(key) > 256:
-        raise InvalidOperationError(
-            "Use a nonblank operation key of up to 256 characters."
-        )
-    try:
-        # Restrict Any fields to JSON. Coercing keys or special values to
-        # strings could conflate distinct action arguments with one another.
-        # Check before model_dump can discard fields from nested models.
-        if isinstance(operation, StreamWidgetAction):
-            _JSON_PAYLOAD.validate_python(operation.action.payload, strict=True)
-        else:
-            for part in operation.input.content:
-                if isinstance(part, UserMessageTagContent):
-                    _JSON_PAYLOAD.validate_python(part.data, strict=True)
-        payload = _JSON_PAYLOAD.validate_python(
-            operation.model_dump(warnings="error"), strict=True
-        )
-        encoded = json.dumps(
-            [_command_name(operation), payload],
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
-        )
-        return OperationBinding(
-            key_digest=sha256(key.encode()).hexdigest(),
-            payload_digest=sha256(encoded.encode()).hexdigest(),
-        )
-    except TypeError, ValueError, RecursionError:
-        raise InvalidOperationError(
-            "Keyed operations require a valid key and JSON payload."
-        ) from None
 
 
 async def reconcile[TContext](

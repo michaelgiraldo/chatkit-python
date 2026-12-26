@@ -1,8 +1,6 @@
 import asyncio
-import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
-from datetime import UTC, datetime
 from inspect import iscoroutinefunction
 from types import MappingProxyType, TracebackType
 from typing import (
@@ -23,6 +21,7 @@ from turnspan.errors import (
 )
 
 from . import operations
+from ._admission import admit_operation
 from ._agent_checkpoints import summarize_pending_reviews
 from ._agent_runtime import _AgentRuntime
 from ._approval_inputs import ApprovalInputs
@@ -30,8 +29,7 @@ from ._browser_output import (
     browser_thread,
     require_visible_page,
 )
-from ._client_tools import require_client_tool_store
-from ._lifecycle import admission, bind_operation, scoped
+from ._lifecycle import admission, scoped
 from ._recovery import PublicStreamFailure, ReportedFailure, public_stream_errors
 from ._reply_events import reply_events, widget_root
 from ._request import (
@@ -66,36 +64,28 @@ from .errors import BaseStreamError, ConflictError, NotFoundError
 from .events import (
     ErrorEvent,
     SyncCustomActionResponse,
-    ThreadCreatedEvent,
-    ThreadItemDoneEvent,
     ThreadStreamEvent,
     ThreadUpdatedEvent,
 )
 from .execution import (
     EffectReceipt,
     ExecutionStatus,
-    OperationBinding,
     OperationReceipt,
 )
-from .logger import finish_request, log, log_failure
+from .logger import finish_request, log_failure
 from .models import (
     AssistantMessageItem,
     Attachment,
     AudioInput,
     FeedbackKind,
     Page,
-    StructuredInputAnswer,
-    StructuredInputItem,
-    StructuredInputMultipleChoice,
     Thread,
     ThreadItem,
     ThreadMetadata,
     TranscriptionResult,
-    UserMessageInput,
     UserMessageItem,
     WidgetItem,
 )
-from .operations import StructuredInputSubmission
 from .protocol import BrowserReply, EmptyResult, to_operation
 from .requests import ChatKitReq
 from .store import (
@@ -109,17 +99,13 @@ from .turns import (
     ActionPromptTurn,
     ActionResult,
     ApprovalCheckpoint,
-    ClientToolTurn,
     PreviewWidget,
     ReplaceWidget,
-    RetryTurn,
     RunAgent,
-    StructuredInputTurn,
     ToolReview,
     Turn,
     TurnOutcome,
     TurnState,
-    UserMessageTurn,
     WidgetActionTurn,
     _ExecutionEvent,
     _RunEvent,
@@ -644,7 +630,13 @@ class Server[TContext = Any]:
         )
         with _report_operation_errors(Stage.VALIDATE_POLICY, turn_id=turn_id):
             self._runtime.validate_delivery(approval.checkpoint.delivery)
-        return self._respond_to_turn(Turn(thread, approval, context, turn_id))
+        return self._open_execution(
+            TurnExecution(self, Turn(thread, approval, context, turn_id), None)
+        )
+
+    def _open_execution(self, execution: TurnExecution[TContext]) -> StreamingResult:
+        self._notify_local_responses(execution.turn.thread.id)
+        return StreamingResult(execution)
 
     @scoped(Operation.RESUME_APPROVAL)
     async def resume_approval(
@@ -726,31 +718,19 @@ class Server[TContext = Any]:
         if scope is not None and scope.operation is Operation.REQUEST:
             scope.operation = _command_name(operation)
         with _report_operation_errors(Stage.EXECUTE):
-            binding = None
-            if operation_key is not None:
-                if not isinstance(
-                    operation,
-                    (
-                        operations.CreateThread,
-                        operations.AddUserMessage,
-                        operations.StreamWidgetAction,
-                    ),
-                ):
+            if not operations.is_streaming_operation(operation):
+                if operation_key is not None:
                     raise InvalidOperationError(
                         "This operation does not accept an operation key."
                     )
-                binding = bind_operation(operation, operation_key)
-                # Keep the same input even if the caller mutates the command
-                # while SQLite or a preparation hook is awaiting another task.
-                operation = operation.model_copy(deep=True)
-                with failure_stage(Stage.LOAD_OPERATION):
-                    prior = await self.store.load_operation(binding, context)
-                if prior is not None:
-                    return StreamingResult(prior)
-            if not operations.is_streaming_operation(operation):
                 return await self._process_non_streaming(operation, context)
             try:
-                return await self._prepare_streaming(operation, context, binding)
+                accepted = await admit_operation(
+                    self, operation, context, operation_key
+                )
+                if isinstance(accepted, OperationReceipt):
+                    return StreamingResult(accepted)
+                return self._open_execution(accepted)
             except PublicStreamFailure as error:
                 event = error.event
 
@@ -869,172 +849,6 @@ class Server[TContext = Any]:
             case _:
                 assert_never(request)
 
-    async def _prepare_streaming(
-        self,
-        request: operations.StreamingOperation,
-        context: TContext,
-        binding: OperationBinding | None,
-    ) -> StreamingResult:
-        turn_id = str(uuid4())
-        match request:
-            case operations.CreateThread():
-                with failure_stage(Stage.GENERATE_ID):
-                    thread_id = self.store.generate_thread_id(context)
-                thread = ThreadMetadata(
-                    id=thread_id,
-                    created_at=datetime.now(UTC),
-                )
-                user_message, verified = await self._build_user_message_item(
-                    request.input, thread, context
-                )
-                return await self._accept_user_message(
-                    Turn(thread, UserMessageTurn(user_message), context, id=turn_id),
-                    create_thread=True,
-                    binding=binding,
-                    verified_attachments=verified,
-                )
-
-            case operations.AddUserMessage():
-                thread = await self._load_active_thread(request.thread_id, context)
-                user_message, verified = await self._build_user_message_item(
-                    request.input, thread, context
-                )
-                return await self._accept_user_message(
-                    Turn(thread, UserMessageTurn(user_message), context, id=turn_id),
-                    binding=binding,
-                    verified_attachments=verified,
-                )
-
-            case operations.ResumeClientTool():
-                store = require_client_tool_store(self.store)
-                async with admission(
-                    store, request.thread_id, turn_id, context, Stage.CLAIM_CLIENT_TOOL
-                ):
-                    thread, completed, invocation = await store.claim_client_tool(
-                        request.thread_id,
-                        request.result.item_id,
-                        request.result.output,
-                        context,
-                        next_turn_id=turn_id,
-                    )
-
-                if invocation.continuation_turn_id is None:
-                    raise ValueError("The store did not return a callback successor.")
-                return self._respond_to_turn(
-                    Turn(
-                        thread,
-                        ClientToolTurn(completed, invocation),
-                        context,
-                        id=invocation.continuation_turn_id,
-                    )
-                )
-
-            case operations.SubmitForm():
-                thread = await self._load_active_thread(request.thread_id, context)
-                with failure_stage(Stage.LOAD_ITEM):
-                    item = await self.store.load_item(
-                        request.thread_id,
-                        request.item_id,
-                        context=context,
-                    )
-                if not isinstance(item, StructuredInputItem):
-                    raise InvalidOperationError.public(
-                        "The requested item does not accept structured input."
-                    )
-
-                updated_item = self._apply_structured_input_submission(
-                    item,
-                    request.input,
-                )
-                async with admission(
-                    self.store, thread.id, turn_id, context, Stage.CLAIM_PENDING_ITEM
-                ):
-                    successor = await self.store.claim_pending_item(
-                        thread.id,
-                        item,
-                        updated_item,
-                        context,
-                        next_turn_id=turn_id,
-                        submission=request.input,
-                    )
-                if successor is None:
-                    raise ValueError("The store did not return a form successor.")
-                return self._respond_to_turn(
-                    Turn(
-                        thread, StructuredInputTurn(updated_item), context, id=successor
-                    )
-                )
-
-            case operations.RetryResponse():
-                thread_metadata = await self._load_active_thread(
-                    request.thread_id, context
-                )
-
-                with failure_stage(Stage.LOAD_RETRY_TARGET):
-                    target = await self.store.load_retry_target(
-                        thread_metadata.id, request.item_id, context
-                    )
-                if target.message.attachments:
-                    self._require_attachments()
-                # Resolve references once under the current caller, before any
-                # destructive write. Application code never holds the store lock.
-                with failure_stage(Stage.CONVERT_INPUT):
-                    try:
-                        prepared = await self._runtime.converter(context).convert(
-                            target.message.model_copy(deep=True)
-                        )
-                    except NotImplementedError:
-                        raise UnsupportedOperationError.public(
-                            "This message cannot be retried here. The conversation is unchanged."
-                        ) from None
-                async with admission(
-                    self.store, thread_metadata.id, turn_id, context, Stage.BEGIN_RETRY
-                ):
-                    await self.store.begin_retry(
-                        thread_metadata.id, turn_id, context, target=target
-                    )
-                return self._respond_to_turn(
-                    Turn(
-                        thread_metadata,
-                        RetryTurn(target.message, prepared),
-                        context,
-                        id=turn_id,
-                    )
-                )
-
-            case operations.StreamWidgetAction():
-                if request.action.type not in self._stream_actions:
-                    raise UnsupportedOperationError.public(
-                        "This streaming action is unavailable."
-                    )
-                thread_metadata = await self._load_active_thread(
-                    request.thread_id, context
-                )
-
-                sender, revision = await self._load_action_sender(request, context)
-
-                async with admission(
-                    self.store, thread_metadata.id, turn_id, context, Stage.BEGIN_TURN
-                ):
-                    prior = await self.store.begin_turn(
-                        thread_metadata.id, turn_id, context, binding=binding
-                    )
-                if prior is not None:
-                    return StreamingResult(prior)
-                return self._respond_to_turn(
-                    Turn(
-                        thread_metadata,
-                        WidgetActionTurn(
-                            action=request.action, sender=sender, _revision=revision
-                        ),
-                        context,
-                        id=turn_id,
-                    )
-                )
-
-            case _:
-                assert_never(request)
-
     async def _load_action_sender(
         self, request: operations.ThreadCustomActionParams, context: TContext
     ) -> tuple[WidgetItem | None, str | None]:
@@ -1087,130 +901,6 @@ class Server[TContext = Any]:
                 request.thread_id, sender.id, root, context, expected_revision=revision
             )
         return SyncCustomActionResponse(updated_item=updated)
-
-    def _apply_structured_input_submission(
-        self,
-        item: StructuredInputItem,
-        submission: StructuredInputSubmission,
-    ) -> StructuredInputItem:
-        # The store checks pending status or the original receipt in one transaction.
-        updated_item = item.model_copy(deep=True)
-        questions_by_id = {question.id: question for question in updated_item.inputs}
-        submitted_question_ids = set(submission.answers)
-        unknown_question_ids = submitted_question_ids.difference(questions_by_id)
-        if unknown_question_ids:
-            log(
-                logging.WARNING,
-                "Ignored %d unknown form question IDs",
-                len(unknown_question_ids),
-            )
-
-        for question in updated_item.inputs:
-            answer = submission.answers.get(question.id)
-
-            if (
-                submission.status == "skipped"
-                or answer is None
-                or answer.skipped
-                or not answer.values
-            ):
-                question.answer = StructuredInputAnswer(skipped=True)
-                continue
-
-            values = answer.values
-            if isinstance(question, StructuredInputMultipleChoice):
-                if not question.multiple:
-                    values = values[:1]
-
-            question.answer = StructuredInputAnswer(values=values)
-
-        updated_item.status = submission.status
-        return updated_item
-
-    async def _accept_user_message(
-        self,
-        turn: Turn[TContext],
-        *,
-        binding: OperationBinding | None,
-        create_thread: bool = False,
-        verified_attachments: tuple[ReadyAttachment, ...] = (),
-    ) -> StreamingResult:
-        assert isinstance(turn.input, UserMessageTurn)
-        item = turn.input.message
-        async with admission(
-            self.store, turn.thread.id, turn.id, turn.context, Stage.BEGIN_TURN
-        ):
-            prior = await self.store.begin_turn(
-                turn.thread.id,
-                turn.id,
-                turn.context,
-                message=item,
-                create_thread=turn.thread if create_thread else None,
-                verified_attachments=verified_attachments,
-                binding=binding,
-            )
-        if prior is not None:
-            return StreamingResult(prior)
-        initial_events: list[ThreadStreamEvent] = []
-        if create_thread:
-            initial_events.append(
-                ThreadCreatedEvent(thread=browser_thread(turn.thread))
-            )
-        initial_events.append(ThreadItemDoneEvent(item=item))
-        return self._respond_to_turn(turn, initial_events=initial_events)
-
-    def _respond_to_turn(
-        self,
-        turn: Turn[TContext],
-        *,
-        initial_events: list[ThreadStreamEvent] | None = None,
-    ) -> StreamingResult:
-        self._notify_local_responses(turn.thread.id)
-        return StreamingResult(TurnExecution(self, turn, initial_events))
-
-    async def _build_user_message_item(
-        self, input: UserMessageInput, thread: ThreadMetadata, context: TContext
-    ) -> tuple[UserMessageItem, tuple[ReadyAttachment, ...]]:
-        verified = []
-        if input.attachments:
-            service, records = self._require_attachments()
-            with failure_stage(Stage.RESOLVE_ATTACHMENT):
-                for attachment_id in input.attachments:
-                    verified.append(
-                        await service.resolve(records, attachment_id, context)
-                    )
-        with failure_stage(Stage.GENERATE_ID):
-            item_id = self.store.generate_item_id("message", thread, context)
-        item = UserMessageItem(
-            id=item_id,
-            content=input.content,
-            thread_id=thread.id,
-            attachments=[
-                record.attachment.model_copy(update={"thread_id": thread.id})
-                for record in verified
-            ],
-            quoted_text=input.quoted_text,
-            inference_options=input.inference_options,
-            created_at=datetime.now(UTC),
-        )
-        identity = (item.id, item.thread_id, item.created_at)
-        with failure_stage(Stage.PREPARE_USER_MESSAGE), public_stream_errors():
-            prepared = (
-                await self._prepare_user_message(
-                    thread.model_copy(deep=True), item.model_copy(deep=True), context
-                )
-                if self._prepare_user_message is not None
-                else item
-            )
-            if (prepared.id, prepared.thread_id, prepared.created_at) != identity:
-                raise ValueError("prepare_user_message must preserve message identity")
-            if [
-                attachment.id for attachment in prepared.attachments
-            ] != input.attachments:
-                raise ValueError(
-                    "prepare_user_message must preserve verified attachment IDs"
-                )
-        return prepared, tuple(verified)
 
     async def _load_thread(self, thread_id: str, context: TContext) -> ThreadMetadata:
         with failure_stage(Stage.LOAD_THREAD):

@@ -44,7 +44,7 @@ class TurnExecution[TContext]:
 
     server: Server[TContext]
     turn: Turn[TContext]
-    initial_events: list[ThreadStreamEvent] | None
+    initial_events: list[ThreadStreamEvent] | None = None
     final_state: TurnState | None = None
 
     @property
