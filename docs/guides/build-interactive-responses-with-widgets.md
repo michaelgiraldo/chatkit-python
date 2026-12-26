@@ -48,9 +48,10 @@ def build_message_widget(user_name: str, message: str):
 ```
 
 `WidgetTemplate.build` accepts plain dicts or Pydantic models and returns a
-`WidgetRoot`. It renders the version `1.0` template and validates the output
-tree. Validate the input data in your app. Use the same method for `Basic`
-entity preview templates.
+`WidgetRoot`. For version `1.0` exports, it checks the data against any
+[embedded schema](../api/turnspan/templates.md) before rendering and
+validates the output tree. Check URLs and permissions in your app.
+Use the same method for `Basic` entity preview templates.
 
 ## Build widgets in Python
 

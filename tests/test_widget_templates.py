@@ -111,3 +111,76 @@ def test_widget_template_build_with_basic_root():
         thread_id="1", widget=widget, id="1", created_at=datetime.now(UTC)
     )
     assert widget_item.widget.type == "Basic"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"name": "", "bio": "ok"},
+        {"name": "A", "bio": "ok", "extra": "private"},
+        {"name": "A", "bio": 5},
+    ],
+)
+def test_exported_widget_input_schema_precedes_rendering(data):
+    template = WidgetTemplate.from_file(_WIDGET_ASSETS / "basic_root.widget")
+    with pytest.raises(ValueError, match="widget input") as error:
+        template.build(data)
+    assert "private" not in str(error.value)
+
+
+def test_widget_accepts_pydantic_data_and_local_schema_references():
+    from pydantic import BaseModel
+
+    class Info(BaseModel):
+        label: str
+
+    widget = WidgetTemplate({
+        "version": "1.0",
+        "name": "Info",
+        "template": '{"type":"Card","children":[{"type":"Text","value":{{ label | tojson }}}]}',
+        "jsonSchema": {
+            "type": "object",
+            "$defs": {"title": {"type": "string", "minLength": 1}},
+            "properties": {"label": {"$ref": "#/$defs/title"}},
+        },
+    })
+    data = Info(label='A "quoted" value')
+    assert (
+        widget.build(data).model_dump(mode="json")["children"][0]["value"] == data.label
+    )
+    with pytest.raises(ValueError, match="widget input"):
+        widget.build(Info(label=""))
+
+
+def test_template_requires_a_known_schema_and_resolves_no_external_resources():
+    definition = {
+        "version": "1.0",
+        "name": "Card",
+        "template": '{"type":"Card","children":[]}',
+    }
+    for schema in [{"$schema": "urn:unknown"}, {"type": "unknown"}]:
+        with pytest.raises(ValueError, match="schema"):
+            WidgetTemplate({**definition, "jsonSchema": schema})
+    template = WidgetTemplate({
+        **definition,
+        "jsonSchema": {"$ref": "urn:example:missing"},
+    })
+    with pytest.raises(ValueError, match="reference"):
+        template.build()
+
+
+def test_widget_requires_source_and_preserves_input():
+    from jinja2 import Template
+    from jinja2.exceptions import SecurityError
+
+    with pytest.raises(TypeError, match="source"):
+        WidgetTemplate({"name": "Card", "version": "1.0", "template": Template("text")})
+    data = {"entries": ["initial"]}
+    template = WidgetTemplate({
+        "name": "Card",
+        "version": "1.0",
+        "template": """{% set ignored = entries.append('added') %}{"type":"Card","children":[]}""",
+    })
+    with pytest.raises(SecurityError):
+        template.build(data)
+    assert data == {"entries": ["initial"]}
