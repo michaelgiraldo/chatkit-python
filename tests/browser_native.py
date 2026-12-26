@@ -146,6 +146,7 @@ async def check_browser(database: Path, page: Page) -> None:
         thread_id = callback["params"]["thread_id"]
 
     resumed = ScriptedModel([
+        ModelStep(error=TimeoutError("synthetic retry failure")),
         [assistant_message("Revised summary.")],
         [function_call("publish_choice", {}, call_id="call_publish")],
     ])
@@ -159,27 +160,40 @@ async def check_browser(database: Path, page: Page) -> None:
         repeated = await page.request.post(f"{url}/chatkit", data=callback)
         assert repeated.ok and not (await repeated.body()).strip() and not resumed.calls
 
-        original_reply = chat.get_by_role("article").filter(
-            has_text="Original summary."
-        )
-        await original_reply.hover()
-        async with page.expect_response(
-            lambda res: (
-                res.url == f"{url}/chatkit"
-                and res.request.method == "POST"
-                and (res.request.post_data_json or {}).get("type")
-                == "threads.retry_after_item"
+        async def regenerate() -> str:
+            original_reply = chat.get_by_role("article").filter(
+                has_text="Original summary."
             )
-        ) as response:
-            await original_reply.get_by_role(
-                "button", name="Regenerate message"
-            ).click()
-        retry = await response.value
-        assert retry.ok
-        await retry.finished()
+            await original_reply.hover()
+            async with page.expect_response(
+                lambda res: (
+                    res.url == f"{url}/chatkit"
+                    and res.request.method == "POST"
+                    and (res.request.post_data_json or {}).get("type")
+                    == "threads.retry_after_item"
+                )
+            ) as response:
+                await original_reply.get_by_role(
+                    "button", name="Regenerate message"
+                ).click()
+            retry = await response.value
+            assert retry.ok
+            await retry.finished()
+            return retry.headers["x-request-id"]
+
+        # A provisional failure may clear the browser's local reply. Reload
+        # through the widget to prove the last published branch survived.
+        reference = await regenerate()
+        await expect(chat.get_by_text(f"Reference {reference}")).to_be_visible()
+        await page.reload()
+        await expect(chat.get_by_text("Original summary.", exact=True)).to_be_visible()
+        await expect(
+            chat.get_by_text("Discard this answer.", exact=True)
+        ).to_be_visible()
+        await regenerate()
         await expect(chat.get_by_text("Revised summary.", exact=True)).to_be_visible()
-        assert len(resumed.calls) == 1
-        native_input = json.dumps(resumed.calls[0].input)
+        assert len(resumed.calls) == 2
+        native_input = json.dumps(resumed.calls[1].input)
         assert (
             "cobalt" in native_input
             and "Discard this question" not in native_input
@@ -409,5 +423,5 @@ async def main() -> None:
 if __name__ == "__main__":
     asyncio.run(main())
     print(
-        "ChatKit browser passed error correlation, restarts, competing turns, and deletion."
+        "ChatKit browser passed error correlation, failed and successful retries, restarts, competing turns, and deletion."
     )
