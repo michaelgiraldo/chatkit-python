@@ -99,6 +99,8 @@ def test_every_system_reference_has_one_matching_decision(tmp_path, caplog, faul
         "failure_id",
         "parent_failure_id",
         "turn_id",
+        "execution_id",
+        "revision",
         "state",
         "exception_type",
         "elapsed_ms",
@@ -108,7 +110,7 @@ def test_every_system_reference_has_one_matching_decision(tmp_path, caplog, faul
     }
     for event in (report, outcome):
         assert json.loads(json.dumps(event.to_dict())) == event.to_dict()
-        assert event.schema_version == 1
+        assert event.schema_version == 2
 
 
 @pytest.mark.parametrize("catch_first", [False, True])

@@ -6,6 +6,82 @@ The distribution is `openai-chatkit`. Turnspan publishes fork builds with a
 `+turnspan.N` suffix on GitHub. The [upstream project](https://github.com/openai/chatkit-python)
 publishes to PyPI.
 
+## Turnspan 19 (`1.6.6+turnspan.19`)
+
+Turnspan 19 keeps the previous answer when a retry fails, checks which
+worker can start a model or local tool call, and gives apps a way to
+verify an external write after a worker stops.
+
+**Before upgrading**, [follow the migration from Turnspan 18](migrations/18-to-19.md).
+Stop old writers and back up SQLite before opening the database with
+**schema 4**. Port custom stores, widget handlers that start an agent and
+diagnostic decoders. Keep Python 3.14 or 3.15 and the ChatKit web component.
+
+### Execution and recovery
+
+- Check ownership before model and local tool calls through the
+  [Agents SDK run hooks](guides/prepare-your-app-for-production.md#test-replacement-across-workers).
+  Submitting an older form cannot replace a newer pending approval,
+  form or browser call.
+- Inspect [execution status](guides/execution.md) across restarts. Retire
+  a failed worker’s attempt with `Server.interrupt_execution`. Track external
+  writes with `AgentContext.run_effect` and record verified outcomes with
+  `Server.resolve_effect`. A tool timeout with an uncertain write stops
+  the run even if the SDK converts the timeout into a tool result.
+- [Deduplicate Python sends](guides/respond-to-user-message.md#prevent-duplicate-sends-from-python)
+  with `operation_key`. Reusing a key for the same command returns a receipt.
+- Keep the original transcript and private model history until a
+  [retry](concepts/model-memory.md#retry-a-message) succeeds. Publish both
+  together on completion.
+- [Return `RunAgent`](concepts/actions.md#hand-off-to-the-agent) from an
+  async widget handler. Yielding it from a generator is no longer supported.
+- Follow one execution through multiple requests with `execution_id` and
+  `revision` in [diagnostic schema 2](api/turnspan/diagnostics.md).
+
+### Agents SDK and run policy
+
+- Raise the [Agents SDK](https://github.com/openai/openai-agents-python/releases/tag/v0.30.0)
+  requirement to `>=0.30.0,<0.31` and [OpenAI Python](https://github.com/openai/openai-python/releases/tag/v3.76.1)
+  to `>=3.76.1,<4`.
+  The SDK now [filters the whole interrupted turn](https://github.com/openai/openai-agents-python/pull/6883)
+  when handing off after approval or rejection.
+- Keep each message on its own [admission path](guides/respond-to-user-message.md#keep-input-and-pauses-tied-to-a-turn).
+  Turnspan rejects shared SDK input queues and persistent reasoning. A
+  provider pause cannot complete the turn or advance model history.
+- Reject reviews that lack a saved input policy binding. Remove support
+  for version 1 browser callback routes. Finish legacy interactions before
+  replacing workers.
+- Set a [rate limit retry budget](guides/troubleshoot.md#decide-whether-to-repeat-an-action)
+  per run. Completion events include model responses and input and output
+  token counts observed during this request, including after a restart.
+
+### Thread writes and request limits
+
+- Locked and closed threads stay readable and accept feedback. They reject
+  new work, retries, renames and deletion. Custom stores must check status
+  inside write transactions and accept [`require_active`](guides/custom-store.md#enforce-thread-status)
+  on `patch_thread`.
+- Limit [FastAPI request bodies](api/turnspan/fastapi.md) to 34 MB and
+  decoded audio to 25 MB. Require nonnegative upload sizes. Return at
+  most 100 records per page and use the cursor to continue.
+- Load trusted widget source in an immutable Jinja sandbox. Validate
+  input against the [export's JSON Schema](api/turnspan/templates.md)
+  when present. Precompiled templates are no longer accepted.
+
+### Dependencies and checks
+
+- Update FastAPI to 0.168.5, Starlette to 1.11.2, HTTPX2 and HTTPCore2
+  to 2.18.2, MCP and MCP Types to 2.4.1, SSE Starlette to 4.0.2 and
+  rpds-py to 2026.12.2. The templates extra now declares `jsonschema` and
+  `referencing` directly.
+- Build the manual with Zensical 0.1.8 and mkdocstrings-python 2.0.12.
+  The manual preview follows the checkout’s migration guide.
+- Check the wheel's published requirements and extras. Rehearse the
+  [upgrade from Turnspan 18](maintainers/releasing.md#verify-sqlite-upgrades)
+  with the published wheel and its verified SDK versions. Chromium checks
+  the original conversation after a failed retry and the replacement after
+  a successful retry.
+
 ## Turnspan 18 (`1.6.6+turnspan.18`)
 
 Turnspan 18 installs the [Agents SDK](https://github.com/openai/openai-agents-python/releases/tag/v0.28.0)
@@ -63,7 +139,7 @@ Compare it with the saved checkpoint in the transaction that records a new decis
 Use Python 3.14 or later. Install in a fresh environment with Git and
 access to GitHub. Turnspan 17 pins [Agents SDK commit `459fa52`](https://github.com/openai/openai-agents-python/commit/459fa525129d34dbfebe025669888b609bea59de).
 An in-place pip upgrade can retain the older PyPI build because both report
-`0.27.0`. [Verify the installed commit](guides/pin-the-fork.md#verify-the-turnspan-17-sdk)
+`0.27.0`. [Verify the installed commit](migrations/16-to-17.md#verify-the-turnspan-17-sdk)
 before resuming work.
 
 ### Tool approvals

@@ -90,42 +90,28 @@ Ctrl+C. Only the separate `build/stable-docs/` directory goes to Pages.
 
 ### Verify SQLite upgrades
 
-Candidate and release checks verify the SHA-256 of each historical wheel
-before installing it. On each supported Python version, separate processes
-create disposable SQLite databases with the published wheels. The installed
-candidate then opens each database.
+Test one upgrade path from the current stable wheel to the candidate.
+The verifier checks the writer’s SHA-256 before installation. On each
+supported Python version, one process writes disposable databases and
+another opens them with the installed candidate.
 
-| Writer | What the candidate must prove |
+| Fixture | What the candidate must prove |
 | --- | --- |
-| Turnspan 15 | Upgrade schema 2 to 3, check integrity and user isolation, retry a message with private tool history and resume waiting and accepted approvals. |
-| Turnspan 16 approvals | Restore guarded reviews on schema 3, block incomplete checks, preserve receipts when a local tool is missing and run the approved tool once after restoration. |
-| Turnspan 17 approvals | Resume waiting and accepted reviews with the published Agents SDK after a restart. Verify each approved tool runs once. |
-| Turnspan 16 and 17 browser tools | Resume waiting and accepted callbacks in all four memory combinations. Verify that the browser and server results each appear once in the next local replay. |
+| Conversation | Check integrity and caller isolation. Retry a message with private tool history. |
+| Approvals | Restore waiting and accepted reviews in both delivery modes. Preserve a receipt when the tool is missing. Execute it once after restoration. |
+| Browser tools | Resume waiting and accepted callbacks with all four memory and continuation combinations. Replay each result once. |
 
-The Turnspan 16 writer uses the released Agents SDK 0.27.0 and OpenAI
-Python 3.68.0. This reproduces checkpoints saved after a cancelled parallel
-check. Eight cases cover both delivery modes, waiting and accepted reviews,
-and successful and cancelled checks. The candidate uses the opposite default
-delivery mode to verify that the saved policy wins.
+Use the SDK versions resolved by the published consumers. The
+[Turnspan 18 manifest](https://github.com/michaelgiraldo/chatkit-python/releases/download/v1.6.6%2Bturnspan.18/turnspan-release.json)
+records Agents SDK 0.28.0 and OpenAI Python 3.74.1. Its checkout locked
+OpenAI Python 3.74.0. That distinction matters for reproducible upgrades.
 
-The Turnspan 17 writer uses OpenAI Python 3.72.0 and the
-[Agents SDK commit in the published wheel](../guides/pin-the-fork.md#verify-the-turnspan-17-sdk).
-Git and GitHub access are required to reproduce this historical environment.
-The release check verifies the commit because the Turnspan 16 and 17
-writers both report SDK version `0.27.0`. Turnspan 17 cannot save an
-approval after a cancelled input check, so its four cases cover both
-delivery modes and both review states.
-
-For Turnspan 16 and 17, eight callback cases per writer switch the worker's default,
-check the original response ID or local history, and repeat the same
-submission to verify that the model runs only once.
-
-Keep all writers, their digests and the historical SDK pins in
-`scripts/check-release.py` when updating `stable-release.toml`.
-Add a migration case when persisted behavior changes, even if the database
-schema stays the same. Check [custom approval stores](../migrations/16-to-17.md#port-a-custom-approval-store)
-separately. Rehearse each app's [database upgrade](../migrations/15-to-16.md#upgrade-a-sqlite-database)
-on a backup before deploying.
+For the next upgrade, update `PREVIOUS_RELEASE` in `scripts/check-release.py`
+and the writer checks in `tests/migrate_sqlite.py`. Check the resolved
+versions against the release manifest. Keep the writer in a separate
+directory, even before the candidate version changes. Add regression
+cases for changes to saved data. Run the [custom store checks](../guides/custom-store.md)
+and rehearse on a copy of each app’s database.
 
 ## Verify the merged commit
 
@@ -144,13 +130,19 @@ gh workflow run turnspan-release.yml --repo michaelgiraldo/chatkit-python \
 
 The workflow builds one wheel from the verified commit and tests it on both
 Python versions. Checks include imports, app routes, attachments, browser
-tools, saved approvals and recovery after a restart. The test
-consumer also installs the `opentelemetry` extra to test span events and
-simulates failures in storage, agent execution and HTTP delivery. The
-public install command enables FastAPI and SQLite. The Chromium tests
-also match the error reference shown to a visitor with the response header
-and application report. If the release tag already points to a different
-commit, prepare a new version and verify its merged commit.
+tools, saved approvals and recovery after a restart. The consumer tests
+stop worker processes at different points around an approved external
+write. They check the [recovery decision](../guides/execution.md) against
+a separate record of what the synthetic destination received.
+
+The verifier checks the declared dependency groups, renders exported
+widgets, records span events and simulates failures in storage, execution
+and HTTP delivery. Chromium verifies the error reference against the
+response header and app report. It also reloads a failed regeneration
+before checking that a successful retry replaces the previous answer.
+
+If the release tag already points to a different commit, prepare a new
+version and verify its merged commit.
 
 ## Publish the verified wheel
 

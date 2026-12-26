@@ -10,7 +10,12 @@ from typing import TYPE_CHECKING, Any, Concatenate
 from ._recovery import ReportedFailure
 from ._request import bind_turn, current_request, request_scope
 from .diagnostics import Delivery, Diagnostic, Operation, Outcome, Stage
-from .errors import BaseStreamError, ConflictError, NotFoundError, RequestError
+from .errors import (
+    BaseStreamError,
+    ConflictError,
+    NotFoundError,
+    RequestError,
+)
 from .logger import finish_request, log_failure
 from .store import ThreadStore
 

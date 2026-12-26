@@ -22,6 +22,9 @@ Each thread item records one part of a conversation. Examples include
 
 Turnspan streams visible items as they are produced and reads saved items
 from the store in pages. Both paths exclude private context items. Pages
+default to 20 items. Use a positive integer for `threads.list` or
+`items.list`. Larger requests return up to 100 records per page.
+Follow the returned cursor while `has_more` is true. Pages
 and retries follow the order in which the store accepted items. A message
 with an earlier timestamp may appear later if its input checks took longer.
 
@@ -41,8 +44,8 @@ with an earlier timestamp may appear later if its input checks took longer.
 - **Loading history**. When history is enabled, ChatKit retrieves past
   threads and their items. Users can continue an existing thread.
 - **Closing or locking**. Set the status to `ClosedStatus()` or
-  `LockedStatus()` to update the composer. Enforce write restrictions in
-  your server. Delete a thread to remove it from history.
+  `LockedStatus()` to disable the composer and [block new work](../guides/browse-past-threads.md#block-server-side-work-when-locked-or-closed).
+  Both states keep the transcript readable.
 
 ## How thread items are used
 
@@ -104,9 +107,10 @@ Actions are configured client-side using the [threadItemActions option](https://
 [`InputConverter`](../api/turnspan/agent_input.md) converts the current user
 message or submitted form into native agent input. Supply a factory to the
 server to resolve tagged entities or verified attachments using the caller’s
-permissions. A retry converts the selected message again before replacing
-later replies. For subsequent turns, Turnspan reads prior native exchanges
-from [model memory](model-memory.md).
+permissions. A [retry](model-memory.md#retry-a-message) converts the
+selected message again. The previous answer and later messages survive a
+failed retry. A successful retry replaces both the later transcript and
+its private model exchanges.
 
 ## Related guides
 

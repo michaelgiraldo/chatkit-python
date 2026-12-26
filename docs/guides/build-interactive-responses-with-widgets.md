@@ -48,9 +48,10 @@ def build_message_widget(user_name: str, message: str):
 ```
 
 `WidgetTemplate.build` accepts plain dicts or Pydantic models and returns a
-`WidgetRoot`. It renders the version `1.0` template and validates the output
-tree. Validate the input data in your app. Use the same method for `Basic`
-entity preview templates.
+`WidgetRoot`. For version `1.0` exports, it checks the data against any
+[embedded schema](../api/turnspan/templates.md) before rendering and
+validates the output tree. Check URLs and permissions in your app.
+Use the same method for `Basic` entity preview templates.
 
 ## Build widgets in Python
 
@@ -203,6 +204,8 @@ handler receives a `Turn` whose `WidgetActionTurn` input carries the incoming
 action and the triggering widget when one is available. Use `turn.id` for
 direct store writes.
 The turn uses the same completion and cancellation hooks as a user message.
+This example streams app output. To request a model response, use an
+[async handler that returns `RunAgent`](../concepts/actions.md#hand-off-to-the-agent).
 
 ```python
 from collections.abc import AsyncIterator

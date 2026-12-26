@@ -9,7 +9,13 @@ ownership checks, and transactions.
 
 For retries, `load_retry_target` returns a `RetryTarget` containing the
 selected user message and an opaque revision. After input conversion,
-`begin_retry` verifies that revision before changing the conversation.
+`begin_retry` checks the revision and stages a replacement. Publish the
+new transcript and model history only on success.
+
+A store can also support [operation keys](../../guides/respond-to-user-message.md#prevent-duplicate-sends-from-python).
+Check the binding at lookup and again inside `begin_turn`, before any
+mutation. A matching request returns an `OperationReceipt`. See
+[execution and effect records](execution.md) for the recovery types.
 
 ## Browser tool callbacks
 

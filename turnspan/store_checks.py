@@ -14,15 +14,20 @@ from .errors import (
     ConflictError,
     InvalidOperationError,
     NotFoundError,
+    ThreadInactiveError,
     TurnSupersededError,
 )
+from .execution import EffectOutcome, ExecutionAttempt, NextStep, WaitReason
 from .memory import ModelHistory
 from .models import (
+    ActiveStatus,
     AssistantMessageContent,
     AssistantMessageItem,
     ClientToolCallItem,
+    ClosedStatus,
     HiddenContextItem,
     InferenceOptions,
+    LockedStatus,
     SDKHiddenContextItem,
     StructuredInputAnswer,
     StructuredInputItem,
@@ -59,6 +64,25 @@ def _expect_superseded(operation: str) -> Iterator[None]:
             f"{operation} must raise TurnSupersededError when a turn loses ownership"
         ) from exc
     raise AssertionError(f"{operation} accepted a superseded turn")
+
+
+@asynccontextmanager
+async def _expect_inactive[TContext](
+    store: ThreadStore[TContext],
+    thread_id: str,
+    new_context: Callable[[], TContext],
+    operation: str,
+    status: LockedStatus | ClosedStatus,
+) -> AsyncGenerator[None]:
+    await store.patch_thread(thread_id, {"status": status}, new_context())
+    try:
+        yield
+    except ThreadInactiveError:
+        pass
+    else:
+        raise AssertionError(f"{operation} accepted a {status.type} thread")
+    finally:
+        await store.patch_thread(thread_id, {"status": ActiveStatus()}, new_context())
 
 
 async def _check_item_pagination[TContext](
@@ -155,6 +179,12 @@ async def _check_retry[TContext](
         "Reading a retry target must preserve the selected branch",
     )
     turn_id = str(uuid4())
+    async with _expect_inactive(
+        store, thread_id, new_context, "begin_retry", LockedStatus()
+    ):
+        await peer.begin_retry(thread_id, turn_id, new_context(), target=target)
+    # A valid revision may include metadata. Reload after unlocking.
+    target = await store.load_retry_target(thread_id, target_id, new_context())
     await peer.begin_retry(thread_id, turn_id, new_context(), target=target)
     try:
         await store.begin_retry(thread_id, str(uuid4()), new_context(), target=target)
@@ -167,7 +197,18 @@ async def _check_retry[TContext](
         is TurnState.ACCEPTED,
         "A retry must accept its successor and fence stale claims",
     )
+    await _check_item_pagination(peer, thread_id, new_context, [target_id, *later_ids])
     await store.finish_turn(thread_id, turn_id, TurnOutcome.CANCELLED, new_context())
+    await _check_item_pagination(peer, thread_id, new_context, [target_id, *later_ids])
+    _require(
+        await peer.load_item(thread_id, later_ids[-1], new_context()) is not None,
+        "An abandoned retry must preserve direct reads of the old branch",
+    )
+    target = await store.load_retry_target(thread_id, target_id, new_context())
+    turn_id = str(uuid4())
+    await peer.begin_retry(thread_id, turn_id, new_context(), target=target)
+    await store.start_turn(thread_id, turn_id, new_context())
+    await peer.finish_turn(thread_id, turn_id, TurnOutcome.COMPLETED, new_context())
     remaining = await peer.load_thread_items(thread_id, None, 10, "asc", new_context())
     _require(
         remaining.data == [target.message]
@@ -231,7 +272,17 @@ async def _check_structured_input[TContext](
     active_turn = str(uuid4())
     active_context = new_context()
     await store.begin_turn(thread.id, active_turn, active_context)
-    for active_state in (TurnState.ACCEPTED, TurnState.RUNNING):
+    newer = form.model_copy(
+        update={"id": store.generate_item_id("task", thread, active_context)}
+    )
+    for active_state in (TurnState.ACCEPTED, TurnState.RUNNING, TurnState.WAITING):
+        if active_state == TurnState.WAITING:
+            await store.add_thread_item(
+                thread.id, newer, active_context, turn_id=active_turn
+            )
+            await store.finish_turn(
+                thread.id, active_turn, TurnOutcome.COMPLETED, active_context
+            )
         if active_state == TurnState.RUNNING:
             await store.start_turn(thread.id, active_turn, active_context)
         try:
@@ -246,9 +297,16 @@ async def _check_structured_input[TContext](
             and await peer.load_item(thread.id, form.id, new_context()) == form,
             "A rejected form claim must preserve the active turn and pending form",
         )
-    await store.finish_turn(
-        thread.id, active_turn, TurnOutcome.COMPLETED, active_context
-    )
+    # Resolve newer work before attempting an older form.
+    resumed = str(uuid4())
+    await store.begin_turn(thread.id, resumed, new_context())
+    await store.start_turn(thread.id, resumed, new_context())
+    await store.delete_thread_item(thread.id, newer.id, new_context(), turn_id=resumed)
+    await store.finish_turn(thread.id, resumed, TurnOutcome.COMPLETED, new_context())
+    async with _expect_inactive(
+        store, thread.id, new_context, "claim_pending_item", ClosedStatus()
+    ):
+        await submit(peer, form, "Small")
     proposed, successor, answered = await _race_claims(
         form.type, submit(store, form, "Small"), submit(peer, form, "Large")
     )
@@ -360,14 +418,14 @@ async def _check_model_memory[TContext](
         content=[AssistantMessageContent(text="Saved reply")],
     )
     final = ModelHistory(items=[{"role": "assistant", "content": "Saved reply"}])
-    await store.commit_model_reply(
-        thread_id, reader, reply, final, context, finish_turn=True
-    )
+    await store.commit_model_reply(thread_id, reader, reply, final, context)
     _require(
         await peer.load_turn_state(thread_id, reader, context) is TurnState.COMPLETED
         and await peer.load_item(thread_id, reply.id, context) == reply,
         "Publishing a final model reply must also settle its turn",
     )
+    with _expect_superseded("require_running_turn after completion"):
+        await peer.require_running_turn(thread_id, reader, new_context())
     completed = await peer.load_thread_items(
         thread_id, None, 2, "asc", new_context(), include_hidden=False
     )
@@ -387,6 +445,57 @@ async def _check_model_memory[TContext](
     await peer.delete_thread_item(thread_id, reply.id, context, turn_id=successor)
     await peer.delete_thread_item(thread_id, message.id, context, turn_id=successor)
     await peer.finish_turn(thread_id, successor, TurnOutcome.COMPLETED, context)
+
+
+async def _check_interruption[TContext](
+    store: ThreadStore[TContext],
+    peer: ThreadStore[TContext],
+    thread_id: str,
+    new_context: Callable[[], TContext],
+    other: TContext,
+) -> None:
+    turn_id, key = str(uuid4()), str(uuid4())
+    writer = new_context()
+    await store.begin_turn(thread_id, turn_id, writer)
+    claim = await store.start_turn(thread_id, turn_id, writer)
+    _require(
+        claim == ExecutionAttempt(turn_id, 0, turn_id),
+        "A new run must start its own execution",
+    )
+    await store.require_running_turn(thread_id, turn_id, writer, starting_tool=True)
+    receipt = await store.reserve_effect(thread_id, turn_id, key, writer)
+    try:
+        await peer.reserve_effect(thread_id, turn_id, key, new_context())
+    except ConflictError:
+        pass
+    else:
+        raise AssertionError("A second caller reserved the same action")
+    try:
+        await peer.execution_status(thread_id, turn_id, other)
+    except NotFoundError:
+        pass
+    else:
+        raise AssertionError("A different caller read a private execution")
+    lost = await peer.interrupt_execution(thread_id, turn_id, new_context())
+    _require(
+        not lost.current
+        and lost.state == TurnState.FAILED
+        and lost.local_tool_starts == 1
+        and lost.next_step == NextStep.VERIFY
+        and lost.effects == (receipt,)
+        and receipt.outcome == EffectOutcome.UNKNOWN,
+        "Interruption must revoke ownership and preserve uncertain actions",
+    )
+    with _expect_superseded("require_current_turn after retirement"):
+        await store.require_current_turn(thread_id, turn_id, writer)
+    resolved = await store.resolve_effect(
+        thread_id, turn_id, receipt.effect_id, new_context(), applied=True
+    )
+    status = await peer.execution_status(thread_id, turn_id, new_context())
+    _require(
+        resolved.outcome == EffectOutcome.APPLIED and status.effects == (resolved,),
+        "Verifying a result must not lose its original receipt",
+    )
 
 
 async def check_thread_store[TContext](
@@ -447,16 +556,41 @@ async def check_thread_store[TContext](
             "Concurrent field patches must preserve unrelated state",
         )
 
+        async with _expect_inactive(
+            store, thread.id, new_context, "patch_thread", LockedStatus()
+        ):
+            await peer.patch_thread(
+                thread.id, {"title": "Blocked"}, new_context(), require_active=True
+            )
+        async with _expect_inactive(
+            store, thread.id, new_context, "begin_turn", ClosedStatus()
+        ):
+            await peer.begin_turn(thread.id, str(uuid4()), new_context())
+
+        await _check_interruption(
+            store, peer, thread.id, new_context, fresh(other_context)
+        )
         older_turn, newer_turn = str(uuid4()), str(uuid4())
         older_context = new_context()
         await store.begin_turn(thread.id, older_turn, older_context)
+        async with _expect_inactive(
+            peer, thread.id, new_context, "start_turn", LockedStatus()
+        ):
+            await store.start_turn(thread.id, older_turn, older_context)
+        with _expect_superseded("require_running_turn before start"):
+            await store.require_running_turn(thread.id, older_turn, older_context)
         await store.start_turn(thread.id, older_turn, older_context)
         await store.require_current_turn(thread.id, older_turn, older_context)
+        await peer.require_running_turn(thread.id, older_turn, new_context())
+        with _expect_superseded("require_running_turn for another user"):
+            await peer.require_running_turn(thread.id, older_turn, fresh(other_context))
         newer_context = new_context()
         await peer.begin_turn(thread.id, newer_turn, newer_context)
         await peer.require_current_turn(thread.id, newer_turn, newer_context)
         with _expect_superseded("require_current_turn"):
             await store.require_current_turn(thread.id, older_turn, older_context)
+        with _expect_superseded("require_running_turn after replacement"):
+            await store.require_running_turn(thread.id, older_turn, older_context)
         with _expect_superseded("patch_thread"):
             await store.patch_thread(
                 thread.id, {"title": "Stale title"}, older_context, turn_id=older_turn
@@ -657,6 +791,10 @@ async def check_client_tool_store[TContext](
             )
             return proposed, invocation, output
 
+        async with _expect_inactive(
+            store, thread.id, new_context, "claim_client_tool", LockedStatus()
+        ):
+            await claim(peer, "blocked")
         winner_id, claimed, output = await _race_claims(
             tool.type, claim(store, "one"), claim(peer, "two")
         )
@@ -709,9 +847,21 @@ async def check_client_tool_store[TContext](
                 "Retry must close active callbacks and retain their lifecycle",
             )
             await store.add_thread_item(thread.id, hidden, new_context())
-        explicitly_cancelled, _ = await register_tool()
+        explicitly_cancelled, pending = await register_tool()
+        _require(
+            await store.finish_turn(
+                thread.id, pending.turn_id, TurnOutcome.COMPLETED, new_context()
+            )
+            is TurnState.WAITING,
+            "An outstanding callback must keep the turn waiting",
+        )
         await peer.cancel_client_tool_call(
             thread.id, explicitly_cancelled.id, new_context()
+        )
+        _require(
+            await store.load_turn_state(thread.id, pending.turn_id, new_context())
+            is TurnState.CANCELLED,
+            "Cancelling the final input must retire the waiting turn",
         )
         visible = await peer.load_thread_items(
             thread.id, None, 1, "desc", new_context(), include_hidden=False
@@ -758,6 +908,13 @@ async def check_approval_store[TContext](
             delivery="streaming",
         )
         await store.pause_for_approval(thread.id, parent, checkpoint, owner)
+        pending = await peer.execution_status(thread.id, parent, new_context())
+        _require(
+            pending.current
+            and pending.wait is WaitReason.APPROVAL
+            and pending.next_step is NextStep.ANSWER,
+            "An active approval must be actionable",
+        )
         _require(
             await peer.load_pending_checkpoint(thread.id, parent, new_context())
             == checkpoint,
@@ -828,6 +985,10 @@ async def check_approval_store[TContext](
                 next_turn_id=str(uuid4()),
             )
 
+        async with _expect_inactive(
+            store, thread.id, new_context, "claim_approval", ClosedStatus()
+        ):
+            await claim(peer, True)
         first, duplicate = await asyncio.gather(claim(store, True), claim(peer, True))
         _require(
             first == duplicate
@@ -857,6 +1018,16 @@ async def check_approval_store[TContext](
             raise AssertionError(
                 "Another owner can read the private approval checkpoint"
             )
+        previous = await peer.execution_status(thread.id, parent, new_context())
+        successor = await peer.execution_status(thread.id, first.turn_id, new_context())
+        _require(
+            not previous.current
+            and previous.wait is None
+            and successor.current
+            and successor.execution_id == previous.execution_id
+            and successor.revision == previous.revision + 1,
+            "Claims must preserve execution identity and retire the previous wait",
+        )
         accepted = await peer.load_accepted_approval(
             thread.id, first.turn_id, new_context()
         )
@@ -872,7 +1043,7 @@ async def check_approval_store[TContext](
             return_exceptions=True,
         )
         _require(
-            starts.count(None) == 1
+            starts.count(ExecutionAttempt(parent, 1, first.turn_id)) == 1
             and sum(isinstance(outcome, ConflictError) for outcome in starts) == 1,
             "Only one worker may start an approved successor",
         )

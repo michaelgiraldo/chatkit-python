@@ -232,7 +232,8 @@ configure cleanup for bytes that arrive through the target before it expires.
 
 Override `InputConverter.attachment_to_message_content` to read the caller’s
 verified file. For a new message, Turnspan runs the converter after accepting
-the message. On retry, it runs the converter **before replacing later replies**.
+the message. On [retry](../concepts/model-memory.md#retry-a-message), it runs
+the converter **before staging the replacement**.
 Raise `NotFoundError` if the verified bytes disappear or the caller loses
 access. Returning placeholder text would allow the retry to proceed without
 the file.

@@ -15,39 +15,28 @@ REPOSITORY = "https://github.com/michaelgiraldo/chatkit-python"
 
 def prepare_pages(source: Path, version: str, *, preview: bool = False) -> None:
     docs = source / "docs"
-    (api_index,) = docs.glob("api/*/index.md")
-    number = int(version.rsplit(".", 1)[1])
-    migration = f"migrations/{number - 1}-to-{number}.md"
-    if not (docs / migration).is_file():
-        migration = "release.md"
-        heading = f"Upgrading from Turnspan {number - 1}"
-        if f"### {heading}\n" in (docs / migration).read_text(encoding="utf-8"):
-            migration += f"#upgrading-from-turnspan-{number - 1}"
-
-    # Only the public build shares the current repository introduction.
-    shutil.copyfile(
-        (source if preview else ROOT) / "README.md", source / "published-readme.md"
-    )
-    heading = f"Turnspan {number} for ChatKit"
-    if preview:
-        # Keep the preview label visible in the narrow mobile header.
-        site_name = f"Turnspan {number} preview"
-        heading += " (preview)"
-    else:
-        site_name = heading
-
     edition = docs / "_edition.md"
-    if edition.is_file():
-        # A tagged theme supplies its own layout. Only the edition data changes.
-        label = "Local preview" if preview else "Verified wheel"
-        command = (
-            '--8<-- "docs/_checkout.md:command"'
-            if preview
-            else '--8<-- "stable-install.md:command"'
-        )
+    if not edition.is_file():
+        raise ValueError("Missing docs/_edition.md for the manual.")
+    # HEAD already carries the checkout command and next migration. Its version
+    # can still match the previous release until the release commit.
+    site_name = "Turnspan preview"
+    if not preview:
+        number = int(version.rsplit(".", 1)[1])
+        site_name = f"Turnspan {number} for ChatKit"
+        migration = f"migrations/{number - 1}-to-{number}.md"
+        if not (docs / migration).is_file():
+            raise ValueError(f"Missing release migration {migration}.")
+        quickstart = docs / "quickstart.md"
+        page = quickstart.read_text(encoding="utf-8")
+        marker = "<!-- release-checkout -->"
+        if page.count(marker) != 1:
+            raise ValueError("Missing or duplicate release checkout in quickstart.md.")
+
+        shutil.copyfile(ROOT / "README.md", source / "published-readme.md")
         edition.write_text(
             f"""<!-- --8<-- [start:cover] -->
-# {heading}
+# {site_name}
 
 --8<-- "published-readme.md:intro"
 <!-- --8<-- [end:cover] -->
@@ -58,68 +47,28 @@ def prepare_pages(source: Path, version: str, *, preview: bool = False) -> None:
 <!-- --8<-- [end:upgrade] -->
 
 <!-- --8<-- [start:label] -->
-### {label}
+### Verified wheel
 
 `openai-chatkit {version}`
 <!-- --8<-- [end:label] -->
 
 <!-- --8<-- [start:command] -->
-{command}
+--8<-- "stable-install.md:command"
 <!-- --8<-- [end:command] -->
 """,
             encoding="utf-8",
         )
-    else:
-        # Older tags have no overview template or supporting assets.
-        if preview:
-            description = f"Local preview of the `openai-chatkit {version}` checkout."
-            install = (
-                "The public build adds the verified wheel and install command here."
-            )
-        else:
-            description = (
-                f"This manual describes the published `openai-chatkit {version}` wheel."
-            )
-            install = '--8<-- "stable-install.md"'
-        (docs / "index.md").write_text(
-            f"""# {heading}
+        checkout = f"""Get the matching source checkout.
 
---8<-- "published-readme.md:intro"
+<div class="ts-checkout" markdown="1">
 
-{description}
-
-- [Run the quickstart](quickstart.md) to send a message and try a widget.
-- [Read the Python API reference]({api_index.relative_to(docs).as_posix()}).
-- [Upgrade an existing app]({migration}).
-
-## Install Turnspan in an app
-
-{install}
-""",
-            encoding="utf-8",
-        )
-
-    if not preview:
-        quickstart = docs / "quickstart.md"
-        page = quickstart.read_text(encoding="utf-8")
-        checkout = f"""```sh
+```sh
 git clone --branch v{version} --depth 1 {REPOSITORY}.git turnspan-demo
 cd turnspan-demo
-```"""
-        if "<!-- release-checkout -->" in page:
-            page = page.replace(
-                "<!-- release-checkout -->",
-                f'Get the matching source checkout.\n\n<div class="ts-checkout" markdown="1">\n\n{checkout}\n\n</div>',
-            )
-        else:
-            title, body = page.split("\n", 1)
-            page = f"""{title}
+```
 
-The demo runs from the source checkout. Get the version used in this manual.
-
-{checkout}
-{body}"""
-        quickstart.write_text(page, encoding="utf-8")
+</div>"""
+        quickstart.write_text(page.replace(marker, checkout), encoding="utf-8")
 
     config = source / "zensical.toml"
     settings, matches = re.subn(

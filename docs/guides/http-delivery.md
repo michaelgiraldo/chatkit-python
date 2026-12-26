@@ -7,7 +7,7 @@ already initialized `server` with those objects.
 | What the route needs | What to call |
 | --- | --- |
 | Authenticate, then let Turnspan read the body and send the response | [`process_request`](#authenticate-your-chatkit-endpoint) |
-| Inspect a command or limit the body before dispatch | [`parse_request` and `process_operation`](#apply-app-request-policy-before-processing) |
+| Inspect a command or limit the body before dispatch | [`read_request` and `process_operation`](#apply-app-request-policy-before-processing) |
 | Control the HTTP response and stream lifetime | [`Server.process`](#own-custom-http-delivery) |
 | Run a typed Python operation directly | [`Server.execute`](../api/turnspan/server.md#operations) |
 
@@ -54,23 +54,23 @@ can happen after the reply was saved.
 
 ## Apply app request policy before processing
 
-Replace the route above if the app needs to inspect a command first. Supply
-`read_chatkit_body` to enforce a size limit while reading the request and
-`authorize_operation` to reject disallowed operations. In this example, each function
-raises an HTTP exception when a request violates the app's policy.
+Replace the route above if the app needs to inspect a command first. Use
+`read_request` to enforce the same 34 MB ceiling as `process_request`. Set
+`max_bytes` for a lower limit. This example allows 2 MB and expects your
+`authorize_operation` function to raise an HTTP exception for disallowed
+operations.
 
 ```python
 from turnspan.errors import InvalidRequestError
-from turnspan.fastapi import invalid_request_response, process_operation
-from turnspan.protocol import parse_request, to_operation
+from turnspan.fastapi import invalid_request_response, process_operation, read_request
+from turnspan.protocol import to_operation
 
 
 @app.post("/chatkit")
 async def chatkit_endpoint(request: Request, user_id: UserId) -> Response:
     context = RequestContext(user_id=user_id)
-    body = await read_chatkit_body(request)
     try:
-        parsed = parse_request(body)
+        parsed = await read_request(request, max_bytes=2_000_000)
     except InvalidRequestError as error:
         return invalid_request_response(error)
 

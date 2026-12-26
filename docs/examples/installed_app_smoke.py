@@ -24,6 +24,7 @@ from turnspan.server import Server
 from turnspan.sqlite import SQLiteThreadStore
 from turnspan.store import ThreadStore
 from turnspan.turns import (
+    RunAgent,
     TextReply,
     Turn,
     TurnOutcome,
@@ -53,14 +54,19 @@ class SmokeApp:
             ),
             store=store,
             run_config=RunConfig(tracing_disabled=True),
-            stream_actions={"pause": self.action, "continue": self.action},
+            stream_actions={
+                "pause": self.action,
+                "continue": self.action,
+                "ask": self.ask,
+            },
             on_turn_finished=self.on_turn_finished,
         )
 
     def reply(self, call: ModelCall) -> ModelStep:
-        text = (
-            "Partial reply." if latest_question(call) == "pause" else "Synthetic reply."
-        )
+        text = {
+            "pause": "Partial reply.",
+            "Summarize.": "Synthetic summary.",
+        }.get(latest_question(call), "Synthetic reply.")
         return ModelStep(output=[assistant_message(text)])
 
     async def chunks(self, text: str) -> AsyncGenerator[str]:
@@ -78,6 +84,9 @@ class SmokeApp:
             yield TextReply(self.chunks("Partial reply."))
         else:
             yield TextReply("Synthetic widget action.")
+
+    async def ask(self, turn: Turn[TestVisitor]) -> RunAgent:
+        return RunAgent("Summarize.", before=(TextReply("Preparing summary."),))
 
     async def on_turn_finished(
         self, turn: Turn[TestVisitor], outcome: TurnOutcome
@@ -268,6 +277,19 @@ async def _check_signed_requests(client: httpx2.AsyncClient, app: FastAPI) -> No
     action_turn, outcome = await server.finished_turns.get()
     assert isinstance(action_turn.input, WidgetActionTurn)
     assert outcome is TurnOutcome.COMPLETED
+
+    response = await post(widget_action("ask"), token=owner)
+    assert response.status_code == 200
+    updates = response.content
+    assert updates.index(b"Preparing summary.") < updates.index(b"Synthetic summary.")
+    action_turn, outcome = await server.finished_turns.get()
+    assert isinstance(action_turn.input, WidgetActionTurn)
+    assert outcome is TurnOutcome.COMPLETED
+    response = await post(reload_thread, token=owner)
+    assert (
+        b"Synthetic summary." in response.content
+        and b"Summarize." not in response.content
+    )
 
 
 def main() -> None:

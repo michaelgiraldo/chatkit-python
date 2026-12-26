@@ -37,7 +37,8 @@ The same `TimeoutError` permits several outcomes.
 | What you verify | Safe next step |
 | --- | --- |
 | The store reports `COMPLETED` and the reply is visible | Reload the thread. The reply is already saved. |
-| The turn is `WAITING` | Resume the pending [approval](tool-approvals.md), form or browser tool through the app. |
+| The [current attempt](execution.md#choose-the-next-step) is `WAITING` and reports `ANSWER` | Resume its [approval](tool-approvals.md), form or browser tool through the app. |
+| A worker disappeared while `RUNNING` | [Verify its status and check external receipts](execution.md#retire-a-lost-worker). |
 | The turn failed and the booking service has a receipt | Recover the booking result using that receipt. Repeating the tool could create a second booking. |
 | A write cannot be confirmed | Check the database and the external system before sending another request. |
 | Your app proves the action is safe to repeat | Offer a retry through your application. |
@@ -52,6 +53,17 @@ With OpenAI Python, attach `on_retry` and `on_call_finished` to your
 planned wait. The call summary reports actual sends. For example, an HTTP
 429 response with a `Retry-After` delay above 120 seconds can end the call
 with `stop_reason="retry_delay_exceeded"` before any retry is sent.
+
+The model demo sets `Server(..., rate_limit_retry_budget_seconds=5)`.
+The OpenAI client checks HTTP 429 retry waits against a shared deadline
+starting when Turnspan launches the SDK run. Later calls within that run
+have less time left. Each approval resume or browser continuation starts
+a new run. A shorter enclosing OpenAI budget still applies.
+
+Omit the option to inherit the client's policy. Zero disables OpenAI HTTP
+429 retries within the run. This setting leaves in-flight sends, other
+HTTP errors and the separate Agents SDK retry policy alone. Configure
+request timeouts and an overall deadline separately.
 
 For a streaming call, the client can report success before Turnspan reads
 the first event. If that read fails, the turn can still fail. Use Turnspan's
@@ -74,16 +86,19 @@ investigation to one step. For example, `thread.read` includes separate
 | `prepare_user_message` | Check the application's validation service. The new message has yet to be accepted. |
 | `verify_upload` | Verify that the caller owns the upload and that the file store can confirm it is complete. |
 | `claim_deletion`, `delete_file`, `finalize_deletion` | Check the deletion claim, file service and final metadata record in that order. |
+| `load_operation` | Check access to the store. Keep the [original key and command](respond-to-user-message.md#prevent-duplicate-sends-from-python) when repeating a lookup. |
 | `begin_turn`, `begin_retry` | Reload the thread before resubmitting. The message or retry may have been saved even if the store failed to confirm it. |
 | `claim_client_tool`, `claim_pending_item` | Look for the accepted result and the next turn before repeating a callback or form submission. |
 | `patch_thread`, `replace_widget_if_current` | Reload the thread or widget and compare its state with the requested change. |
 | `convert_input` | Check the caller's current access to files and entities. A failed conversion leaves a retry's original answer intact. A new message may already be saved. |
 | `load_model_history` | Check the conversation store and the scoped history query. |
-| `agent_model`, `agent_tool` | The Agents SDK identified a model or tool failure. Check the exception type, deadlines and external receipts. |
+| `agent_model`, `agent_tool` | Check model or tool deadlines and external receipts. An uncertain `run_effect` write can stop the run even if the SDK converted a timeout into a tool result. |
 | `agent_input_guardrail`, `agent_output_guardrail` | A check failed to finish. Inspect the check and its dependencies. A parallel input check can fail after the model starts. Verify any side effects before retrying. |
 | `run_agent` | The SDK could not identify the source. Check callbacks, tools and external receipts before retrying. |
 | `validate_policy`, `agent_guardrail` | Check delivery settings for a configuration error. A guardrail tripwire means a check rejected the run, potentially after a tool ran. |
 | `normalize_model_exchange` | Check the SDK's history conversion and any required Responses ID. The exchange could not be prepared for persistence. |
+| `reserve_effect`, `resolve_effect` | Check the [effect receipt](execution.md#track-external-writes) and the destination. A missing confirmation can follow a successful write. |
+| `interrupt_execution` | Reload the attempt. Verify that the worker stopped and that the original attempt still owns the thread before retiring it. |
 | `start_turn`, `finish_turn` | Read the turn and verify the current owner. A start or finish failure can leave an accepted or running turn. |
 | `commit_model_reply`, `pause_for_approval` | Check the confirmed state and reload the saved reply or pending review when available. If `reconcile_turn` also failed, restore store access and repeat the read. |
 | `load_pending_checkpoint`, `format_review` | Check the store read or the application's summary formatter. Preserve the pending decision while investigating. |

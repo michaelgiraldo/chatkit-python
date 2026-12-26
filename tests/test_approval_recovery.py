@@ -31,7 +31,7 @@ def replace_checkpoint(db: Path, accepted: bool, change: str) -> None:
         (raw,) = conn.execute(f"SELECT checkpoint FROM {table}").fetchone()
         record = json.loads(raw)
         if change.startswith("legacy_"):
-            # Turnspan 16 stores only the SDK's serialized guardrail outcomes.
+            # Unbound records must never authorize a tool, even with a passing check.
             record.pop("input_binding", None)
             state = json.loads(record["payload"])
             if change == "legacy_cancelled":
@@ -128,35 +128,22 @@ async def test_reverify_before_review_claim_and_continuation(
     model = ScriptedModel([[assistant_message("Recorded")]])
     restarted = reopen(model, after=True)
     formatter = Mock(return_value="summary")
-    if change in ("legacy_passed", "legacy_unguarded"):
-        if not successor:
-            assert await restarted.pending_reviews(
-                thread, parent, OWNER, summarize=formatter
-            ) == {review: "summary"}
-            successor = (
-                await restarted.approve(thread, parent, decisions, OWNER)
-            ).turn_id
-        await run(await restarted.continue_approval(thread, successor, OWNER))
-        assert actions == ["done"]
+    if successor:
+        with pytest.raises(ApprovalError):
+            await restarted.continue_approval(thread, successor, OWNER)
+        assert (
+            await restarted.store.load_turn_state(thread, successor, OWNER)
+            is TurnState.ACCEPTED
+        )
     else:
-        if successor:
-            with pytest.raises(ApprovalError):
-                await restarted.continue_approval(thread, successor, OWNER)
-            assert (
-                await restarted.store.load_turn_state(thread, successor, OWNER)
-                is TurnState.ACCEPTED
-            )
-        else:
-            with pytest.raises(ApprovalError):
-                await restarted.pending_reviews(
-                    thread, parent, OWNER, summarize=formatter
-                )
-            formatter.assert_not_called()
-            with pytest.raises(ApprovalError):
-                await restarted.approve(thread, parent, decisions, OWNER)
-            assert (
-                await restarted.store.load_turn_state(thread, parent, OWNER)
-                is TurnState.WAITING
-            )
-        assert not model.calls and actions == []
+        with pytest.raises(ApprovalError):
+            await restarted.pending_reviews(thread, parent, OWNER, summarize=formatter)
+        formatter.assert_not_called()
+        with pytest.raises(ApprovalError):
+            await restarted.approve(thread, parent, decisions, OWNER)
+        assert (
+            await restarted.store.load_turn_state(thread, parent, OWNER)
+            is TurnState.WAITING
+        )
+    assert not model.calls and actions == []
     assert checks == ([] if change == "legacy_unguarded" else ["pass"])

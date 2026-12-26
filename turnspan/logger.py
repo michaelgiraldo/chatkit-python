@@ -50,7 +50,7 @@ def _publish[T: (Diagnostic, RequestOutcome)](
         if isinstance(event, Diagnostic):
             log(
                 level,
-                "%s failed (%s) operation=%s code=%s recovery=%s request_id=%s failure_id=%s parent_failure_id=%s turn_id=%s state=%s",
+                "%s failed (%s) operation=%s code=%s recovery=%s request_id=%s failure_id=%s parent_failure_id=%s turn_id=%s execution_id=%s revision=%s state=%s",
                 event.stage,
                 event.exception_type,
                 event.operation,
@@ -60,22 +60,29 @@ def _publish[T: (Diagnostic, RequestOutcome)](
                 event.failure_id,
                 event.parent_failure_id,
                 event.turn_id,
+                event.execution_id,
+                event.revision,
                 event.state,
                 extra=extra,
             )
         else:
             log(
                 level,
-                "%s %s delivery=%s state=%s request_id=%s turn_id=%s http_status=%s failure_id=%s reused_tool_call_id_count=%s",
+                "%s %s delivery=%s state=%s request_id=%s turn_id=%s execution_id=%s revision=%s http_status=%s failure_id=%s reused_tool_call_id_count=%s model_responses=%s input_tokens=%s output_tokens=%s",
                 event.operation,
                 event.outcome,
                 event.delivery,
                 event.state,
                 event.request_id,
                 event.turn_id,
+                event.execution_id,
+                event.revision,
                 event.http_status,
                 event.failure_id,
                 event.reused_tool_call_id_count,
+                event.model_responses,
+                event.input_tokens,
+                event.output_tokens,
                 extra=extra,
             )
         if handler is not None:
@@ -121,7 +128,10 @@ def log_failure(
     severity: Literal["warning", "error"] = (
         "warning" if level == logging.WARNING else "error"
     )
+    attempt = request.attempt if request and request.turn_id == turn_id else None
     diagnostic = Diagnostic(
+        execution_id=attempt.execution_id if attempt else None,
+        revision=attempt.revision if attempt else None,
         operation=request.operation if request else Operation.REQUEST,
         failure_id=failure.failure_id,
         parent_failure_id=parent_id,
@@ -180,6 +190,8 @@ def finish_request(
         else:
             outcome = Outcome.SUCCEEDED
     event = RequestOutcome(
+        execution_id=scope.attempt.execution_id if scope.attempt else None,
+        revision=scope.attempt.revision if scope.attempt else None,
         request_id=scope.request_id,
         operation=scope.operation,
         turn_id=scope.turn_id,
@@ -190,5 +202,8 @@ def finish_request(
         failure_id=failure.failure_id if failure else None,
         http_status=http_status,
         reused_tool_call_id_count=scope.reused_tool_call_id_count,
+        model_responses=scope.model_responses,
+        input_tokens=scope.input_tokens,
+        output_tokens=scope.output_tokens,
     )
     _publish(event, scope.finished, logging.INFO)

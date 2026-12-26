@@ -22,10 +22,11 @@ itself. The [JSON formatter](observability.md) uses unprefixed field names.
 
 | Shared field | Meaning |
 | --- | --- |
-| `schema_version`, `event` | Version `1` and the record type. Use both when decoding. |
+| `schema_version`, `event` | Version `2` and the record type. Use both when decoding. |
 | `request_id` | One server-generated reference for the request. A diagnostic outside a request can lack this value. |
 | `operation` | Outer operation such as `thread.create` or `attachment.delete`. A request that fails before dispatch can have `request`. |
 | `turn_id` | Turn identifier when known. A proposed ID during admission can exist even if the store never accepted the turn. |
+| `execution_id`, `revision` | One [goal](../../guides/execution.md#find-the-right-attempt) and the attempt’s position within it, starting at zero. Both can be `None` when this request did not start an attempt. |
 | `state` | Store-confirmed state at that point, or `None` when unavailable. |
 | `outcome` | What Turnspan could establish at that point. An unconfirmed write can later prove successful. |
 | `elapsed_ms` | Monotonic milliseconds since the request began, when available. |
@@ -38,7 +39,7 @@ itself. The [JSON formatter](observability.md) uses unprefixed field names.
 | `code`, `exception_type` | Machine-readable [failure category](errors.md) and exception class name. Exception text and tracebacks stay out of these fields. |
 | `severity` | `warning` or `error`. |
 | `recovery` | Recommended next step. See [how to investigate](../../guides/troubleshoot.md#investigate-by-operation). |
-| `retry_safe` | Always `False` in version 1. An app can separately authorize a visitor retry through a [public error](errors.md#choose-what-visitors-can-see). |
+| `retry_safe` | Always `False`. An app can separately authorize a visitor retry through a [public error](errors.md#choose-what-visitors-can-see). |
 
 For a failed agent stream, use `stage` alongside `exception_type`. A
 `TimeoutError` from the model can report `agent_model`. If an input check
@@ -67,6 +68,14 @@ carry an error.
 A diagnostic can show `running` before settlement records `failed`. A
 disconnect can leave a `completed` turn. Read `state` alongside `outcome`
 and `delivery`, then verify external tool receipts separately.
+
+`model_responses`, `input_tokens` and `output_tokens` count responses and
+token usage reported by the Agents SDK's `on_llm_end` hook during this
+request. A resumed approval counts only new calls. A tool loop can produce
+several responses. Missing usage contributes zero. Partial calls, HTTP
+retries and independent clients inside tools may go unobserved. Use these
+counts to investigate changes in work per turn. Use provider reports for
+billing. The counters contain no message or tool content.
 
 `reused_tool_call_id_count` counts distinct IDs that appear in a new
 `function_call` after a matching call and output in the local input to

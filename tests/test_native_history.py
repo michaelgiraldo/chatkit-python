@@ -722,7 +722,7 @@ async def test_widget_prompt_and_form_continue_native_exchange_after_restart(
 
     async def recommend(turn):
         assert turn.context == OWNER
-        yield RunAgent("Offer a private recommendation")
+        return RunAgent("Offer a private recommendation")
 
     async def show_form(turn):
         assert turn.context == OWNER

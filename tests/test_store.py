@@ -339,7 +339,8 @@ async def test_core_store_check_requires_admitted_messages(tmp_path: Path):
 
 
 @pytest.mark.parametrize(
-    "operation", ["require_current_turn", "patch_thread", "start_turn"]
+    "operation",
+    ["require_current_turn", "require_running_turn", "patch_thread", "start_turn"],
 )
 async def test_core_store_check_requires_precise_ownership_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
@@ -447,8 +448,9 @@ async def test_store_checks_isolate_requests_from_the_same_visitor(
 
     class RequestAwareStore(SQLiteThreadStore[Context]):
         async def start_turn(self, thread_id, turn_id, context):
-            await super().start_turn(thread_id, turn_id, context)
+            attempt = await super().start_turn(thread_id, turn_id, context)
             context.turn_id = turn_id
+            return attempt
 
         async def register_client_tool_call(self, thread_id, item, invocation, context):
             assert context.turn_id == invocation.turn_id, (

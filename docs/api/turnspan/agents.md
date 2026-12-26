@@ -11,6 +11,11 @@ to send progress or a client effect. Use [`request_client_tool`](../../concepts/
 when the model needs a result from the browser. [Reviewed text](../../guides/respond-to-user-message.md#deliver-reviewed-text)
 withholds intermediate output and disallows browser callbacks.
 
+Use [`run_effect`](../../guides/execution.md#track-external-writes) to
+reserve an external action before sending it. The app chooses a stable key
+and passes the generated effect ID to the destination. Reconcile an uncertain
+result before starting another action.
+
 ## Response conversion
 
 Supply a `ResponseStreamConverter` to control how Turnspan displays provider

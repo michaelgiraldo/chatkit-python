@@ -112,9 +112,7 @@ async def deliver_turn_events[TContext](
                     case _SavedWidget(item=item):
                         event = ThreadItemReplacedEvent(item=item)
                         pending_items.pop(item.id, None)
-                    case _CompletedModelReply(
-                        item=item, exchange=exchange, finish_turn=finish
-                    ):
+                    case _CompletedModelReply(item=item, exchange=exchange):
                         if stream_failed:
                             continue
                         operation = Stage.COMMIT_MODEL_REPLY
@@ -124,7 +122,6 @@ async def deliver_turn_events[TContext](
                             item,
                             exchange,
                             context,
-                            finish_turn=finish,
                         )
                         pending_items.pop(item.id, None)
                         event = ThreadItemDoneEvent(item=item)
@@ -174,6 +171,7 @@ async def deliver_turn_events[TContext](
                         (
                             ErrorEvent,
                             ThreadCreatedEvent,
+                            ThreadItemAddedEvent,
                             ThreadUpdatedEvent,
                             ThreadItemDoneEvent,
                             ThreadItemRemovedEvent,

@@ -32,12 +32,13 @@ authenticated owner, thread and turn.
 
 Capture `turn.thread.id` and `turn.id` in
 [`on_turn_finished`](respond-to-user-message.md#observe-the-turn-outcome).
-Forms and browser tools can also leave a turn waiting. Confirm that the
-pending work is a tool approval before displaying a review.
+Forms and browser tools can also leave a turn waiting. Read
+[`server.execution_status`](execution.md#choose-the-next-step) and check
+for `NextStep.ANSWER` and `WaitReason.APPROVAL` before displaying a review.
 
-If a write times out, Turnspan tries to read the saved state. A confirmed
-`WAITING` turn with a checkpoint can resume even if the acknowledgment was
-lost. Verify the state before repeating any action.
+If a write times out, Turnspan tries to read the saved state. A current
+approval with a checkpoint can resume even if the acknowledgment was lost.
+A historical `WAITING` record can already have a successor.
 
 ## Show safe summaries
 
@@ -140,11 +141,8 @@ that shortcut.
 An approval receipt prevents a repeated decision from starting a second
 turn. A single turn can still involve multiple HTTP attempts. The
 [Agents SDK retry policy](https://github.com/openai/openai-agents-python/pull/6663)
-in 0.28.0 disables automatic OpenAI client retries for requests with a
-hosted MCP tool or approval response. The Turnspan 17 Git pin includes this
-fix, but the PyPI 0.27.0 build can resend those requests after a timeout
-or HTTP 503. If you still run Turnspan 17,
-[verify the installed SDK commit](pin-the-fork.md#verify-the-turnspan-17-sdk).
+disables automatic OpenAI client retries for requests with a hosted MCP
+tool or approval response.
 
 If the tool can change data and repeating it would be unsafe, pass an
 `AsyncOpenAI(max_retries=0)` client to `OpenAIResponsesModel` for that agent.
@@ -160,7 +158,8 @@ If a required result is missing or the policy no longer matches, handle
 `ApprovalError` from `turnspan.errors`. Show a safe explanation, check any
 actions already taken and obtain fresh validation before requesting another
 decision. Keep private tool arguments and checkpoint data out of responses.
-See [recovering reviews from Turnspan 16](../migrations/16-to-17.md#recover-older-reviews).
+Records without an input policy binding cannot be resumed.
+[Upgrade from Turnspan 18](../migrations/18-to-19.md)
 
 ### A worker no longer has a pending tool
 
@@ -170,8 +169,9 @@ cannot substitute for it. A missing, disabled or ambiguous registration
 raises `ApprovalError` before formatting summaries, accepting a new approval
 or starting its stream. The diagnostic stage is `verify_checkpoint`.
 
-- If the turn is `WAITING`, restore the original tool and request the
-  summaries again. No new decision was recorded.
+- If the [current wait](execution.md#choose-the-next-step) is `APPROVAL`,
+  restore the original tool and request the summaries again. An older
+  `WAITING` record may already have a successor.
 - If the successor is `ACCEPTED`, restore the tool and call
   `continue_approval` with the same successor ID. Check the saved state
   first if another worker could have started it.

@@ -12,6 +12,7 @@ can still propagate in Python, including during stream iteration.
 | `InvalidRequestError` | The request failed parsing. Its validation details can contain private input. |
 | `InvalidOperationError`, `UnsupportedOperationError` | The operation is invalid or the capability is unavailable. |
 | `NotFoundError` | The caller cannot access the resource. |
+| `ThreadInactiveError` | A locked or closed thread cannot accept new work. Reload the thread before continuing. |
 | `TurnSupersededError` | Another turn took ownership. Stop producing events for the earlier turn. |
 | `ConflictError` | Stored state prevents the operation. Catch `TurnSupersededError` first if handling it separately. |
 | `ApprovalError` | Required input checks could not be verified, or a review binding or decision is invalid. |

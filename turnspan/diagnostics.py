@@ -39,6 +39,9 @@ class Operation(StrEnum):
     ACTION_STREAM = "action.stream"
     ACTION_RUN = "action.run"
     ATTACHMENT_REGISTER = "attachment.register"
+    RESOLVE_EFFECT = "effect.resolve"
+    EXECUTION_STATUS = "execution.status"
+    INTERRUPT_EXECUTION = "execution.interrupt"
     REVIEW_LIST = "review.list"
     APPROVE = "review.approve"
     CONTINUE_APPROVAL = "review.continue"
@@ -136,6 +139,7 @@ class Stage(StrEnum):
     REQUIRE_FEEDBACK_TARGETS = "require_feedback_targets", FailureCode.STORAGE
     CREATE_ATTACHMENT_RECORD = "create_attachment_record", FailureCode.STORAGE
     GENERATE_ID = "generate_id", FailureCode.STORAGE
+    LOAD_OPERATION = "load_operation", FailureCode.STORAGE
     BEGIN_TURN = "begin_turn", FailureCode.STORAGE
     BEGIN_RETRY = "begin_retry", FailureCode.STORAGE
     CLAIM_CLIENT_TOOL = "claim_client_tool", FailureCode.STORAGE
@@ -143,6 +147,9 @@ class Stage(StrEnum):
     REPLACE_WIDGET_IF_CURRENT = "replace_widget_if_current", FailureCode.STORAGE
     PATCH_THREAD = "patch_thread", FailureCode.STORAGE
     START_TURN = "start_turn", FailureCode.STORAGE
+    RESERVE_EFFECT = "reserve_effect", FailureCode.STORAGE
+    RESOLVE_EFFECT = "resolve_effect", FailureCode.STORAGE
+    INTERRUPT_EXECUTION = "interrupt_execution", FailureCode.STORAGE
     RECONCILE_TURN = "reconcile_turn", FailureCode.STORAGE
     CHECK_TURN_OWNERSHIP = "check_turn_ownership", FailureCode.STORAGE
     LOAD_PENDING_CHECKPOINT = "load_pending_checkpoint", FailureCode.STORAGE
@@ -184,10 +191,12 @@ class Delivery(StrEnum):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _Record:
-    schema_version: Literal[1] = field(default=1, init=False)
+    schema_version: Literal[2] = field(default=2, init=False)
     request_id: str | None
     operation: Operation
     turn_id: str | None
+    execution_id: str | None = None
+    revision: int | None = None
     state: TurnState | None
     elapsed_ms: int | None
     outcome: Outcome
@@ -227,6 +236,9 @@ class RequestOutcome(_Record):
     delivery: Delivery
     http_status: int | None
     reused_tool_call_id_count: int = 0
+    model_responses: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
 
 
 type DiagnosticHandler = Callable[[Diagnostic], None]

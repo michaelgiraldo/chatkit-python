@@ -12,7 +12,7 @@ Choose a way to build the same [`WidgetRoot`](../api/turnspan/widget_models.md).
 | --- | --- | --- |
 | Python code | [`Card` or `ListView`](../api/turnspan/widgets.md), then `.build()` | Builder field names and child types |
 | Existing JSON object | `WidgetRoot.model_validate(layout)` | Root type, tree structure, and JSON properties |
-| Exported [`.widget` file](#widget-files) | [`WidgetTemplate.from_file(path).build(data)`](../api/turnspan/templates.md) | Template version and rendered tree |
+| Exported [`.widget` file](#widget-files) | [`WidgetTemplate.from_file(path).build(data)`](../api/turnspan/templates.md) | Template version, input schema when present and rendered tree |
 
 Only exported templates require the `templates` extra. Turnspan preserves
 extension properties in JSON trees. Check your layout in the frontend to
@@ -37,9 +37,9 @@ for available properties.
 
 ## .widget files
 
-An export can include sample data and a schema. Turnspan renders the Jinja
-template with the values you supply. Your app validates the input against its
-own requirements. Load only trusted template files.
+Turnspan checks the data you supply against the export’s `jsonSchema`
+when present. Sample data is never substituted for missing values.
+Load only trusted templates and enforce app-specific rules separately.
 See [Build widgets with `WidgetTemplate`](../guides/build-interactive-responses-with-widgets.md#build-widgets-with-widgettemplate).
 
 ## WidgetItem
@@ -49,7 +49,7 @@ Turnspan saves the completed tree in a
 The optional `copy_text` field supplies text for the copy button.
 
 The agent learns about a selection when a tool returns it or an authorized
-[widget action](actions.md#widget-actions) yields `RunAgent(text)`. Displaying
+[widget action](actions.md#widget-actions) returns `RunAgent(text)`. Displaying
 a widget alone leaves [model memory](model-memory.md) unchanged.
 
 ## Entity previews

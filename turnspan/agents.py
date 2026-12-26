@@ -1,7 +1,7 @@
 """Context and output formatters available to an application’s Agents SDK tools."""
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -26,8 +26,9 @@ from pydantic import (
     SkipValidation,
 )
 
-from ._request import storage_stage
+from ._request import failure_stage, share_identity, storage_stage
 from .diagnostics import Stage
+from .errors import StorageError
 from .events import (
     ClientEffectEvent,
     ProgressUpdateEvent,
@@ -77,6 +78,8 @@ class AgentContext[TContext](BaseModel):
     store: Annotated[ThreadStore[TContext], SkipValidation]
     request_context: TContext
     resume_from: WorkflowItem | None = Field(exclude=True, repr=False)
+    _turn_id: str | None = None
+    _effect_failure: StorageError | None = None
     _workflow_item: WorkflowItem | None = None
     _resumed_workflow_id: str | None = None
     _client_tool_request: _ClientToolRequest | None = None
@@ -114,6 +117,44 @@ class AgentContext[TContext](BaseModel):
             return self.store.generate_item_id(
                 type, thread or self.thread, self.request_context
             )
+
+    async def run_effect[T](self, key: str, apply: Callable[[str], Awaitable[T]]) -> T:
+        """Reserve a logical action once and pass its ID to a cooperating destination.
+
+        Choose a stable application key for this action within the thread. Return
+        from apply only on confirmed success. A timeout, cancellation or exception
+        leaves an unknown receipt for reconciliation. No automatic replay.
+        """
+        if self._turn_id is None:
+            raise RuntimeError("An external action needs a running server turn.")
+        if self._effect_failure is not None:
+            raise self._effect_failure
+        scope = (self.thread.id, self._turn_id)
+        try:
+            with storage_stage(Stage.RESERVE_EFFECT):
+                receipt = await self.store.reserve_effect(
+                    *scope, key, self.request_context
+                )
+            with failure_stage(Stage.AGENT_TOOL):
+                result = await apply(receipt.effect_id)
+            with storage_stage(Stage.RESOLVE_EFFECT):
+                await self.store.resolve_effect(
+                    *scope, receipt.effect_id, self.request_context, applied=True
+                )
+            return result
+        except (Exception, asyncio.CancelledError) as error:
+            # A tool formatter may translate exceptions into a normal result.
+            # Retain only a safe marker and the original diagnostic identity.
+            if self._effect_failure is None:
+                self._effect_failure = StorageError(
+                    "Verify the action before retrying."
+                )
+                share_identity(error, self._effect_failure)
+            # A deadline can convert cancellation into a tool result outside
+            # this frame. Keep the marker, but preserve caller cancellation.
+            if isinstance(error, asyncio.CancelledError):
+                raise
+            raise self._effect_failure from None
 
     def request_client_tool(
         self,

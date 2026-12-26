@@ -232,6 +232,10 @@ def test_client_tool_replaces_only_the_latest_deferred_output(
         exchange=history,
     )
     turn = _callback(saved)
+    if version == 1:
+        with pytest.raises(ValueError, match="Unsupported"):
+            prepare_client_tool_run(turn)
+        return
     before = saved.model_dump_json()
     resolved = {**deferred, "output": "null"}
     for _ in range(2):
@@ -260,7 +264,7 @@ def test_client_tool_replaces_only_the_latest_deferred_output(
                 "version": 1,
                 "payload": '{"type":"responses","response_id":"resp_1","items":[{}]}',
             },
-            "Invalid OpenAI",
+            "Unsupported",
         ),
         (
             {

@@ -976,3 +976,104 @@ def test_visitor_text_requires_explicit_opt_in(monkeypatch, error, public):
     assert "private" not in response.text
     assert ("Choose another file." in response.text) is public
     assert response.headers["x-request-id"]
+
+
+@pytest.mark.parametrize("limit", [0, -1, True])
+@pytest.mark.parametrize("operation", ["threads.list", "items.list"])
+def test_page_size_rejected_before_storage(
+    client: TestClient, operation: str, limit: int
+):
+    response = client.post(
+        "/chatkit",
+        json={"type": operation, "params": {"thread_id": "unknown", "limit": limit}},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["location"][-1] == "limit"
+
+
+def test_negative_attachment_size_never_reaches_app(client: TestClient):
+    response = client.post(
+        "/chatkit",
+        json={
+            "type": "attachments.create",
+            "params": {"size": -1, "name": "a", "mime_type": "image/png"},
+        },
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["location"][-1] == "size"
+
+
+@pytest.mark.parametrize(("extra", "expected"), [(b"", 200), (b" ", 413)])
+async def test_request_limit_checks_actual_chunks_and_preserves_diagnostics(
+    monkeypatch,
+    extra: bytes,
+    expected: int,
+):
+    import turnspan.fastapi as adapter
+
+    outcomes = []
+    payload = b'{"type":"threads.list","params":{"limit":100}}'
+    monkeypatch.setattr(adapter, "_MAX_REQUEST_BYTES", len(payload))
+    with make_server() as server:
+        server._on_request_finished = outcomes.append
+        chunks = iter([payload[:12], payload[12:] + extra])
+
+        async def read():
+            if (chunk := next(chunks, None)) is not None:
+                return {"type": "http.request", "body": chunk, "more_body": True}
+            assert not extra, "stop consuming the stream at the limit"
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        request = Request(
+            {"type": "http", "headers": [(b"content-length", b"1")]}, receive=read
+        )
+        response = await process_request(server, request, DEFAULT_CONTEXT)
+        assert response.status_code == expected
+        assert outcomes[-1].request_id == response.headers["X-Request-ID"]
+        assert outcomes[-1].http_status == expected
+
+
+async def test_chatkit_history_limit_returns_a_bounded_page_and_next_cursor():
+    with make_server() as server:
+        for number in range(105):
+            await seed_thread(
+                server.store, make_thread(f"thread-{number}"), DEFAULT_CONTEXT
+            )
+        with make_client(server) as web:
+
+            def page(after=None):
+                response = web.post(
+                    "/chatkit",
+                    json={
+                        "type": "threads.list",
+                        "params": {"order": "desc", "limit": 9999, "after": after},
+                    },
+                )
+                assert response.status_code == 200
+                return response.json()
+
+            first = page()
+            assert first["has_more"] and len(first["data"]) == 100
+            second = page(first["after"])
+            assert not second["has_more"] and len(second["data"]) == 5
+            assert {thread["id"] for thread in first["data"] + second["data"]} == {
+                f"thread-{n}" for n in range(105)
+            }
+
+
+async def test_read_request_caps_before_server_construction():
+    from starlette.exceptions import HTTPException
+
+    from turnspan.fastapi import read_request
+
+    async def receive():
+        return {"type": "http.request", "body": b"abc", "more_body": False}
+
+    for invalid in (0, -1, 34_000_001):
+        with pytest.raises(ValueError):
+            await read_request(
+                Request({"type": "http"}, receive=receive), max_bytes=invalid
+            )
+    with pytest.raises(HTTPException) as refused:
+        await read_request(Request({"type": "http"}, receive=receive), max_bytes=2)
+    assert refused.value.status_code == 413

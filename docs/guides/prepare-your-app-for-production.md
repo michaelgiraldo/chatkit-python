@@ -6,7 +6,7 @@ app retains. Use a disposable account and synthetic messages for these checks.
 | Check | Evidence to collect |
 | --- | --- |
 | [Installed build](pin-the-fork.md#verify-what-serves-live-traffic) | The serving revision uses the intended wheel and source commit. |
-| Store migration | Rehearse the [SQLite upgrade](../migrations/15-to-16.md#upgrade-a-sqlite-database), [worker cutover](../migrations/16-to-17.md#plan-the-worker-upgrade) and [restart checks](../migrations/17-to-18.md#rehearse-a-restart) that apply to your starting version. |
+| [Store migration](../migrations/18-to-19.md#switch-writers-together) | Rehearse the schema 4 upgrade on a copy. [Verify pending approvals, callbacks and retry history](../migrations/18-to-19.md#rehearse-a-restart) after restart. |
 | [Access control](#security-and-authentication) | The owner can reopen a thread. Another visitor cannot read it or use its attachments. |
 | [Streaming](#check-thread-history-with-a-signed-visitor-session) | Stop a reply, reopen the partial result and send a follow-up. |
 | [Monitoring](#monitor-logs-and-errors) | A failed request can be traced to its saved outcome without logging content. |
@@ -86,6 +86,10 @@ logger. Match the header to `turnspan_request_id` on Python log records or
 can also enqueue these events. Keep exceptions, tracebacks and raw requests
 out of telemetry. Audit the app server and provider tracing separately.
 
+Use `execution_id` and `revision` to [follow a goal across requests](execution.md#find-the-right-attempt).
+A request that only reads a receipt can lack both fields. Keep `request_id`
+for individual requests, including those rejected before an attempt starts.
+
 Count requests with `request.finished`. Group by operation, outcome and
 delivery. Count `operation.failed` separately by stage and code. A single
 request can report several failures, including an observer failure after
@@ -104,6 +108,29 @@ Keep service credentials on the server. Treat user text, browser action
 payloads, attachment content and tool results as untrusted input. Keep
 instructions separate from those values. Check permission to perform each
 action before the tool runs, including when [resuming a review](tool-approvals.md).
+
+### Test replacement across workers
+
+Run two server instances against the same store. Delay one model response,
+then replace its turn from the second instance. Let the first response
+request a local tool. The old tool should never start. Repeat with thread
+deletion and a paused approval. Run the [store checks](../api/turnspan/store_checks.md)
+to verify that the adapter distinguishes a running owner from a settled one.
+
+Turnspan checks the [running turn](custom-store.md#admit-a-turn-and-commit-its-reply)
+before each model or local tool call made through its Agents SDK run hooks,
+including handoffs and approved tool calls. It checks the restored turn
+before launching a resumed run. A store outage stops dispatch.
+
+This check cannot revoke an operation already dispatched. A provider can
+run hosted tools within a model request. A child launched with
+`Agent.as_tool()` uses its own run hooks. Application callbacks and
+provider retries can also run independently of these checks. Protect
+external changes at the destination. Verify authority as close as possible
+to the write, deduplicate repeated operations and check the outcome of an
+interrupted request before retrying it. Use [`AgentContext.run_effect`](execution.md#track-external-writes)
+to track an action through a worker restart. Test recovery against a
+destination that accepts the supplied idempotency key.
 
 ### Authenticate your ChatKit endpoint
 

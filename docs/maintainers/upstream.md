@@ -52,13 +52,21 @@ before changing the guidance for affected versions.
 
 ## SDK checks
 
-Use [Agents SDK 0.28.0](https://github.com/openai/openai-agents-python/releases/tag/v0.28.0)
-with [OpenAI Python 3.74.0](https://github.com/openai/openai-python/releases/tag/v3.74.0).
-The [changes since the Turnspan 17 pin](https://github.com/openai/openai-agents-python/compare/459fa525129d34dbfebe025669888b609bea59de...v0.28.0)
-include a fix for [structured tool outputs](https://github.com/openai/openai-agents-python/pull/6806).
-Check that a model request sees the shortened result and an unfiltered
-follow-up after a restart still sees the original. Cover streaming and
-reviewed text in `tests/test_native_history.py`.
+Use [Agents SDK 0.30.0](https://github.com/openai/openai-agents-python/releases/tag/v0.30.0)
+with [OpenAI Python 3.76.1](https://github.com/openai/openai-python/releases/tag/v3.76.1).
+Keep these tests when comparing a candidate SDK.
+
+- A [resumed handoff](https://github.com/openai/openai-agents-python/pull/6883)
+  must filter earlier results from the interrupted turn. The 0.28 and 0.29
+  releases exposed a filtered result in the next model request. Exercise
+  approval and rejection in `tests/test_approval_handoffs.py`.
+- A per-request filter can shorten [structured tool outputs](https://github.com/openai/openai-agents-python/pull/6806)
+  while retaining originals in local history. Exercise streaming and
+  reviewed text in `tests/test_native_history.py`.
+- Check that SDK input queues cannot bypass Turnspan admission. Exercise
+  provider pauses, 429 budgets and usage accounting in
+  `tests/test_agent_run_policy.py`. Check that resumed runs count only
+  model responses observed during the new request.
 
 The client's agent session outcomes describe the hosted Sessions API.
 For a Turnspan request, check the [provider's HTTP attempts](../guides/troubleshoot.md#decide-whether-to-repeat-an-action),
@@ -71,13 +79,13 @@ isolate regressions, then test the pair together.
 
 ```sh
 for py in 3.14 3.15; do
-  make sdk-check FULL=1 TURNSPAN_PYTHON="$py" AGENTS_VERSION=0.28.0 OPENAI_VERSION=3.74.0 || exit 1
+  make sdk-check FULL=1 TURNSPAN_PYTHON="$py" AGENTS_VERSION=0.30.0 OPENAI_VERSION=3.76.1 || exit 1
 done
 ```
 
 After updating the requirements and lockfile, run the
 [installed-wheel and migration checks](releasing.md#verify-sqlite-upgrades)
-using the published wheels and historical SDK pins in `scripts/check-release.py`.
+using the last published wheel and its SDK pins in `scripts/check-release.py`.
 
 - **Tool history.** Verify [independent calls and corrections](../concepts/model-memory.md#keep-tool-results-distinct)
   through both Responses and Chat Completions. If results disappear,
@@ -90,8 +98,8 @@ using the published wheels and historical SDK pins in `scripts/check-release.py`
   [0.27.0 warning](../migrations/14-to-15.md#check-tools-that-pause-for-approval)
   for apps still on that version.
 - **Input checks.** Recheck [unfinished guardrails](https://github.com/openai/openai-agents-python/pull/6662)
-  with both fresh runs and waiting or accepted Turnspan 16 checkpoints.
-  Older runs can lack evidence of a cancelled check. Keep Turnspan's
+  with fresh runs and waiting or accepted checkpoints. Reject records
+  without an input policy binding. Keep Turnspan's
   verification and test the SDK attributes used by `_approval_inputs.py`
   for delegated tools and wrapped handoffs.
 - **Hosted tools.** After a timeout or HTTP 503, count sends on both
@@ -112,6 +120,9 @@ using the published wheels and historical SDK pins in `scripts/check-release.py`
 
 | Upstream topic | When to revisit |
 | --- | --- |
+| [Cancelled server-managed calls](https://github.com/openai/openai-agents-python/pull/7020) | Before adopting the next SDK, cancel between a function call and its result. Verify that recovery cannot rerun an effect with uncertain delivery. |
+| [Responses token totals](https://github.com/openai/openai-agents-python/pull/7021) | Compare missing and explicit totals. Keep request counters independent of restored SDK totals. |
+| [Thread status](https://github.com/openai/chatkit-python/pull/157), [request bounds](https://github.com/openai/chatkit-python/pull/156) and [templates](https://github.com/openai/chatkit-python/pull/155) | Compare upstream decisions against Turnspan's transaction checks, cursor pagination and trusted widget exports. Repeat browser tests before changing the limits. |
 | [Filtered handoffs](https://github.com/openai/openai-agents-python/issues/6408#issuecomment-7639318101) | The SDK intentionally rejects a checkpoint with a missing completed tool result. If retention is permitted, keep the call and result together in saved history and filter each model request with `call_model_input_filter`. Test the resumed run and the next turn. |
 | [Duplicated streamed assistant text](https://github.com/openai/chatkit-python/pull/141) | When upstream changes accumulation, test a retained content part through delivery, disconnect, and reload. Compare the result with Turnspan's stream lifecycle regression before removing its fix. |
 | [Browser tool call IDs](https://github.com/openai/chatkit-python/pull/145) | Compare the client and server tool IDs through callback and reload in `test_openai_sdk_stream.py` before adapting an upstream patch. |

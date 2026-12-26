@@ -12,7 +12,7 @@ signatures alongside these module guides.
 | Starting point | Entry point |
 | --- | --- |
 | A FastAPI route with a raw HTTP request | Call [`process_request`](fastapi.md#request-handlers). It parses the request, returns JSON or a stream, and closes the stream on disconnect. Install the `fastapi` extra. |
-| A FastAPI route that checks the requested action before dispatch | Call [`parse_request`](protocol.md), apply your policy, then pass the parsed request to [`process_operation`](fastapi.md#request-handlers). |
+| A FastAPI route that checks the requested action before dispatch | Call [`read_request`](fastapi.md#request-handlers) to enforce the body limit, apply your policy, then pass the parsed request to `process_operation`. |
 | A custom transport delivering ChatKit requests | Pass a parsed [browser request](requests.md) to [`Server.process`](server.md#operations). Use [`turnspan.protocol`](protocol.md) to encode replies and events. |
 | Python code calling the server directly | Pass a typed [operation](operations.md) and the request context to [`Server.execute`](server.md#operations). |
 
@@ -26,6 +26,10 @@ See [custom HTTP delivery](../../guides/http-delivery.md#own-custom-http-deliver
 Use `on_diagnostic` for individual failures and `on_request_finished` for the
 final request outcome. The [logging and tracing guide](observability.md)
 shows how to write JSON logs or attach events to an OpenTelemetry span.
+
+After a disconnect or restart, read [`Server.execution_status`](execution.md).
+Use the [recovery guide](../../guides/execution.md) to distinguish a pending
+input from an uncertain tool result.
 
 ## Storage and models
 
@@ -66,7 +70,9 @@ shows how to write JSON logs or attach events to an OpenTelemetry span.
 - [Action configuration](actions.md) connects a widget interaction to an
   app handler. A streaming handler receives a [`Turn`](turns.md)
   with the request context and a [`WidgetActionTurn`](turns.md).
-  It can yield `TextReply`, `ShowWidget`, `ReplaceWidget`, `ShowForm`, or
-  `RunAgent`. An `async def` handler in `sync_actions` returns a single
+  An async generator yields UI results such as `TextReply`, `ShowWidget`,
+  `ReplaceWidget` or `ShowForm`. To transfer control to the agent, write
+  an async function that returns `RunAgent`. An `async def` handler in
+  `sync_actions` returns a single
   result, either `ReplaceWidget`, `PreviewWidget` or `None`.
   [Widget actions](../../concepts/actions.md#widget-actions)

@@ -2,10 +2,11 @@
 
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Coroutine
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from typing import Any
 
 from anyio import CancelScope
+from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
@@ -274,6 +275,34 @@ def invalid_request_response(error: InvalidRequestError) -> JSONResponse:
     return JSONResponse({"detail": detail}, status_code=422, headers=headers)
 
 
+# Room for 25 MB of Base64-encoded audio and its JSON envelope.
+_MAX_REQUEST_BYTES = 34_000_000
+
+
+class _RequestTooLarge(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(413, "ChatKit request too large.")
+
+
+async def read_request(request: Request, *, max_bytes: int | None = None) -> ChatKitReq:
+    """Read and parse one ChatKit body before constructing a server.
+
+    Set max_bytes to lower the 34 MB limit. Oversize requests raise an HTTP
+    exception with status 413. Handle InvalidRequestError for invalid JSON
+    or parameters with invalid_request_response.
+    """
+    limit = _MAX_REQUEST_BYTES if max_bytes is None else max_bytes
+    if type(limit) is not int or not 1 <= limit <= _MAX_REQUEST_BYTES:
+        raise ValueError(f"max_bytes must be between 1 and {_MAX_REQUEST_BYTES}.")
+    body = bytearray()
+    async with aclosing(request.stream()) as chunks:
+        async for chunk in chunks:
+            if len(body) + len(chunk) > limit:
+                raise _RequestTooLarge
+            body.extend(chunk)
+    return parse_request(body)
+
+
 async def process_request[TContext](
     server: Server[TContext],
     request: Request,
@@ -281,7 +310,7 @@ async def process_request[TContext](
 ) -> Response:
     """Process a ChatKit endpoint request with context supplied by the app.
 
-    Return 400 for malformed JSON, 404 for a missing resource, 409 for a
+    Return 413 above 34 MB, 400 for malformed JSON, 404 for a missing resource, 409 for a
     thread-state conflict, and 422 for an invalid or unsupported request.
     Return a redacted 500 for unexpected operation failures before streaming.
     Close the event stream on disconnect.
@@ -315,9 +344,13 @@ async def _http_request[TContext](
         try:
             try:
                 operation = (
-                    parse_request(await request.body())
+                    await read_request(request)
                     if isinstance(request, Request)
                     else request
+                )
+            except _RequestTooLarge as error:
+                response = JSONResponse(
+                    {"detail": error.detail}, status_code=error.status_code
                 )
             except InvalidRequestError as error:
                 response = invalid_request_response(error)

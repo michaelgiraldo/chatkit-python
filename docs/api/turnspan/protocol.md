@@ -1,8 +1,9 @@
 # ChatKit protocol
 
-For a custom transport, call `parse_request(body)` to validate the
-[browser request](requests.md), authorize the operation in your app, then
-call `await server.process(request, context)`. Turnspan uses `to_operation`
+For a custom transport, limit the body size as you read it. Validate the
+[browser request](requests.md) with `request = parse_request(body)`.
+Authorize the operation in your app before calling
+`await server.process(request, context)`. Turnspan uses `to_operation`
 to translate the request into a [typed operation](operations.md).
 
 Send an immediate reply with `encode_message`. For a

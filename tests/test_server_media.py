@@ -362,3 +362,32 @@ async def test_input_transcribe_decodes_base64_and_normalizes_mime_type():
     assert seen["mime"] == "audio/webm;codecs=opus"
     assert seen["media_type"] == "audio/webm"
     assert seen["context"] == DEFAULT_CONTEXT
+
+
+@pytest.mark.parametrize("raw", [b"x", b"xx", b"xxx"])
+async def test_transcription_decoded_size_includes_padding_difference(
+    monkeypatch, raw: bytes
+):
+    from turnspan import operations
+    from turnspan.errors import InvalidOperationError
+
+    monkeypatch.setattr(operations, "_MAX_AUDIO_BYTES", 1)
+    calls = []
+
+    def transcribe(audio, context):
+        calls.append(audio.data)
+        return TranscriptionResult(text="ok")
+
+    with make_server(transcribe_callback=transcribe) as server:
+        req = InputTranscribeReq(
+            params=InputTranscribeParams(
+                audio_base64=base64.b64encode(raw).decode(), mime_type="audio/webm"
+            )
+        )
+        if len(raw) == 1:
+            await server.process_non_streaming(req)
+            assert calls == [raw]
+        else:
+            with pytest.raises(InvalidOperationError):
+                await server.process_non_streaming(req)
+            assert not calls

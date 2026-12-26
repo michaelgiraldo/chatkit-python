@@ -29,6 +29,7 @@ from tests.helpers.provider import client_tool_stream, mock_client, responses_st
 from tests.helpers.server import DEFAULT_CONTEXT
 from tests.helpers.turn_server import RecordingServer, create_thread
 from turnspan._agent_stream import stream_agent_response
+from turnspan._approval_inputs import ApprovalInputs
 from turnspan.agents import AgentContext
 from turnspan.errors import (
     ConflictError,
@@ -349,7 +350,12 @@ async def test_approval_becomes_claimable_only_after_responder_closes(
             closing.set()
             await finish_close.wait()
 
-    server = RecordingServer(tmp_path, respond)
+    agent = Agent(name="Responder")
+    policy = ApprovalInputs.capture(agent, None)
+    checkpoint = checkpoint.model_copy(
+        update={"input_binding": policy.binding(checkpoint)}
+    )
+    server = RecordingServer(tmp_path, respond, agent=agent)
     assert isinstance(server.store, ApprovalThreadStore)
     async with await server.open_stream(create_thread()) as stream:
         assert stream.thread_id and stream.turn_id

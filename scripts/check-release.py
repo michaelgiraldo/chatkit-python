@@ -12,7 +12,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 from urllib.request import urlopen
@@ -27,17 +27,60 @@ COMMIT_PATTERN = r"[0-9a-f]{40}"
 SHA256_PATTERN = r"[0-9a-f]{64}"
 MANIFEST_NAME = "turnspan-release.json"
 NOTES_NAME = "turnspan-release-notes.md"
-INSTALLED_APP_SMOKE = Path("docs/examples/installed_app_smoke.py")
-SMOKE_TESTS = (
-    "tests/test_quickstart.py",
-    "tests/test_fastapi.py",
-    "tests/test_attachment_capabilities.py",
-    "tests/test_server_media.py",
-    "tests/test_openai_sdk_stream.py",
+APP_EXTRAS = "fastapi,sqlite"
+CONSUMER_TESTS = (
+    "tests/test_action_handoffs.py",
+    "tests/test_admission_diagnostics.py",
     "tests/test_agent_approvals.py",
+    "tests/test_agent_failure_attribution.py",
+    "tests/test_agent_input.py",
+    "tests/test_agent_run_policy.py",
+    "tests/test_agent_stream_lifecycle.py",
+    "tests/test_agents.py",
+    "tests/test_approval_handoffs.py",
+    "tests/test_approval_recovery.py",
+    "tests/test_approval_store.py",
+    "tests/test_approval_tools.py",
+    "tests/test_attachment_capabilities.py",
+    "tests/test_callback_history.py",
+    "tests/test_diagnostic_contract.py",
+    "tests/test_error_contract.py",
+    "tests/test_effect_recovery.py",
+    "tests/test_execution.py",
+    "tests/test_execution_ownership.py",
+    "tests/test_operation_keys.py",
+    "tests/test_failure_stages.py",
+    "tests/test_fastapi.py",
+    "tests/test_guarded_approvals.py",
+    "tests/test_http_disconnect.py",
+    "tests/test_model_handoffs.py",
+    "tests/test_native_completion.py",
+    "tests/test_native_history.py",
+    "tests/test_observability.py",
+    "tests/test_openai_sdk_stream.py",
+    "tests/test_packaged_approval.py",
+    "tests/test_provider_replay.py",
+    "tests/test_provider_streams.py",
+    "tests/test_quickstart.py",
+    "tests/test_recovery_policy.py",
+    "tests/test_replay_diagnostics.py",
+    "tests/test_reporting_isolation.py",
+    "tests/test_request_context.py",
+    "tests/test_retry_admission.py",
+    "tests/test_retry_publication.py",
     "tests/test_reviewed_delivery.py",
+    "tests/test_server_actions.py",
+    "tests/test_server_history.py",
+    "tests/test_server_media.py",
+    "tests/test_storage_error_boundaries.py",
+    "tests/test_store.py",
+    "tests/test_thread_status.py",
+    "tests/test_turn_order.py",
+    "tests/test_turns.py",
+    "tests/test_widget_revisions.py",
+    "tests/test_widget_templates.py",
+    "tests/test_widgets.py",
 )
-PACKAGED_APPROVAL_TEST = "tests/test_packaged_approval.py"
 
 
 @dataclass(frozen=True)
@@ -46,29 +89,15 @@ class Migration:
 
     version: str
     digest: str
-    module: str
-    dependencies: tuple[str, ...] = ()
+    dependencies: tuple[str, ...]
 
 
-# Keep historical writers independent of the moving stable install link.
-SQLITE_V2 = Migration(
-    "1.6.6+turnspan.15",
-    "c4741853012ba5a231b785cd84004300b5ed3eab26d0bc7354660eb6cff340e5",
-    "tests.migrate_sqlite",
-)
-GUARDED_APPROVALS = Migration(
-    "1.6.6+turnspan.16",
-    "8d8771da10a319b37a0f6062e21007fcea2cf9261e9f7d2c0bc92c7df1eaeda4",
-    "tests.migrate_approvals",
-    # Reproduce the saved state from before the SDK's parallel input fix.
-    ("openai==3.68.0", "openai-agents==0.27.0"),
-)
-GIT_SDK_APPROVALS = Migration(
-    "1.6.6+turnspan.17",
-    "1a564f17214c268867ae74ab7aa99b72088bf3b7cc0ec38d0f3785503b4cb0dc",
-    "tests.migrate_approvals",
-    # The verified wheel itself pins the historical Agents SDK commit.
-    ("openai==3.72.0",),
+# Verify recovery from the last stable build before changing the install link.
+PREVIOUS_RELEASE = Migration(
+    "1.6.6+turnspan.18",
+    "36fabbafb00d42f206de5d8173478a79b4cc652256b0e8315230b443d4ad5be8",
+    # Both consumers in the Turnspan 18 release manifest used this pair.
+    ("openai==3.74.1", "openai-agents==0.28.0"),
 )
 CONSUMER_CHECK = """
 import json
@@ -81,6 +110,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 import pytest
+from packaging.markers import Marker
 from packaging.requirements import Requirement
 
 expected_python, expected_version, expected_url, project_file, extras, migrations, smoke_modules, *tests = sys.argv[1:]
@@ -99,10 +129,19 @@ if package.version != expected_version or not same_source:
     )
 requirements = list(map(Requirement, package.requires or ()))
 with open(project_file, "rb") as manifest:
-    declared = tomllib.load(manifest)["project"]["dependencies"]
-for dependency in map(Requirement, declared):
-    if dependency not in requirements:
-        raise SystemExit(f"Wheel does not declare the project requirement: {dependency}")
+    project = tomllib.load(manifest)["project"]
+declared = set(map(Requirement, project["dependencies"]))
+groups = project["optional-dependencies"]
+if set(package.metadata.get_all("Provides-Extra", [])) != set(groups) or set(groups) != set(extras.split(",")):
+    raise SystemExit("Check all declared extras against the installed wheel.")
+for group, group_requirements in groups.items():
+    for spec in group_requirements:
+        requirement = Requirement(spec)
+        marker = f"({requirement.marker}) and " if requirement.marker else ""
+        requirement.marker = Marker(f"{marker}extra == '{group}'")
+        declared.add(requirement)
+if set(requirements) != declared:
+    raise SystemExit(f"Wheel requirement mismatch: {set(requirements) ^ declared}")
 agents = distribution("openai-agents")
 agents_version = agents.version
 agents_requirement, = [req for req in requirements if req.name == "openai-agents"]
@@ -116,21 +155,6 @@ if agents_url:
 elif agents.origin is not None or agents_version not in agents_requirement.specifier:
     raise SystemExit(f"Expected an index install of {agents_requirement}, got {agents_version} from {agents.origin}")
 print(f"Verified Agents SDK {agents_version}", flush=True)
-if "opentelemetry" in extras.split(","):
-    # Other packages can pull in the tracing API. Verify the wheel's own
-    # contract instead of inferring optionality from an import succeeding.
-    telemetry = [
-        requirement for requirement in requirements
-        if requirement.name == "opentelemetry-api"
-    ]
-    if (
-        "opentelemetry" not in package.metadata.get_all("Provides-Extra", [])
-        or len(telemetry) != 1
-        or telemetry[0].marker is None
-        or telemetry[0].marker.evaluate({"extra": ""})
-        or not telemetry[0].marker.evaluate({"extra": "opentelemetry"})
-    ):
-        raise SystemExit("The wheel must expose opentelemetry-api as an optional extra.")
 for writer, module, database in json.loads(migrations):
     subprocess.run([sys.executable, "-m", module, "read", database, writer], check=True)
     print(f"{module} from {writer} passed on Python {python}", flush=True)
@@ -182,7 +206,7 @@ def check_consumer(
     *,
     python: str,
     browser: bool,
-    migrations: dict[Migration, Path],
+    writer: Path,
 ) -> dict[str, str]:
     url = wheel.as_uri()
     consumer = scratch / f"consumer-{python}"
@@ -190,61 +214,9 @@ def check_consumer(
     ignore = shutil.ignore_patterns("__pycache__")
     shutil.copytree(source / "tests", consumer / "tests", ignore=ignore)
     shutil.copytree(source / "docs/examples", consumer / "docs/examples", ignore=ignore)
-    smoke_modules = []
-    if (consumer / INSTALLED_APP_SMOKE).is_file():
-        smoke_modules.append(".".join(INSTALLED_APP_SMOKE.with_suffix("").parts))
-    tests = SMOKE_TESTS
-    extras = app_extras(source)
-    if (source / "turnspan/sqlite.py").is_file() or (
-        source / "chatkit/sqlite.py"
-    ).is_file():
-        if not (source / PACKAGED_APPROVAL_TEST).is_file():
-            raise ValueError(
-                "Packaged SQLite needs the installed restart/approval test."
-            )
-        tests = (*tests, PACKAGED_APPROVAL_TEST)
-    if (source / "turnspan").is_dir():
-        tests = (
-            *tests,
-            "tests/test_agent_input.py",
-            "tests/test_native_history.py",
-            "tests/test_callback_history.py",
-            "tests/test_provider_replay.py",
-            "tests/test_provider_streams.py",
-            "tests/test_replay_diagnostics.py",
-            "tests/test_guarded_approvals.py",
-            "tests/test_approval_recovery.py",
-            "tests/test_approval_tools.py",
-            "tests/test_approval_handoffs.py",
-            "tests/test_model_handoffs.py",
-            "tests/test_agents.py",
-            "tests/test_agent_stream_lifecycle.py",
-            "tests/test_http_disconnect.py",
-            "tests/test_turns.py",
-            "tests/test_native_completion.py",
-            "tests/test_widget_revisions.py",
-            "tests/test_server_actions.py",
-        )
-        if int(version.rsplit(".", 1)[1]) >= 16:
-            # Exercise tracing without adding it to the public install command.
-            extras += ",opentelemetry"
-            tests = (
-                *tests,
-                "tests/test_turn_order.py",
-                "tests/test_retry_admission.py",
-                "tests/test_store.py",
-                "tests/test_approval_store.py",
-                "tests/test_error_contract.py",
-                "tests/test_storage_error_boundaries.py",
-                "tests/test_reporting_isolation.py",
-                "tests/test_request_context.py",
-                "tests/test_failure_stages.py",
-                "tests/test_recovery_policy.py",
-                "tests/test_admission_diagnostics.py",
-                "tests/test_agent_failure_attribution.py",
-                "tests/test_diagnostic_contract.py",
-                "tests/test_observability.py",
-            )
+    smoke_modules = ["docs.examples.installed_app_smoke"]
+    # Verify every optional integration without adding them all to the public install.
+    extras = APP_EXTRAS + ",opentelemetry,templates"
     env = {
         name: os.environ[name]
         for name in ("HOME", "PATH", "TMPDIR", "UV_CACHE_DIR", "UV_PYTHON_PREFERENCE")
@@ -265,9 +237,7 @@ def check_consumer(
         f"pytest-asyncio=={locked['pytest-asyncio']}",
     ]
     if browser:
-        smoke_modules.append("tests.browser_quickstart")
-        if (source / "turnspan").is_dir():
-            smoke_modules.append("tests.browser_native")
+        smoke_modules.extend(["tests.browser_quickstart", "tests.browser_native"])
         dependencies.append(f"playwright=={locked['playwright']}")
         if browsers_path := os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
             env["PLAYWRIGHT_BROWSERS_PATH"] = browsers_path
@@ -284,29 +254,33 @@ def check_consumer(
         "https://pypi.org/simple",
     ]
     readers = []
-    for migration, writer in migrations.items():
-        database = str(consumer / f"{migration.version}-{migration.module}.db")
-        requirements = [
-            f"openai-chatkit[sqlite] @ {writer.as_uri()}",
-            *migration.dependencies,
-        ]
+    requirements = [
+        f"openai-chatkit[sqlite] @ {writer.as_uri()}",
+        *PREVIOUS_RELEASE.dependencies,
+    ]
+    for module in (
+        "tests.migrate_sqlite",
+        "tests.migrate_approvals",
+        "tests.migrate_callbacks",
+    ):
+        database = str(consumer / f"{module}.db")
         subprocess.run(
             [
                 *run_uv,
                 *[option for package in requirements for option in ("--with", package)],
                 "python",
                 "-m",
-                migration.module,
+                module,
                 "write",
                 database,
-                migration.version,
+                PREVIOUS_RELEASE.version,
             ],
             check=True,
             cwd=consumer,
             env=env,
             stdout=sys.stderr,
         )
-        readers.append((migration.version, migration.module, database))
+        readers.append((PREVIOUS_RELEASE.version, module, database))
     result = subprocess.run(
         [
             *run_uv,
@@ -321,7 +295,7 @@ def check_consumer(
             extras,
             json.dumps(readers),
             ",".join(smoke_modules),
-            *tests,
+            *CONSUMER_TESTS,
         ],
         check=False,
         cwd=consumer,
@@ -335,18 +309,6 @@ def check_consumer(
 
 def wheel_name(version: str) -> str:
     return f"openai_chatkit-{version}-py3-none-any.whl"
-
-
-def app_extras(source: Path) -> str:
-    if (source / "turnspan/sqlite.py").is_file() or (
-        source / "chatkit/sqlite.py"
-    ).is_file():
-        return (
-            "fastapi,sqlite"
-            if (source / "turnspan").is_dir()
-            else "agents,fastapi,sqlite"
-        )
-    return "agents,fastapi"
 
 
 def sha256(path: Path) -> str:
@@ -373,16 +335,15 @@ def build_wheel(source: Path, build_dir: Path, version: str) -> Path:
     wheels = list(build_dir.glob("*.whl"))
     if len(wheels) != 1 or wheels[0].name != wheel_name(version):
         raise ValueError(f"Expected one wheel named {wheel_name(version)}.")
-    if (source / "turnspan").is_dir():
-        with ZipFile(wheels[0]) as wheel:
-            shipped = {name for name in wheel.namelist() if ".dist-info/" not in name}
-        expected = {
-            path.relative_to(source).as_posix()
-            for path in (source / "turnspan").rglob("*")
-            if path.suffix == ".py" or path.name == "py.typed"
-        }
-        if shipped != expected:
-            raise ValueError(f"Wheel source mismatch: {sorted(shipped ^ expected)}")
+    with ZipFile(wheels[0]) as wheel:
+        shipped = {name for name in wheel.namelist() if ".dist-info/" not in name}
+    expected = {
+        path.relative_to(source).as_posix()
+        for path in (source / "turnspan").rglob("*")
+        if path.suffix == ".py" or path.name == "py.typed"
+    }
+    if shipped != expected:
+        raise ValueError(f"Wheel source mismatch: {sorted(shipped ^ expected)}")
     return wheels[0]
 
 
@@ -440,9 +401,9 @@ def manifest_record(manifest: object) -> dict[str, str]:
         or not re.fullmatch(SHA256_PATTERN, digest)
     ):
         raise ValueError("The manifest needs the expected wheel filename and SHA-256.")
-    extra_names = manifest.get("extras", "agents,fastapi,sqlite")
-    if extra_names not in ("agents,fastapi", "agents,fastapi,sqlite", "fastapi,sqlite"):
-        raise ValueError("Unrecognized release extras.")
+    extra_names = manifest.get("extras")
+    if extra_names != APP_EXTRAS:
+        raise ValueError(f"The release manifest must specify {APP_EXTRAS}.")
     return {
         "extras": extra_names,
         "version": version,
@@ -498,39 +459,27 @@ def sync_stable_install(
         )
 
     filename, digest = record.get("wheel"), record.get("sha256")
-    if filename is None and digest is None and published_version is None:
-        description = (
-            "Install\nthe verified source commit in your app's Python environment."
+    if (
+        not isinstance(filename, str)
+        or filename != wheel_name(version)
+        or not isinstance(digest, str)
+        or not re.fullmatch(SHA256_PATTERN, digest)
+        or record.get("extras") != APP_EXTRAS
+    ):
+        raise ValueError(
+            "The stable release needs its wheel filename, SHA-256 and install extras."
         )
-        install_url = f"{GITHUB_REPO}/archive/{sha}.tar.gz"
-        extras = "agents,fastapi"
-    else:
-        if (
-            not isinstance(filename, str)
-            or filename != wheel_name(version)
-            or not isinstance(digest, str)
-            or not re.fullmatch(SHA256_PATTERN, digest)
-        ):
-            raise ValueError("The stable release needs its wheel filename and SHA-256.")
-        asset_url = release_asset(version, filename)
-        with urlopen(asset_url, timeout=30) as response:
-            if hashlib.file_digest(response, "sha256").hexdigest() != digest:
-                raise ValueError(
-                    "The published wheel does not match its verified SHA-256."
-                )
-        description = "Install\nthe verified wheel in your app's Python environment."
-        install_url = f"{asset_url}#sha256={digest}"
-        extras = str(record.get("extras", "agents,fastapi,sqlite"))
-
+    asset_url = release_asset(version, filename)
+    with urlopen(asset_url, timeout=30) as response:
+        if hashlib.file_digest(response, "sha256").hexdigest() != digest:
+            raise ValueError("The published wheel does not match its verified SHA-256.")
+    install_url = f"{asset_url}#sha256={digest}"
+    extras = APP_EXTRAS
     release = version.rsplit(".", 1)[-1]
-    agents_note = (
-        "`agents` adds the OpenAI Agents SDK for model replies and tool calls.\n"
-        if "agents" in extras.split(",")
-        else ""
-    )
     snippet = f"""
 [Turnspan {release}]({GITHUB_REPO}/releases/tag/{quote(tag, safe="")})
-provides `openai-chatkit {version}`. {description}
+provides `openai-chatkit {version}`. Install
+the verified wheel in your app's Python environment.
 
 <!-- --8<-- [start:command] -->
 ```sh
@@ -539,7 +488,7 @@ python -m pip install 'openai-chatkit[{extras}] @ {install_url}'
 <!-- --8<-- [end:command] -->
 
 The names in brackets select optional integrations.
-{agents_note}`fastapi` helps your FastAPI app receive ChatKit requests and stream replies.
+`fastapi` helps your FastAPI app receive ChatKit requests and stream replies.
 `sqlite` adds the option to save conversations in a local database file.
 Add `templates` inside the brackets to load `.widget` designs exported from the
 [ChatKit Widget Builder](https://widgets.chatkit.studio/).
@@ -598,16 +547,7 @@ def check_supported_installs(
     *,
     browser: bool,
 ) -> list[dict[str, str]]:
-    release = int(version.rsplit(".", 1)[1])
-    migrations = {}
-    if release >= 16:
-        migrations[SQLITE_V2] = migration_wheel(scratch, SQLITE_V2)
-    if release >= 17:
-        # Each published wheel writes separate approval and callback databases.
-        for writer in (GUARDED_APPROVALS, GIT_SDK_APPROVALS):
-            published = migration_wheel(scratch, writer)
-            migrations[writer] = published
-            migrations[replace(writer, module="tests.migrate_callbacks")] = published
+    writer = migration_wheel(scratch, PREVIOUS_RELEASE)
     return [
         check_consumer(
             source,
@@ -617,7 +557,7 @@ def check_supported_installs(
             locked,
             python=python,
             browser=browser,
-            migrations=migrations,
+            writer=writer,
         )
         for python in RELEASE_PYTHONS
     ]
@@ -707,7 +647,7 @@ def check_release(
             ci_url=ci_url,
             consumers=consumers,
             browser=browser,
-            extras=app_extras(source),
+            extras=APP_EXTRAS,
         )
         if output_dir is not None:
             output_dir.mkdir(parents=True)
@@ -723,7 +663,7 @@ def check_release(
                 "ci_url": ci_url,
                 "wheel": {"filename": wheel.name, "sha256": digest},
                 "consumers": consumers,
-                "extras": app_extras(source),
+                "extras": APP_EXTRAS,
                 "browser": browser,
             }
             (output_dir / MANIFEST_NAME).write_text(

@@ -34,6 +34,7 @@ from ._approval_inputs import ApprovalInputs
 from ._openai_continuation import capture_continuation
 from ._recovery import PublicStreamFailure, ReportedFailure
 from ._request import failure_stage
+from ._run_policy import DispatchDenied
 from ._stream import _close_stream
 from ._tasks import settle_task
 from ._web_search import _WebSearchProgress
@@ -147,6 +148,8 @@ def sdk_call(*, stream: RunResultStreaming | None = None) -> Iterator[None]:
         yield
     except StopAsyncIteration:
         raise
+    except DispatchDenied as denial:
+        raise denial.error from None
     except Exception as error:
         stage = _sdk_failure_stage(error, stream)
         if stage is None:
@@ -420,6 +423,13 @@ async def stream_agent_response(
             except asyncio.CancelledError as error:
                 log_failure(Stage.RUN_AGENT, error, turn_id=turn_id)
                 raise ReportedFailure(error) from None
+        # The iterator also ends normally when a provider pauses inference.
+        # There is no completed exchange or approval to save in that case.
+        if result.checkpoint_reason is not None:
+            with failure_stage(Stage.VALIDATE_POLICY):
+                raise ConfigurationError(
+                    "Turnspan cannot resume a provider checkpoint."
+                )
         if result.interruptions:
             if context._client_tool_request is not None:
                 raise ValueError("A paused run cannot also hand off a browser tool.")

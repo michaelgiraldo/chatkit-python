@@ -197,7 +197,7 @@ agent. Keep the provider call ID and native continuation in the authorized store
 | Identifier | Purpose |
 | --- | --- |
 | Browser `item_id` | Identifies the exact transcript item the browser is answering. |
-| Turnspan `turn.id` | Identifies the server execution that owns writes for the thread. |
+| Turnspan `turn.id` | Identifies one [attempt](execution.md#find-the-right-attempt) within an execution. |
 | Provider `invocation.call_id` | Associates a function output with its model tool call. |
 
 Give each independent function call a distinct `call_id`. If a follow-up
@@ -265,7 +265,7 @@ before repeating any action.
 | The result reached SQLite and the HTTP request closed before the stream was read. | The item is complete. The successor remains `ACCEPTED` and an identical submission can start it after restart. |
 | Two requests tried to run the same accepted result. | The first start changes the successor to `RUNNING`. The other stream closes without emitting events or executing tools. |
 | The server completed the reply before the client received it. | The successor is `COMPLETED` and the reply is available through normal thread history. |
-| A worker stopped responding after starting an external action. | Its durable state can still be `RUNNING`. Inspect the action's outcome before attempting recovery. Repeating the callback will not start another execution. |
+| A worker stopped responding after starting an external action. | Its durable state can still be `RUNNING`. [Verify the worker and the action](execution.md#retire-a-lost-worker) before recovery. Repeating the callback will not start another execution. |
 
 ### Verify the browser tool
 

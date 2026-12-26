@@ -150,15 +150,18 @@ async def test_action_cannot_make_nested_store_errors_public(
             yield TextReply("Here is a reply.")
         elif stage == "patch_thread":
             yield await server.update_thread(turn, ThreadPatch(title="Updated"))
-        else:
-            yield RunAgent("Summarize the conversation.")
+
+    async def summarize(turn):
+        return RunAgent("Summarize the conversation.")
 
     reports: list[Diagnostic] = []
     model = ScriptedModel([])
     server = Server(
         Agent(name="Test", model=model),
         store=store,
-        stream_actions={"choose": action},
+        stream_actions={
+            "choose": summarize if stage == "load_model_history" else action
+        },
         on_diagnostic=reports.append,
         run_config=RunConfig(tracing_disabled=True),
     )

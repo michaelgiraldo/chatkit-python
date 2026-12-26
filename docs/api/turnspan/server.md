@@ -20,6 +20,16 @@ Use `Server.process` with a [parsed ChatKit request](protocol.md) at the
 transport boundary. Use `Server.execute` with a typed operation when
 calling from Python. Either method can return an immediate reply or a
 `StreamingResult`. An accepted turn starts running on the first stream read.
+Use an [operation key](../../guides/respond-to-user-message.md#prevent-duplicate-sends-from-python)
+to deduplicate Python sends. A result with `replayed=True` is a read-only
+receipt. Its `final_state` describes the original turn at lookup time.
+
+## Inspect and recover work
+
+Read `Server.execution_status` for the authenticated caller. Restrict
+`Server.interrupt_execution` and `Server.resolve_effect` to authorized
+recovery code. The [recovery guide](../../guides/execution.md) explains
+how to verify a lost worker and record external results.
 
 ## Approvals
 

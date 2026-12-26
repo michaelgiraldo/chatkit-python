@@ -52,11 +52,26 @@ original model predecessor in the same transaction. The server resolves
 the selected input before replacing a branch. If another turn wins during
 that check, the retry is rejected. Reload the thread before trying again.
 
-An accepted retry restores the original predecessor and discards later replies,
-even if the new model run fails. A new server instance can continue the
-thread from the same database. When an SDK handoff filter rewrites prior
-context, Turnspan starts replay from the rewritten history. Retrying a message
-from before that handoff restores the earlier context.
+A retry builds a **candidate reply** using the selected message’s original
+model history. The previous answer and later messages remain available on
+reload. The candidate can stream and pause for an approval, a form or a
+browser tool. The store keeps these requests available across restarts.
+
+- **On success**, Turnspan replaces the later messages and their private
+  model exchanges together. Reload to see the new branch.
+- **On failure, cancellation or replacement by another turn**, the previous
+  branch stays available. Discard provisional UI output and reload the
+  thread. An earlier tool may already have acted. Check its result before
+  repeating an operation with external consequences.
+
+An accepted retry still supersedes the previous turn and cancels its pending
+browser call. A failed retry cannot reactivate that call or restore the
+previous turn’s authority to resume an approval. [External action receipts](../guides/execution.md#track-external-writes)
+survive the branch change.
+
+When an SDK handoff
+filter rewrites prior context, Turnspan starts replay from the rewritten
+history. Retrying a message from before that handoff restores the earlier context.
 
 Each new message starts with the server's configured agent. A handoff chooses
 the specialist for that run. Resuming an approval restores the paused SDK run,
@@ -80,7 +95,7 @@ a model instruction.
 
 Use `RunConfig.call_model_input_filter` to change what the model sees on
 one request. For example, a filter can shorten a structured tool result
-to a summary. With Agents SDK 0.28.0, the original result stays in local
+to a summary. The original result stays in local
 history and can appear in a later unfiltered request. If the app must
 never store a field, remove it before the tool returns its result.
 
@@ -135,8 +150,9 @@ partial streamed text from a cancelled turn. On the next request, the agent
 continues from the last committed exchange. Cancellation adds no model
 instruction.
 
-A tool can change external state before the database records a reply. Give
-such tools their own idempotency and reconciliation strategy.
+A tool can change external state before the database records a reply.
+[Track external writes](../guides/execution.md#track-external-writes) so
+you can verify the result before repeating the action.
 
 ## Storage and upgrades
 
@@ -147,6 +163,7 @@ history with a successful reply, and restore the original predecessor on retry.
 Run the [thread store checks](../guides/custom-store.md#check-your-apps-store)
 against a disposable database to exercise the private-history contract.
 
-For existing databases, [rehearse the SQLite upgrade](../migrations/15-to-16.md#upgrade-a-sqlite-database)
-before switching writers. If you are coming from Turnspan 14 or earlier,
-also review [how private history starts](../migrations/14-to-15.md#migrate-existing-threads).
+[Rehearse the schema 4 upgrade](../migrations/18-to-19.md#rehearse-a-restart)
+before switching writers. For databases from Turnspan 15 or earlier, also
+[check the transcript order](../migrations/15-to-16.md#upgrade-a-sqlite-database).
+For Turnspan 14 or earlier, review [how private history starts](../migrations/14-to-15.md#migrate-existing-threads).

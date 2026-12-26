@@ -8,7 +8,15 @@ from .errors import (
     ConflictError,
     InvalidOperationError,
     NotFoundError,
+    ThreadInactiveError,
     UnsupportedOperationError,
+)
+from .execution import (
+    EffectReceipt,
+    ExecutionAttempt,
+    ExecutionStatus,
+    OperationBinding,
+    OperationReceipt,
 )
 from .memory import ModelHistory
 from .models import (
@@ -150,8 +158,21 @@ def validate_client_tool_registration(
         raise ValueError("A new client tool call must be pending")
 
 
+def require_active_thread(thread: ThreadMetadata) -> ThreadMetadata:
+    """Check the caller's authorized thread before admitting new work."""
+    if thread.status.type != "active":
+        raise ThreadInactiveError("The thread is locked or closed.")
+    return thread
+
+
 class ThreadStore[TContext = Any](ABC):
     """Persist threads and their items, with access scoped by the request context.
+
+    Use `require_active_thread` inside transactions that accept new turns,
+    retries, form answers, approvals or browser tool results, start accepted
+    work, replace a widget outside a turn or delete a thread. A repeat claim
+    can read an existing receipt without accepting new work. A running turn
+    can still finish and an authorized app can change the status.
 
     When a turn loses ownership, raise `TurnSupersededError` from ownership
     checks and turn-scoped writes. This lets an in-flight stream stop cleanly.
@@ -182,8 +203,9 @@ class ThreadStore[TContext = Any](ABC):
     ) -> ModelHistory:
         """Read the committed parent exchanges for this scoped running turn.
 
-        A zero limit returns only the last stored Responses ID. A retry must
-        restore the original message's parent before the successor can start.
+        A zero limit returns only the last stored Responses ID. A retry and its
+        continuations see the selected message's original predecessor. Apply
+        the branch boundary before history resets or exchange limits.
         """
         raise UnsupportedOperationError("Native model history is unavailable.")
 
@@ -206,14 +228,11 @@ class ThreadStore[TContext = Any](ABC):
         item: AssistantMessageItem,
         exchange: ModelHistory,
         context: TContext,
-        *,
-        finish_turn: bool,
     ) -> None:
         """Atomically persist a completed native reply and its private model exchange.
 
-        Require the scoped current running turn. Settle it in the same transaction
-        when requested. A widget action can keep its turn open for further work
-        after its embedded agent has produced a complete reply.
+        Require the scoped current running turn. Always complete that turn in the
+        same transaction, including a run requested by a widget action.
         """
         raise UnsupportedOperationError("Atomic native replies are unavailable.")
 
@@ -241,6 +260,16 @@ class ThreadStore[TContext = Any](ABC):
         """Save a new widget root only if its revision and optional turn still match."""
         raise UnsupportedOperationError("Durable widget replacements are unavailable.")
 
+    async def load_operation(
+        self, binding: OperationBinding, context: TContext
+    ) -> OperationReceipt | None:
+        """Look up the caller's receipt before preparing a keyed operation.
+
+        Return None when unseen. Raise ConflictError for a different payload.
+        Only stores supporting operation keys need implement this lookup.
+        """
+        raise UnsupportedOperationError("Operation keys are unavailable.")
+
     @abstractmethod
     async def begin_turn(
         self,
@@ -251,8 +280,13 @@ class ThreadStore[TContext = Any](ABC):
         message: UserMessageItem | None = None,
         create_thread: ThreadMetadata | None = None,
         verified_attachments: tuple[ReadyAttachment, ...] = (),
-    ) -> None:
+        binding: OperationBinding | None = None,
+    ) -> OperationReceipt | None:
         """Atomically accept a new current turn and cancel pending callbacks.
+
+        For a keyed operation, recheck the caller's key before any mutation.
+        On a match return the prior receipt. Reject a changed payload with
+        ConflictError. Otherwise save the binding with the turn and return None.
 
         Save the optional new thread, user message, and attachment bindings in
         the same transaction. Bind each verified record to its message attachment.
@@ -261,11 +295,14 @@ class ThreadStore[TContext = Any](ABC):
         pass
 
     @abstractmethod
-    async def start_turn(self, thread_id: str, turn_id: str, context: TContext) -> None:
-        """Atomically move the current accepted turn to running, once.
+    async def start_turn(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> ExecutionAttempt:
+        """Claim the current accepted turn once and return its execution identity.
 
         Raise `TurnSupersededError` for a stale owner and `ConflictError`
-        for a current turn that has already started.
+        for a current turn that has already started. Raise `ThreadInactiveError`
+        for an accepted turn in a locked or closed thread without consuming it.
         """
         pass
 
@@ -275,6 +312,76 @@ class ThreadStore[TContext = Any](ABC):
     ) -> None:
         """Raise `TurnSupersededError` when this turn no longer owns the thread."""
         pass
+
+    @abstractmethod
+    async def require_running_turn(
+        self,
+        thread_id: str,
+        turn_id: str,
+        context: TContext,
+        *,
+        starting_tool: bool = False,
+    ) -> None:
+        """Check scoped ownership and running state. If starting_tool is true,
+        atomically count a local tool dispatch authorization on that attempt.
+        The counter cannot prove that the tool began or performed an action.
+
+        Raise `TurnSupersededError` unless this turn is authorized to start
+        more work. A current but settled turn may still deliver its last event.
+        """
+        pass
+
+    @abstractmethod
+    async def reserve_effect(
+        self, thread_id: str, turn_id: str, key: str, context: TContext
+    ) -> EffectReceipt:
+        """Before dispatch, require a running owner and reserve a caller/thread key.
+
+        Atomically record an UNKNOWN outcome and a fresh opaque effect ID.
+        Reject key reuse even after interruption, replacement or completion.
+        """
+        ...
+
+    @abstractmethod
+    async def resolve_effect(
+        self,
+        thread_id: str,
+        turn_id: str,
+        effect_id: str,
+        context: TContext,
+        *,
+        applied: bool,
+    ) -> EffectReceipt:
+        """Record verified evidence for one reservation, even after ownership loss.
+
+        Identical confirmation is idempotent. Conflicting evidence must fail.
+        Never release the key or start work here.
+        """
+        ...
+
+    @abstractmethod
+    async def execution_status(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> ExecutionStatus:
+        """Read state, ownership and active wait in one scoped snapshot.
+
+        Use the first turn ID as execution_id. Inherit it and increment revision
+        when claiming a current form, approval or tool result. An older form
+        submitted after completion starts a new execution.
+        """
+        ...
+
+    @abstractmethod
+    async def interrupt_execution(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> ExecutionStatus:
+        """Fail only this caller's current running attempt and preserve its receipts.
+
+        Revoke delivery ownership, release staged writes and cancel pending
+        callbacks in the same transaction.
+        Reject a changed owner or a settled attempt with ConflictError.
+        """
+        ...
 
     @abstractmethod
     async def load_turn_state(
@@ -292,7 +399,8 @@ class ThreadStore[TContext = Any](ABC):
         Cancellation before start records abandonment. Previously finalized and
         superseded turns keep their state even when their producers finish later.
         A completed turn with persisted pending input waits. A current turn
-        that stops without waiting cancels its pending callback.
+        that stops without waiting cancels its pending callback. Reject an
+        explicit wait without a saved input using `ConflictError`.
         """
         pass
 
@@ -304,9 +412,12 @@ class ThreadStore[TContext = Any](ABC):
         context: TContext,
         *,
         turn_id: str | None = None,
+        require_active: bool = False,
     ) -> ThreadMetadata:
         """Atomically apply a patch to the latest stored thread and return the result.
 
+        For a browser rename, require_active is true. Reject locked or closed
+        threads with ConflictError inside the same transaction.
         Omitted display fields are left alone. Delete metadata keys before applying
         `metadata_set`. Raise `NotFoundError` for an unavailable thread.
         When `turn_id` is given, verify ownership within the write transaction.
@@ -403,8 +514,8 @@ class ThreadStore[TContext = Any](ABC):
     ) -> str | None:
         """Atomically complete the pending form if it still matches `expected`.
 
-        Record which turn issued a form. If a different turn is ACCEPTED or
-        RUNNING, reject the claim in the same transaction and leave the form
+        Record which turn issued a form. If a different turn is ACCEPTED,
+        RUNNING or WAITING, reject the claim in the same transaction and leave the form
         pending. A form with no recorded owner can be claimed when the thread
         is idle. Save the original `submission` and accept the supplied
         `next_turn_id` in the same transaction. Return that ID on success.
@@ -412,7 +523,9 @@ class ThreadStore[TContext = Any](ABC):
         An identical replay returns the saved successor, even if `expected`
         is already answered or skipped. Raise `ConflictError` on a different
         submission, including changes that yield the same displayed answer.
-        Return `None` only for a claim without a successor.
+        Return `None` only for a claim without a successor. When that claim
+        answers the last input of the current waiting turn, complete the turn
+        and publish any retry in the same transaction.
         """
         raise UnsupportedOperationError("Pending input is unavailable.")
 
@@ -436,9 +549,12 @@ class ThreadStore[TContext = Any](ABC):
         Recheck the scoped message, attachment bindings and branch in the write
         transaction. Reject stale targets with ConflictError and inaccessible
         records with NotFoundError, leaving the thread unchanged. On success,
-        atomically fence the old turn, cancel pending callbacks, restore the
-        selected message's model parent, hide every later item and accept the
-        new turn. Preserve the selected message and cancelled callback status.
+        atomically fence the old turn, cancel pending callbacks and stage a
+        replacement branch. Preserve the current transcript and model history
+        until the replacement completes. Carry the candidate through approval,
+        form and browser waits. Publish both histories in the same completion
+        transaction. Discard provisional items and exchanges on abandonment,
+        cancellation, failure or supersession. Never reopen cancelled callbacks.
         """
         raise UnsupportedOperationError("Retry is unavailable.")
 
@@ -484,6 +600,8 @@ class ThreadStore[TContext = Any](ABC):
     ) -> None:
         """Delete an item and atomically cancel its pending callback.
 
+        Removing the last pending form or callback cancels its waiting owner
+        and discards any provisional retry branch in the same transaction.
         When `turn_id` is given, verify ownership within the write transaction.
         """
         pass
@@ -577,6 +695,8 @@ class ClientToolThreadStore[TContext = Any](ThreadStore[TContext]):
     ) -> None:
         """Atomically cancel one pending callback. Closed or unknown IDs have no effect.
 
+        Cancel its waiting owner and discard any retry if this was its last
+        pending input. Keep a running turn under its producer's control.
         When `turn_id` is given, verify ownership within the write transaction.
         """
         pass

@@ -13,6 +13,7 @@ below from [`turnspan.errors`](../api/turnspan/errors.md).
 
 | To support | Add to the base store |
 | --- | --- |
+| [Deduplicated Python sends](respond-to-user-message.md#prevent-duplicate-sends-from-python) | `load_operation` and a binding check inside `begin_turn` |
 | [Forms and retries](#claim-forms-and-retry-messages) | `claim_pending_item` for forms, `load_retry_target` and `begin_retry` for retries |
 | [File uploads](#bind-attachments-to-messages) | `AttachmentRecordStore` |
 | [Browser tools](#implement-the-client-tool-lifecycle) | `ClientToolThreadStore` |
@@ -41,6 +42,27 @@ the caller's context. If your store applies additional visibility rules in
 browser listings, enforce those rules in this method too. A store can batch
 the reads and raise `NotFoundError` if any requested target is unavailable.
 
+## Enforce thread status
+
+Load the latest thread in the authenticated caller's scope and call
+`turnspan.store.require_active_thread(thread)` inside the write transaction.
+An unavailable thread raises `NotFoundError`. A locked or closed thread
+raises `ThreadInactiveError`, a subclass of `ConflictError`.
+
+- Check before accepting a turn, staging a retry, claiming a form,
+  browser callback or approval, and before starting accepted work. Preserve
+  pending input and persisted receipts when refusing new work.
+- Add the keyword-only parameter `require_active: bool = False` to
+  `patch_thread`. The server passes `True` for a browser rename. Authorized
+  application patches can still reopen a thread.
+- Check before deleting a thread or replacing a widget outside a running
+  turn. Allow the current owner to settle a running turn.
+
+The server checks the status it loads before calling input preparers and
+widget handlers. Another worker can lock the thread after that read.
+Run the [store checks](../api/turnspan/store_checks.md) with two instances
+sharing a disposable database to verify your transaction boundaries.
+
 ## Admit a turn and commit its reply
 
 Keep one current turn ID per authenticated thread. `begin_turn` saves the
@@ -62,11 +84,25 @@ owns the thread. This tells an open stream to stop. Use its base class
 `ConflictError` for other conflicts, such as a second attempt to start
 the current turn. A late `finish_turn` returns the saved disposition.
 
+Return the [execution identity](execution.md#find-the-right-attempt) from
+`start_turn` in the exclusive start transaction. A new execution uses its
+first turn ID and revision zero. When claiming the current wait, save the
+same execution ID and increment the revision once. An older form submitted
+after a different execution finishes starts a new execution.
+
+Implement `require_running_turn(thread_id, turn_id, context, *, starting_tool=False)`.
+Read the current turn ID and state in the caller’s scope. Raise
+`TurnSupersededError` unless the ID matches and the state is `RUNNING`.
+For `starting_tool=True`, count the dispatch authorization in that same
+transaction. This count cannot prove an external action succeeded.
+Keep `require_current_turn` for delivery of a committed reply. The same
+turn can still send its last event after it finishes.
+
 Implement `commit_model_reply` as one write transaction. Check the running
 owner, insert the final assistant item, and commit the native model exchange.
-With `finish_turn=True`, settle the turn in that same transaction. A widget
-action that embeds an agent can continue emitting application results after
-the model reply commits.
+Mark the turn completed in that same transaction. This includes agent runs
+started by a widget. The final reply can reach the browser just before a
+disconnect. Closing the stream must preserve the saved outcome.
 
 When a streaming guardrail rejects output, Turnspan calls
 `delete_thread_items` before sending removal events to the browser.
@@ -82,11 +118,33 @@ alone. Closing an ordinary accepted stream before it starts marks it
 abandoned. Accepted successors for approvals, forms and browser tools can
 be opened again if a delivery attempt closes before the turn starts.
 
+A current `WAITING` turn must have a pending input. Reject an explicit wait
+without one. When cancelling a browser call or deleting a pending request,
+check for other pending inputs under the same lock. If the last one is gone,
+cancel the waiting turn and discard its retry candidate in that transaction.
+A direct form claim without a successor completes the waiting turn when it
+answers the final input. Leave running turns to their producers.
+
+## Preserve evidence across restarts
+
+Read `execution_status` in one snapshot. Report the wait reason only for
+a current waiting attempt. Include all effect receipts for that execution.
+For `interrupt_execution`, check the current running owner, fail it and
+revoke ownership in a single transaction. Preserve the receipts.
+
+In `reserve_effect`, check the running owner and insert a unique reservation
+per caller, thread and action key with an opaque ID and `UNKNOWN` outcome.
+In `resolve_effect`, match the caller, thread, original attempt and effect
+ID. Allow identical confirmations and reject conflicting ones, even after
+ownership changes. Delete the records with their thread.
+[Recovery example](execution.md#track-external-writes)
+
 ## Claim forms and retry messages
 
 If a visitor submits an older form from a second tab while a newer reply is
-starting or running, the FastAPI adapter returns HTTP 409. The newer reply
-continues and the form stays pending. To implement this behavior, save the
+starting, running or waiting for an approval, form or browser tool result,
+the FastAPI adapter returns HTTP 409. Preserve both the newer work and
+the original pending form. To implement this behavior, save the
 issuing turn ID with the form. Compare it with the active turn inside the
 transaction that claims the form. A form issued by the active turn can be
 answered immediately. Once the newer reply finishes, an older pending form
@@ -114,13 +172,26 @@ transaction.
    converter raises an exception. Returning a substitute accepts that input.
 3. `begin_retry(thread_id, turn_id, context, *, target)` checks the revision,
    user and attachment bindings again in the write transaction. Reject stale
-   input with `ConflictError`. Otherwise restore the recorded model predecessor,
-   hide later items from pages and direct reads, cancel the old callback,
-   supersede the old owner and accept the new turn together.
+   input with `ConflictError`. Otherwise stage a candidate, cancel the old
+   callback, supersede the old owner and accept the new turn together.
 
-A successful retry replaces the later branch even if the model subsequently
-fails. Stores with bounded transactions can commit the visibility change
-first and reclaim inactive records separately. Test a retry beyond one batch.
+Keep the published branch readable. Give the candidate the selected message's
+original model predecessor before applying any history reset or exchange
+limit. Hide provisional output from ordinary reads, including cursor lookups.
+Keep form and browser tool requests available for resumption. Carry the
+candidate through approval, form and browser tool continuations.
+
+Commit the replacement, its private history and successful settlement in one
+transaction. On failure, cancellation, abandonment or supersession, discard
+only the candidate. Keep tool receipts separate so discarding a candidate
+cannot repeat an external action. Delete candidate data with its thread.
+
+SQLite reserves the thread's item order for the running retry. The app can
+withdraw a pending form or browser call from a waiting candidate. Other
+unscoped item writes and edits to published items raise `ConflictError`
+until the retry settles or another turn supersedes it. Other stores can use separate
+branches and a conditional publish. Test a retry beyond one batch and stop
+a second retry before reading its first event.
 
 ## Bind attachments to messages
 
@@ -211,7 +282,7 @@ accepted successor. Only `start_turn` grants permission to execute it.
 
 Assign each item a stable position when the store first accepts it. Record
 the model predecessor for a user message in the same transaction. Use that
-position for history pages, cursor lookups and retry truncation. Edits keep
+position for history pages, cursor lookups and retry boundaries. Edits keep
 their position. Keep `created_at` for display.
 
 A slow input check can let a later message finish first. Test that ordering
