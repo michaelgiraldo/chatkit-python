@@ -124,7 +124,10 @@ def log_failure(
     severity: Literal["warning", "error"] = (
         "warning" if level == logging.WARNING else "error"
     )
+    attempt = request.attempt if request and request.turn_id == turn_id else None
     diagnostic = Diagnostic(
+        execution_id=attempt.execution_id if attempt else None,
+        revision=attempt.revision if attempt else None,
         operation=request.operation if request else Operation.REQUEST,
         failure_id=failure.failure_id,
         parent_failure_id=parent_id,
@@ -183,6 +186,8 @@ def finish_request(
         else:
             outcome = Outcome.SUCCEEDED
     event = RequestOutcome(
+        execution_id=scope.attempt.execution_id if scope.attempt else None,
+        revision=scope.attempt.revision if scope.attempt else None,
         request_id=scope.request_id,
         operation=scope.operation,
         turn_id=scope.turn_id,

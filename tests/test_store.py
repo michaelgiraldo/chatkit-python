@@ -448,8 +448,9 @@ async def test_store_checks_isolate_requests_from_the_same_visitor(
 
     class RequestAwareStore(SQLiteThreadStore[Context]):
         async def start_turn(self, thread_id, turn_id, context):
-            await super().start_turn(thread_id, turn_id, context)
+            attempt = await super().start_turn(thread_id, turn_id, context)
             context.turn_id = turn_id
+            return attempt
 
         async def register_client_tool_call(self, thread_id, item, invocation, context):
             assert context.turn_id == invocation.turn_id, (

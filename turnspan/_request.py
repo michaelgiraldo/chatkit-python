@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from .diagnostics import Diagnostic, DiagnosticHandler, Operation, OutcomeHandler, Stage
 from .errors import BaseStreamError, StorageError
+from .execution import ExecutionAttempt
 from .turns import TurnState
 
 
@@ -46,6 +47,7 @@ class RequestScope:
     request_id: str = field(default_factory=lambda: uuid4().hex, init=False)
     started_at: float = field(default_factory=monotonic, init=False)
     turn_id: str | None = None
+    attempt: ExecutionAttempt | None = None
     state: TurnState | None = None
     terminal: Diagnostic | None = None
     error_event: bool = False
@@ -92,6 +94,8 @@ def current_request() -> RequestScope | None:
 def bind_turn(turn_id: str, state: TurnState | None = None) -> None:
     request = current_request()
     if request is not None:
+        if request.turn_id != turn_id:
+            request.attempt = None
         request.turn_id, request.state = turn_id, state
 
 

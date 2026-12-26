@@ -191,10 +191,12 @@ class Delivery(StrEnum):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _Record:
-    schema_version: Literal[1] = field(default=1, init=False)
+    schema_version: Literal[2] = field(default=2, init=False)
     request_id: str | None
     operation: Operation
     turn_id: str | None
+    execution_id: str | None = None
+    revision: int | None = None
     state: TurnState | None
     elapsed_ms: int | None
     outcome: Outcome

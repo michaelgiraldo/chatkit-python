@@ -153,3 +153,44 @@ async def test_recover_only_a_current_lost_attempt(tmp_path: Path):
     await store.delete_thread(tid, OWNER)
     with pytest.raises(NotFoundError):
         await server.execution_status(tid, "worker", OWNER)
+
+
+async def test_attempt_diagnostics_follow_approval_across_restart(tmp_path: Path):
+    from agents import RunConfig
+    from agents.testing import ModelStep, ScriptedModel, function_call
+
+    from tests.test_approval_handoffs import pause, record
+    from tests.test_native_history import OWNER as reviewer
+    from tests.test_native_history import run
+
+    outcomes = []
+    reports = []
+
+    def reopen(step):
+        return Server(
+            Agent(name="Example", model=ScriptedModel([step]), tools=[record]),
+            store=SQLiteThreadStore[RequestContext](tmp_path / "attempts.db"),
+            run_config=RunConfig(tracing_disabled=True),
+            on_diagnostic=reports.append,
+            on_request_finished=outcomes.append,
+        )
+
+    thread, parent = await pause(reopen([function_call("record", {}, call_id="test")]))
+    first = outcomes[-1]
+    assert (first.execution_id, first.turn_id, first.revision) == (parent, parent, 0)
+    worker = reopen(ModelStep(error=TimeoutError("sensitive")))
+    (review,) = await worker.pending_reviews(
+        thread, parent, reviewer, summarize=lambda c: "Record"
+    )
+    stream = await worker.resume_approval(thread, parent, {review: True}, reviewer)
+    await run(stream, TurnState.FAILED)
+    assert stream.turn_id and stream.turn_id != parent
+    (failure,) = reports
+    for event in (failure, outcomes[-1]):
+        assert event.request_id != first.request_id
+        assert (event.execution_id, event.turn_id, event.revision) == (
+            parent,
+            stream.turn_id,
+            1,
+        )
+        assert "sensitive" not in str(event.to_dict())

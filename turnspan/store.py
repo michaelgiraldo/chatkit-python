@@ -13,6 +13,7 @@ from .errors import (
 )
 from .execution import (
     EffectReceipt,
+    ExecutionAttempt,
     ExecutionStatus,
     OperationBinding,
     OperationReceipt,
@@ -294,8 +295,10 @@ class ThreadStore[TContext = Any](ABC):
         pass
 
     @abstractmethod
-    async def start_turn(self, thread_id: str, turn_id: str, context: TContext) -> None:
-        """Atomically move the current accepted turn to running, once.
+    async def start_turn(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> ExecutionAttempt:
+        """Claim the current accepted turn once and return its execution identity.
 
         Raise `TurnSupersededError` for a stale owner and `ConflictError`
         for a current turn that has already started. Raise `ThreadInactiveError`

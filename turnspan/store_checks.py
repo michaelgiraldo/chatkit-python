@@ -17,7 +17,7 @@ from .errors import (
     ThreadInactiveError,
     TurnSupersededError,
 )
-from .execution import NextStep, WaitReason
+from .execution import ExecutionAttempt, NextStep, WaitReason
 from .memory import ModelHistory
 from .models import (
     ActiveStatus,
@@ -977,7 +977,7 @@ async def check_approval_store[TContext](
             return_exceptions=True,
         )
         _require(
-            starts.count(None) == 1
+            starts.count(ExecutionAttempt(parent, 1, first.turn_id)) == 1
             and sum(isinstance(outcome, ConflictError) for outcome in starts) == 1,
             "Only one worker may start an approved successor",
         )

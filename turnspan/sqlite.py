@@ -39,6 +39,7 @@ from turnspan.errors import (
 from turnspan.execution import (
     EffectOutcome,
     EffectReceipt,
+    ExecutionAttempt,
     ExecutionStatus,
     OperationBinding,
     OperationReceipt,
@@ -743,14 +744,18 @@ class SQLiteThreadStore[TContext: UserContext](
             (state, *scope),
         )
 
-    async def start_turn(self, thread_id: str, turn_id: str, context: TContext) -> None:
-        await _run_sqlite(
+    async def start_turn(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> ExecutionAttempt:
+        return await _run_sqlite(
             self._operations,
             partial(self._start_turn, thread_id, turn_id, context),
             abandon=partial(self._cancel_started_turn, thread_id, turn_id, context),
         )
 
-    def _start_turn(self, thread_id: str, turn_id: str, context: TContext) -> None:
+    def _start_turn(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> ExecutionAttempt:
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             scope = (thread_id, context.user_id, turn_id)
@@ -758,12 +763,14 @@ class SQLiteThreadStore[TContext: UserContext](
                 raise ConflictError("Only an accepted turn can start")
             require_active_thread(self._load_thread(conn, thread_id, context.user_id))
             self._write_turn_state(conn, scope, TurnState.RUNNING)
-            conn.execute(
+            execution_id, revision = conn.execute(
                 """UPDATE execution_attempts SET started_at=?
-                WHERE thread_id=? AND user_id=? AND turn_id=?""",
+                WHERE thread_id=? AND user_id=? AND turn_id=?
+                RETURNING execution_id, revision""",
                 (datetime.now(UTC).isoformat(), *scope),
-            )
+            ).fetchone()
             self._clear_approval_input(conn, scope)
+            return ExecutionAttempt(execution_id, revision, turn_id)
 
     def _cancel_started_turn(
         self, thread_id: str, turn_id: str, context: TContext

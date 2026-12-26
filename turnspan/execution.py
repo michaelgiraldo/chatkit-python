@@ -64,7 +64,16 @@ class NextStep(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
-class ExecutionStatus:
+class ExecutionAttempt:
+    """Store-issued identity returned by the exclusive start transaction."""
+
+    execution_id: str
+    revision: int
+    turn_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionStatus(ExecutionAttempt):
     """One attempt at a goal. A continuation keeps the goal and advances revision.
 
     The turn ID is the attempt's unique claim token. Historical waiting rows
@@ -72,9 +81,6 @@ class ExecutionStatus:
     execution tracking.
     """
 
-    execution_id: str
-    revision: int
-    turn_id: str
     state: TurnState
     current: bool
     wait: WaitReason | None

@@ -42,7 +42,7 @@ from ._request import (
     storage_stage,
 )
 from ._stream import _close_after_error, _close_stream, _closing_stream
-from ._turn_execution import finish_turn, run_turn
+from ._turn_execution import TurnExecution
 from ._turn_stream import pull_turn_events
 from .actions import Action
 from .agent_input import InputConverter
@@ -68,7 +68,6 @@ from .events import (
     SyncCustomActionResponse,
     ThreadCreatedEvent,
     ThreadItemDoneEvent,
-    ThreadItemReplacedEvent,
     ThreadStreamEvent,
     ThreadUpdatedEvent,
 )
@@ -110,7 +109,6 @@ from .turns import (
     ActionPromptTurn,
     ActionResult,
     ApprovalCheckpoint,
-    ApprovalTurn,
     ClientToolTurn,
     PreviewWidget,
     ReplaceWidget,
@@ -175,7 +173,7 @@ class StreamingResult(AsyncIterator[ThreadStreamEvent]):
 
     def __init__(
         self,
-        stream: AsyncIterator[ThreadStreamEvent] | OperationReceipt,
+        stream: AsyncIterator[ThreadStreamEvent] | OperationReceipt | TurnExecution,
         *,
         thread_id: str | None = None,
         turn_id: str | None = None,
@@ -184,7 +182,13 @@ class StreamingResult(AsyncIterator[ThreadStreamEvent]):
         self._request = current_request() or RequestScope()
         self._owns_request = False
         self._final_state: TurnState | None = None
-        if isinstance(stream, OperationReceipt):
+        self._execution: TurnExecution | None = None
+        if isinstance(stream, TurnExecution):
+            self._execution = stream
+            thread_id, turn_id = stream.turn.thread.id, stream.turn.id
+            on_close_before_start = stream.close_before_start
+            stream = stream.events()
+        elif isinstance(stream, OperationReceipt):
             thread_id, turn_id, self._final_state = (
                 stream.thread_id,
                 stream.turn_id,
@@ -265,6 +269,9 @@ class StreamingResult(AsyncIterator[ThreadStreamEvent]):
             self._reading = False
 
     def _finish(self, delivery: Delivery) -> None:
+        if self._execution is not None:
+            self._final_state = self._execution.final_state
+            self._execution = None
         if self.turn_id is not None:
             self._request.turn_id, self._request.state = self.turn_id, self.final_state
         if self._owns_request:
@@ -1158,53 +1165,8 @@ class Server[TContext = Any]:
         *,
         initial_events: list[ThreadStreamEvent] | None = None,
     ) -> StreamingResult:
-        # The store applied the replacement when it accepted the form.
         self._notify_local_responses(turn.thread.id)
-        form_update = (
-            ThreadItemReplacedEvent(item=turn.input.item)
-            if isinstance(turn.input, StructuredInputTurn)
-            else None
-        )
-
-        async def settle(outcome: TurnOutcome) -> TurnState | None:
-            result._final_state = await finish_turn(
-                self.store, turn.thread.id, turn.id, outcome, turn.context
-            )
-            return result._final_state
-
-        async def read_state() -> TurnState | None:
-            try:
-                with failure_stage(Stage.RECONCILE_TURN):
-                    result._final_state = await self.store.load_turn_state(
-                        turn.thread.id, turn.id, turn.context
-                    )
-            except NotFoundError:
-                result._final_state = None
-            return result._final_state
-
-        async def close_before_start() -> None:
-            if isinstance(
-                turn.input, (ApprovalTurn, ClientToolTurn, StructuredInputTurn)
-            ):
-                # Closing one delivery attempt leaves the receipt available to others.
-                await read_state()
-            else:
-                await settle(TurnOutcome.CANCELLED)
-
-        result = StreamingResult(
-            run_turn(
-                self,
-                turn,
-                settle=settle,
-                read_state=read_state,
-                initial_events=initial_events,
-                form_update=form_update,
-            ),
-            thread_id=turn.thread.id,
-            turn_id=turn.id,
-            on_close_before_start=close_before_start,
-        )
-        return result
+        return StreamingResult(TurnExecution(self, turn, initial_events))
 
     async def _build_user_message_item(
         self, input: UserMessageInput, thread: ThreadMetadata, context: TContext

@@ -14,6 +14,7 @@ from turnspan.errors import (
     NotFoundError,
     TurnSupersededError,
 )
+from turnspan.execution import ExecutionAttempt
 from turnspan.models import StructuredInputItem, ThreadMetadata
 from turnspan.sqlite import SQLiteThreadStore
 from turnspan.store import ApprovalThreadStore
@@ -191,7 +192,7 @@ async def test_sqlite_approval_allows_exactly_one_successor_across_connections(
         second.start_turn(thread.id, receipt.turn_id, OWNER),
         return_exceptions=True,
     )
-    assert starts.count(None) == 1
+    assert starts.count(ExecutionAttempt("original", 1, receipt.turn_id)) == 1
     assert sum(isinstance(result, ConflictError) for result in starts) == 1
     replay = await reopened.claim_approval(
         thread.id,
