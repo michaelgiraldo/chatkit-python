@@ -1,4 +1,4 @@
-"""Reopen guarded approvals written by Turnspan 16 or 17."""
+"""Reopen guarded approvals written by Turnspan 16 through 18."""
 
 import asyncio
 import json
@@ -174,7 +174,7 @@ async def main() -> None:
     path: Path = args.database
     ids = path.with_suffix(".json")
     adapter = TypeAdapter(list[GuardedApproval])
-    # Turnspan 17 refuses to save an approval if the parallel check was cancelled.
+    # Turnspan 17 and later refuse to save an approval if the parallel check was cancelled.
     cancellations = (False, True) if args.writer == "1.6.6+turnspan.16" else (False,)
     cases: list[tuple[Delivery, bool, bool]] = [
         (delivery, accepted, cancelled)

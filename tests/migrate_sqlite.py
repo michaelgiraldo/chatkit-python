@@ -236,6 +236,9 @@ def migration_args(description: str | None) -> argparse.Namespace:
             vcs = getattr(sdk.origin, "vcs_info", None)
             assert vcs is not None and vcs.vcs == "git"
             assert vcs.commit_id == "459fa525129d34dbfebe025669888b609bea59de"
+        elif args.writer == "1.6.6+turnspan.18":
+            assert sdk.version == "0.28.0" and sdk.origin is None
+            assert version("openai") == "3.74.1"
     return args
 
 

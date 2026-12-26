@@ -70,6 +70,13 @@ GIT_SDK_APPROVALS = Migration(
     # The verified wheel itself pins the historical Agents SDK commit.
     ("openai==3.72.0",),
 )
+PYPI_SDK_APPROVALS = Migration(
+    "1.6.6+turnspan.18",
+    "36fabbafb00d42f206de5d8173478a79b4cc652256b0e8315230b443d4ad5be8",
+    "tests.migrate_approvals",
+    # Both consumers in the Turnspan 18 release manifest used this pair.
+    ("openai==3.74.1", "openai-agents==0.28.0"),
+)
 CONSUMER_CHECK = """
 import json
 import platform
@@ -604,7 +611,9 @@ def check_supported_installs(
         migrations[SQLITE_V2] = migration_wheel(scratch, SQLITE_V2)
     if release >= 17:
         # Each published wheel writes separate approval and callback databases.
-        for writer in (GUARDED_APPROVALS, GIT_SDK_APPROVALS):
+        for writer in (GUARDED_APPROVALS, GIT_SDK_APPROVALS, PYPI_SDK_APPROVALS):
+            if int(writer.version.rsplit(".", 1)[1]) > release:
+                continue
             published = migration_wheel(scratch, writer)
             migrations[writer] = published
             migrations[replace(writer, module="tests.migrate_callbacks")] = published

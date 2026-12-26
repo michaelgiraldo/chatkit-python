@@ -141,3 +141,52 @@ async def test_guardrail_without_explicit_name_survives_second_pause(
         thread, second.turn_id, OWNER, summarize=lambda c: c.agent_name
     )
     assert next_review != review
+
+
+@pytest.mark.parametrize("approve", [True, False])
+async def test_resumed_handoff_filters_the_entire_interrupted_turn(
+    tmp_path: Path, approve: bool
+):
+    """An earlier lookup in the paused batch must not reach the delegate."""
+    seen = []
+    delegate = ScriptedModel([[assistant_message("Received")]])
+
+    @function_tool
+    async def lookup() -> str:
+        seen.append("lookup")
+        return "internal detail"
+
+    def reopen():
+        return Server(
+            Agent(
+                name="Router",
+                model=ScriptedModel([
+                    [
+                        function_call("lookup", {}, call_id="lookup"),
+                        function_call("record", {}, call_id="record"),
+                        function_call("transfer_to_specialist", {}, call_id="transfer"),
+                    ]
+                ]),
+                tools=[lookup, record],
+                handoffs=[
+                    handoff(
+                        Agent(name="Specialist", model=delegate),
+                        input_filter=lambda data: data.clone(input_items=()),
+                    )
+                ],
+            ),
+            store=SQLiteThreadStore[RequestContext](tmp_path / "filtered.db"),
+            run_config=RunConfig(tracing_disabled=True),
+        )
+
+    thread, turn = await pause(reopen())
+    assert seen == ["lookup"]
+    server = reopen()
+    (review,) = await server.pending_reviews(
+        thread, turn, OWNER, summarize=lambda _: "Record"
+    )
+    await run(await server.resume_approval(thread, turn, {review: approve}, OWNER))
+    assert seen == ["lookup"]
+    (call,) = delegate.calls
+    assert "Record" in str(call.input)
+    assert "internal detail" not in str(call.input)

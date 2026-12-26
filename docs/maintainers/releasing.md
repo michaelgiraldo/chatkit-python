@@ -100,7 +100,8 @@ candidate then opens each database.
 | Turnspan 15 | Upgrade schema 2 to 3, check integrity and user isolation, retry a message with private tool history and resume waiting and accepted approvals. |
 | Turnspan 16 approvals | Restore guarded reviews on schema 3, block incomplete checks, preserve receipts when a local tool is missing and run the approved tool once after restoration. |
 | Turnspan 17 approvals | Resume waiting and accepted reviews with the published Agents SDK after a restart. Verify each approved tool runs once. |
-| Turnspan 16 and 17 browser tools | Resume waiting and accepted callbacks in all four memory combinations. Verify that the browser and server results each appear once in the next local replay. |
+| Turnspan 18 approvals | Resume pending and accepted reviews written by Agents SDK 0.28.0 in both delivery modes. |
+| Turnspan 16 through 18 browser tools | Resume waiting and accepted callbacks in all four memory combinations. Verify that the browser and server results each appear once in the next local replay. |
 
 The Turnspan 16 writer uses the released Agents SDK 0.27.0 and OpenAI
 Python 3.68.0. This reproduces checkpoints saved after a cancelled parallel
@@ -116,7 +117,12 @@ writers both report SDK version `0.27.0`. Turnspan 17 cannot save an
 approval after a cancelled input check, so its four cases cover both
 delivery modes and both review states.
 
-For Turnspan 16 and 17, eight callback cases per writer switch the worker's default,
+The Turnspan 18 writer uses the versions in the
+[public release manifest](https://github.com/michaelgiraldo/chatkit-python/releases/download/v1.6.6%2Bturnspan.18/turnspan-release.json),
+Agents SDK 0.28.0 and OpenAI Python 3.74.1. The lockfile used OpenAI
+Python 3.74.0. Test the pair installed by consumers of the wheel.
+
+For Turnspan 16 through 18, eight callback cases per writer switch the worker's default,
 check the original response ID or local history, and repeat the same
 submission to verify that the model runs only once.
 
