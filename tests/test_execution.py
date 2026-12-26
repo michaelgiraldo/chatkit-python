@@ -155,7 +155,9 @@ async def test_recover_only_a_current_lost_attempt(tmp_path: Path):
         await server.execution_status(tid, "worker", OWNER)
 
 
-async def test_attempt_diagnostics_follow_approval_across_restart(tmp_path: Path):
+async def test_attempt_diagnostics_follow_approval_across_restart(
+    tmp_path: Path, caplog
+):
     from agents import RunConfig
     from agents.testing import ModelStep, ScriptedModel, function_call
 
@@ -186,6 +188,8 @@ async def test_attempt_diagnostics_follow_approval_across_restart(tmp_path: Path
     await run(stream, TurnState.FAILED)
     assert stream.turn_id and stream.turn_id != parent
     (failure,) = reports
+    assert f"execution_id={parent} revision=1" in caplog.text
+    assert "sensitive" not in caplog.text
     for event in (failure, outcomes[-1]):
         assert event.request_id != first.request_id
         assert (event.execution_id, event.turn_id, event.revision) == (

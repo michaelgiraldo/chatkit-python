@@ -50,7 +50,7 @@ def _publish[T: (Diagnostic, RequestOutcome)](
         if isinstance(event, Diagnostic):
             log(
                 level,
-                "%s failed (%s) operation=%s code=%s recovery=%s request_id=%s failure_id=%s parent_failure_id=%s turn_id=%s state=%s",
+                "%s failed (%s) operation=%s code=%s recovery=%s request_id=%s failure_id=%s parent_failure_id=%s turn_id=%s execution_id=%s revision=%s state=%s",
                 event.stage,
                 event.exception_type,
                 event.operation,
@@ -60,19 +60,23 @@ def _publish[T: (Diagnostic, RequestOutcome)](
                 event.failure_id,
                 event.parent_failure_id,
                 event.turn_id,
+                event.execution_id,
+                event.revision,
                 event.state,
                 extra=extra,
             )
         else:
             log(
                 level,
-                "%s %s delivery=%s state=%s request_id=%s turn_id=%s http_status=%s failure_id=%s reused_tool_call_id_count=%s model_responses=%s input_tokens=%s output_tokens=%s",
+                "%s %s delivery=%s state=%s request_id=%s turn_id=%s execution_id=%s revision=%s http_status=%s failure_id=%s reused_tool_call_id_count=%s model_responses=%s input_tokens=%s output_tokens=%s",
                 event.operation,
                 event.outcome,
                 event.delivery,
                 event.state,
                 event.request_id,
                 event.turn_id,
+                event.execution_id,
+                event.revision,
                 event.http_status,
                 event.failure_id,
                 event.reused_tool_call_id_count,
