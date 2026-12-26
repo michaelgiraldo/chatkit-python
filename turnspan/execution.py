@@ -24,6 +24,27 @@ class EffectReceipt:
     outcome: EffectOutcome
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class OperationBinding:
+    """Opaque digests of an app key and its exact typed operation.
+
+    Stores must scope the key to the authenticated caller. Keep both values
+    private and delete the binding with its originating thread.
+    """
+
+    key_digest: str
+    payload_digest: str
+
+
+@dataclass(frozen=True, slots=True)
+class OperationReceipt:
+    """Read-only snapshot of a previously admitted operation."""
+
+    thread_id: str
+    turn_id: str
+    state: TurnState
+
+
 class WaitReason(StrEnum):
     """The input a current wait can accept."""
 

@@ -139,6 +139,7 @@ class Stage(StrEnum):
     REQUIRE_FEEDBACK_TARGETS = "require_feedback_targets", FailureCode.STORAGE
     CREATE_ATTACHMENT_RECORD = "create_attachment_record", FailureCode.STORAGE
     GENERATE_ID = "generate_id", FailureCode.STORAGE
+    LOAD_OPERATION = "load_operation", FailureCode.STORAGE
     BEGIN_TURN = "begin_turn", FailureCode.STORAGE
     BEGIN_RETRY = "begin_retry", FailureCode.STORAGE
     CLAIM_CLIENT_TOOL = "claim_client_tool", FailureCode.STORAGE

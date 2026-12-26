@@ -11,7 +11,12 @@ from .errors import (
     ThreadInactiveError,
     UnsupportedOperationError,
 )
-from .execution import EffectReceipt, ExecutionStatus
+from .execution import (
+    EffectReceipt,
+    ExecutionStatus,
+    OperationBinding,
+    OperationReceipt,
+)
 from .memory import ModelHistory
 from .models import (
     AssistantMessageItem,
@@ -254,6 +259,16 @@ class ThreadStore[TContext = Any](ABC):
         """Save a new widget root only if its revision and optional turn still match."""
         raise UnsupportedOperationError("Durable widget replacements are unavailable.")
 
+    async def load_operation(
+        self, binding: OperationBinding, context: TContext
+    ) -> OperationReceipt | None:
+        """Look up the caller's receipt before preparing a keyed operation.
+
+        Return None when unseen. Raise ConflictError for a different payload.
+        Only stores supporting operation keys need implement this lookup.
+        """
+        raise UnsupportedOperationError("Operation keys are unavailable.")
+
     @abstractmethod
     async def begin_turn(
         self,
@@ -264,8 +279,13 @@ class ThreadStore[TContext = Any](ABC):
         message: UserMessageItem | None = None,
         create_thread: ThreadMetadata | None = None,
         verified_attachments: tuple[ReadyAttachment, ...] = (),
-    ) -> None:
+        binding: OperationBinding | None = None,
+    ) -> OperationReceipt | None:
         """Atomically accept a new current turn and cancel pending callbacks.
+
+        For a keyed operation, recheck the caller's key before any mutation.
+        On a match return the prior receipt. Reject a changed payload with
+        ConflictError. Otherwise save the binding with the turn and return None.
 
         Save the optional new thread, user message, and attachment bindings in
         the same transaction. Bind each verified record to its message attachment.

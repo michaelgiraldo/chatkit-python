@@ -3,8 +3,15 @@
 import sqlite3
 from datetime import datetime
 
-from .errors import NotFoundError
-from .execution import EffectOutcome, EffectReceipt, ExecutionStatus, WaitReason
+from .errors import ConflictError, NotFoundError
+from .execution import (
+    EffectOutcome,
+    EffectReceipt,
+    ExecutionStatus,
+    OperationBinding,
+    OperationReceipt,
+    WaitReason,
+)
 from .turns import TurnState
 
 type Scope = tuple[str, str, str]
@@ -38,6 +45,38 @@ def create_schema(conn: sqlite3.Connection) -> None:
         INSERT INTO execution_attempts(thread_id, user_id, turn_id, execution_id, revision)
         SELECT thread_id, user_id, id, id, 0 FROM thread_turns WHERE true
         ON CONFLICT(thread_id, user_id, turn_id) DO NOTHING""")
+
+
+def create_requests_schema(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS execution_requests (
+            user_id TEXT NOT NULL, key_digest TEXT NOT NULL, payload_digest TEXT NOT NULL,
+            thread_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+            PRIMARY KEY(user_id, key_digest),
+            FOREIGN KEY(thread_id, user_id, turn_id)
+                REFERENCES thread_turns(thread_id, user_id, id) ON DELETE CASCADE
+        )""")
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS requests_by_turn
+        ON execution_requests(thread_id, user_id, turn_id)""")
+
+
+def lookup_request(
+    conn: sqlite3.Connection, user_id: str, binding: OperationBinding
+) -> OperationReceipt | None:
+    row = conn.execute(
+        """SELECT r.payload_digest, t.thread_id, t.id, t.state
+           FROM execution_requests r JOIN thread_turns t
+           ON (r.thread_id,r.user_id,r.turn_id)=(t.thread_id,t.user_id,t.id)
+           WHERE r.user_id=? AND r.key_digest=?""",
+        (user_id, binding.key_digest),
+    ).fetchone()
+    if row is None:
+        return None
+    digest, thread_id, turn_id, state = row
+    if digest != binding.payload_digest:
+        raise ConflictError("The operation key belongs to another request.")
+    return OperationReceipt(thread_id, turn_id, TurnState(state))
 
 
 def admit(conn: sqlite3.Connection, scope: Scope, parent: str | None) -> None:

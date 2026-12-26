@@ -31,7 +31,7 @@ from ._browser_output import (
     require_visible_page,
 )
 from ._client_tools import require_client_tool_store
-from ._lifecycle import admission, scoped
+from ._lifecycle import admission, bind_operation, scoped
 from ._recovery import PublicStreamFailure, ReportedFailure, public_stream_errors
 from ._reply_events import reply_events, widget_root
 from ._request import (
@@ -72,7 +72,12 @@ from .events import (
     ThreadStreamEvent,
     ThreadUpdatedEvent,
 )
-from .execution import EffectReceipt, ExecutionStatus
+from .execution import (
+    EffectReceipt,
+    ExecutionStatus,
+    OperationBinding,
+    OperationReceipt,
+)
 from .logger import finish_request, log, log_failure
 from .models import (
     AssistantMessageItem,
@@ -170,7 +175,7 @@ class StreamingResult(AsyncIterator[ThreadStreamEvent]):
 
     def __init__(
         self,
-        stream: AsyncIterator[ThreadStreamEvent],
+        stream: AsyncIterator[ThreadStreamEvent] | OperationReceipt,
         *,
         thread_id: str | None = None,
         turn_id: str | None = None,
@@ -178,13 +183,19 @@ class StreamingResult(AsyncIterator[ThreadStreamEvent]):
     ):
         self._request = current_request() or RequestScope()
         self._owns_request = False
+        self._final_state: TurnState | None = None
+        if isinstance(stream, OperationReceipt):
+            thread_id, turn_id, self._final_state = (
+                stream.thread_id,
+                stream.turn_id,
+                stream.state,
+            )
         if turn_id:
-            bind_turn(turn_id)
+            bind_turn(turn_id, self._final_state)
         self.thread_id = thread_id
         self.turn_id = turn_id
         self._stream = stream
         self._on_close_before_start = on_close_before_start
-        self._final_state: TurnState | None = None
         self._reading = False
         self._closed = False
         self._close_lock = asyncio.Lock()
@@ -195,10 +206,16 @@ class StreamingResult(AsyncIterator[ThreadStreamEvent]):
         return self._request.request_id
 
     @property
+    def replayed(self) -> bool:
+        """True for a read-only operation receipt. Reading yields no events."""
+        return isinstance(self._stream, OperationReceipt)
+
+    @property
     def final_state(self) -> TurnState | None:
         """The state returned by turn persistence when the stream ends or closes.
 
-        This is `None` before settlement, when no turn was accepted, when
+        A replay returns the original turn's state at lookup time.
+        Otherwise this is `None` before settlement, when no turn was accepted, when
         its record was deleted, or when storage could not confirm the outcome.
         """
         return self._final_state
@@ -220,6 +237,9 @@ class StreamingResult(AsyncIterator[ThreadStreamEvent]):
 
     async def __anext__(self) -> ThreadStreamEvent:
         if self._closed:
+            raise StopAsyncIteration
+        if isinstance(self._stream, OperationReceipt):
+            self._finish(Delivery.RETURNED)
             raise StopAsyncIteration
         if self._reading:
             raise RuntimeError("A ChatKit stream allows only one active read.")
@@ -269,7 +289,8 @@ class StreamingResult(AsyncIterator[ThreadStreamEvent]):
                     if not self._closed:
                         self._closed = True
                         try:
-                            await _close_stream(self._stream)
+                            if not isinstance(self._stream, OperationReceipt):
+                                await _close_stream(self._stream)
                         finally:
                             cleanup = self._on_close_before_start
                             self._on_close_before_start = None
@@ -279,7 +300,9 @@ class StreamingResult(AsyncIterator[ThreadStreamEvent]):
                     self._record_failure(error, Stage.CLOSE_INTERRUPTED_STREAM)
                     raise
                 finally:
-                    self._finish(Delivery.CANCELLED)
+                    self._finish(
+                        Delivery.RETURNED if self.replayed else Delivery.CANCELLED
+                    )
 
 
 class Server[TContext = Any]:
@@ -680,17 +703,47 @@ class Server[TContext = Any]:
 
     @scoped(Operation.REQUEST)
     async def execute(
-        self, operation: operations.Operation, context: TContext
+        self,
+        operation: operations.Operation,
+        context: TContext,
+        *,
+        operation_key: str | None = None,
     ) -> StreamingResult | BrowserReply:
-        """Execute a typed conversation operation."""
+        """Execute a typed conversation operation.
+
+        Supply one opaque key per logical thread creation, message or streaming
+        widget action. Reuse that key only for the same caller and payload.
+        A duplicate gets a read-only StreamingResult with replayed=True.
+        """
         scope = current_request()
         if scope is not None and scope.operation is Operation.REQUEST:
             scope.operation = _command_name(operation)
         with _report_operation_errors(Stage.EXECUTE):
+            binding = None
+            if operation_key is not None:
+                if not isinstance(
+                    operation,
+                    (
+                        operations.CreateThread,
+                        operations.AddUserMessage,
+                        operations.StreamWidgetAction,
+                    ),
+                ):
+                    raise InvalidOperationError(
+                        "This operation does not accept an operation key."
+                    )
+                binding = bind_operation(operation, operation_key)
+                # Keep the same input even if the caller mutates the command
+                # while SQLite or a preparation hook is awaiting another task.
+                operation = operation.model_copy(deep=True)
+                with failure_stage(Stage.LOAD_OPERATION):
+                    prior = await self.store.load_operation(binding, context)
+                if prior is not None:
+                    return StreamingResult(prior)
             if not operations.is_streaming_operation(operation):
                 return await self._process_non_streaming(operation, context)
             try:
-                return await self._prepare_streaming(operation, context)
+                return await self._prepare_streaming(operation, context, binding)
             except PublicStreamFailure as error:
                 event = error.event
 
@@ -810,7 +863,10 @@ class Server[TContext = Any]:
                 assert_never(request)
 
     async def _prepare_streaming(
-        self, request: operations.StreamingOperation, context: TContext
+        self,
+        request: operations.StreamingOperation,
+        context: TContext,
+        binding: OperationBinding | None,
     ) -> StreamingResult:
         turn_id = str(uuid4())
         match request:
@@ -827,6 +883,7 @@ class Server[TContext = Any]:
                 return await self._accept_user_message(
                     Turn(thread, UserMessageTurn(user_message), context, id=turn_id),
                     create_thread=True,
+                    binding=binding,
                     verified_attachments=verified,
                 )
 
@@ -837,6 +894,7 @@ class Server[TContext = Any]:
                 )
                 return await self._accept_user_message(
                     Turn(thread, UserMessageTurn(user_message), context, id=turn_id),
+                    binding=binding,
                     verified_attachments=verified,
                 )
 
@@ -951,7 +1009,11 @@ class Server[TContext = Any]:
                 async with admission(
                     self.store, thread_metadata.id, turn_id, context, Stage.BEGIN_TURN
                 ):
-                    await self.store.begin_turn(thread_metadata.id, turn_id, context)
+                    prior = await self.store.begin_turn(
+                        thread_metadata.id, turn_id, context, binding=binding
+                    )
+                if prior is not None:
+                    return StreamingResult(prior)
                 return self._respond_to_turn(
                     Turn(
                         thread_metadata,
@@ -1062,6 +1124,7 @@ class Server[TContext = Any]:
         self,
         turn: Turn[TContext],
         *,
+        binding: OperationBinding | None,
         create_thread: bool = False,
         verified_attachments: tuple[ReadyAttachment, ...] = (),
     ) -> StreamingResult:
@@ -1070,14 +1133,17 @@ class Server[TContext = Any]:
         async with admission(
             self.store, turn.thread.id, turn.id, turn.context, Stage.BEGIN_TURN
         ):
-            await self.store.begin_turn(
+            prior = await self.store.begin_turn(
                 turn.thread.id,
                 turn.id,
                 turn.context,
                 message=item,
                 create_thread=turn.thread if create_thread else None,
                 verified_attachments=verified_attachments,
+                binding=binding,
             )
+        if prior is not None:
+            return StreamingResult(prior)
         initial_events: list[ThreadStreamEvent] = []
         if create_thread:
             initial_events.append(

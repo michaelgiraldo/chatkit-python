@@ -36,7 +36,14 @@ from turnspan.errors import (
     NotFoundError,
     TurnSupersededError,
 )
-from turnspan.execution import EffectOutcome, EffectReceipt, ExecutionStatus, WaitReason
+from turnspan.execution import (
+    EffectOutcome,
+    EffectReceipt,
+    ExecutionStatus,
+    OperationBinding,
+    OperationReceipt,
+    WaitReason,
+)
 from turnspan.logger import log_failure
 from turnspan.memory import ModelHistory
 from turnspan.models import (
@@ -120,8 +127,10 @@ async def _run_sqlite[T](
     except asyncio.CancelledError:
         with CancelScope(shield=True):
             try:
-                await settle_task(worker)
-                if abandon is not None:
+                # A duplicate admission only read an existing receipt. Its
+                # cancellation must never abandon the original caller's turn.
+                result = await settle_task(worker)
+                if abandon is not None and not isinstance(result, OperationReceipt):
                     await settle_task(
                         asyncio.create_task(
                             asyncio.to_thread(_run_locked, lock, abandon),
@@ -206,6 +215,7 @@ class SQLiteThreadStore[TContext: UserContext](
                 self._migrate_transcript(conn)
             _sqlite_execution.create_schema(conn)
             _sqlite_retry.create_schema(conn)
+            _sqlite_execution.create_requests_schema(conn)
             conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
 
     @staticmethod
@@ -545,6 +555,13 @@ class SQLiteThreadStore[TContext: UserContext](
                 (attachment_id, context.user_id, claim_id),
             )
 
+    @_on_worker
+    def load_operation(
+        self, binding: OperationBinding, context: TContext
+    ) -> OperationReceipt | None:
+        with closing(self._create_connection()) as conn:
+            return _sqlite_execution.lookup_request(conn, context.user_id, binding)
+
     async def begin_turn(
         self,
         thread_id: str,
@@ -554,8 +571,9 @@ class SQLiteThreadStore[TContext: UserContext](
         message: UserMessageItem | None = None,
         create_thread: ThreadMetadata | None = None,
         verified_attachments: tuple[ReadyAttachment, ...] = (),
-    ) -> None:
-        await _run_sqlite(
+        binding: OperationBinding | None = None,
+    ) -> OperationReceipt | None:
+        return await _run_sqlite(
             self._operations,
             partial(
                 self._begin_turn,
@@ -565,6 +583,7 @@ class SQLiteThreadStore[TContext: UserContext](
                 message=message,
                 create_thread=create_thread,
                 verified_attachments=verified_attachments,
+                binding=binding,
             ),
             abandon=partial(self._abandon_accepted_turn, thread_id, turn_id, context),
         )
@@ -578,9 +597,14 @@ class SQLiteThreadStore[TContext: UserContext](
         message: UserMessageItem | None,
         create_thread: ThreadMetadata | None,
         verified_attachments: tuple[ReadyAttachment, ...],
-    ) -> None:
+        binding: OperationBinding | None,
+    ) -> OperationReceipt | None:
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
+            if binding is not None:
+                prior = _sqlite_execution.lookup_request(conn, context.user_id, binding)
+                if prior is not None:
+                    return prior
             scope = (thread_id, context.user_id)
             if create_thread is not None:
                 if create_thread.id != thread_id:
@@ -611,6 +635,14 @@ class SQLiteThreadStore[TContext: UserContext](
                 )
             if message is not None:
                 self._insert_item(conn, *scope, message)
+            if binding is not None:
+                conn.execute(
+                    """INSERT INTO execution_requests
+                       (thread_id, user_id, turn_id, key_digest, payload_digest)
+                       VALUES(?,?,?,?,?)""",
+                    (*scope, turn_id, binding.key_digest, binding.payload_digest),
+                )
+        return None
 
     def _set_current_turn(
         self,
