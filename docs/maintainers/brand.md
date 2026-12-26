@@ -2,7 +2,8 @@
 
 Use **Turnspan** in prose, `turnspan` for Python imports and
 `turnspan` for the distribution starting with **Turnspan 20.0.0**.
-Older Turnspan wheels used the distribution name `openai-chatkit`. Turnspan is an independently maintained fork of
+Older Turnspan wheels used the distribution name `openai-chatkit`.
+Turnspan is an independently maintained fork of
 [OpenAI’s ChatKit Python SDK](https://github.com/openai/chatkit-python).
 
 ## Choose an asset

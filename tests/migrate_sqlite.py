@@ -1,4 +1,4 @@
-"""Write with the published the previous release wheel and reopen with the candidate wheel."""
+"""Write with the previous release wheel and reopen with the candidate wheel."""
 
 import argparse
 import asyncio

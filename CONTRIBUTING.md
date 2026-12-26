@@ -58,7 +58,7 @@ and local links. Choose additional checks based on what changed.
 - `make wheel-check` checks imports, types and extras in a wheel built
   from the working tree.
 - `make candidate-check` verifies the installed app and all wheel extras.
-  It opens [Turnspan 18 databases](tests/migrate_sqlite.py), resumes
+  It opens [databases written by the previous release](tests/migrate_sqlite.py), resumes
   [approvals](tests/migrate_approvals.py) and completes
   [browser callbacks](tests/migrate_callbacks.py) on Python 3.14 and 3.15.
 - Run `make browser-install` once to install Chromium. Use `make browser-check`
@@ -74,13 +74,14 @@ assets and guidance on the shared README introduction.
 Run `make serve-docs` to preview the branch. Use `make demo` to exercise the
 [scripted example](docs/quickstart.md). When changing a public API, update
 the relevant guide, [module page](docs/api/turnspan/) and Python docstrings.
-Zensical generates the signatures from source. Link to Markdown headings
+Zensical generates the signatures from source. Run `make api-check` to compare
+public declarations with the previous release wheel. Link to Markdown headings
 that also exist on GitHub.
 
 Add new pages to [zensical.toml](zensical.toml) and stage them before
 `make docs-check`. The [link checker](scripts/check-docs-links.py) uses the
 Git index to detect links to files missing from a commit. For breaking
-changes, update the [migration guide](docs/migrations/18-to-19.md) and
+changes, update the [migration guide](docs/migrations/19-to-20.md) and
 [changelog](docs/release.md). Follow the [release guide](docs/maintainers/releasing.md)
 to verify the exact commit and advance the published manual. Use
 `make stable-docs` to check the published manual and install link.

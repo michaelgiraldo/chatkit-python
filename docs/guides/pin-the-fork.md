@@ -31,7 +31,9 @@ templates.
 
 ## Pin Turnspan as a dependency
 
-Choose a version from the [published releases](https://github.com/michaelgiraldo/chatkit-python/releases).
+Choose a [published release](https://github.com/michaelgiraldo/chatkit-python/releases)
+from 20.0.0 onward. For Turnspan 19 or earlier, use that release’s own
+install command and package name.
 In your app's `pyproject.toml`, keep `turnspan` in the
 `dependencies` list. If you specify an exact version there, use the
 version declared by the chosen release. Copy the wheel URL from its release
@@ -113,7 +115,8 @@ again.
 For a direct GitHub install, use the Python interpreter that runs your app.
 Replace `EXPECTED_VERSION` with the full version, such as `20.0.0`.
 Replace `EXPECTED_SOURCE_URL` with the pinned HTTPS archive or wheel URL
-before its hash fragment. Copy the URL exactly, preserving URL encoding. This checks installed metadata. Verify the wheel digest separately
+before its hash fragment. Copy the URL exactly, preserving URL encoding.
+This checks installed metadata. Verify the wheel digest separately
 against `uv.lock` and the release manifest.
 
 For a wheel installed from disk, verify the local file's SHA-256 against
