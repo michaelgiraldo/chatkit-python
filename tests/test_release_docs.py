@@ -22,108 +22,83 @@ def test_release_notes_require_matching_turnspan_number(tmp_path: Path):
     assert release.release_section(tmp_path, version, "a" * 40) == "Current release."
 
 
-def _checkout(tmp_path: Path, number: int) -> Path:
+def _checkout(tmp_path: Path) -> Path:
     (tmp_path / "README.md").write_text("Current introduction")
     source = tmp_path / "checkout"
+    root = Path(__file__).parents[1]
     docs = source / "docs"
+    (docs / "migrations").mkdir(parents=True)
     (docs / "api/turnspan").mkdir(parents=True)
     (docs / "api/turnspan/index.md").touch()
-    (docs / "migrations").mkdir()
-    migration = f"migrations/{number - 1}-to-{number}.md"
-    (docs / migration).touch()
-    (docs / "quickstart.md").write_text("# Quick start\n\nRun the demo.")
+    (docs / "migrations/17-to-18.md").touch()
+    (docs / "migrations/18-to-19.md").touch()
+    (docs / "_edition.md").write_text(
+        'Local checkout\n--8<-- "README.md:intro"\n'
+        "[Upgrade from Turnspan 18](migrations/18-to-19.md)\n"
+        '--8<-- "docs/_checkout.md:command"\n'
+    )
     (source / "README.md").write_text("Committed introduction")
-    config = source / "zensical.toml"
-    if number == 16:
-        config.write_text(
-            '[project]\nsite_name = "Turnspan for ChatKit"\n'
-            "[project.theme]\nfont = false\n"
-        )
-    else:
-        shutil.copyfile(Path(__file__).parents[1] / "zensical.toml", config)
+    shutil.copyfile(root / "zensical.toml", source / "zensical.toml")
+    for name in ("index.md", "quickstart.md"):
+        shutil.copyfile(root / "docs" / name, docs / name)
     return source
 
 
-@pytest.mark.parametrize(("number", "preview"), [(16, False), (17, True), (17, False)])
-def test_manual_uses_candidate_or_release_source(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, number: int, preview: bool
-):
-    builder = import_module("scripts.build-stable-docs")
-    monkeypatch.setattr(builder, "ROOT", tmp_path)
-    source = _checkout(tmp_path, number)
-    docs = source / "docs"
-    config = source / "zensical.toml"
-    migration = f"migrations/{number - 1}-to-{number}.md"
-    version = f"1.6.6+turnspan.{number}"
-    builder.prepare_pages(source, version, preview=preview)
-
-    project = tomllib.loads(config.read_text())["project"]
-    if number == 16:
-        assert project["theme"] == {"font": False}
-        assert "extra_css" not in project
-    else:
-        assert project["theme"]["logo"] == "assets/brand/symbol.svg"
-        assert project["theme"]["favicon"] == "assets/brand/favicon.svg"
-        assert "stylesheets/turnspan.css" in project["extra_css"]
-    assert f"Turnspan {number}" in project["site_name"]
-    assert ("preview" in project["site_name"]) == preview
-    index = (docs / "index.md").read_text()
-    assert migration in index
-    quickstart = (docs / "quickstart.md").read_text()
-    introduction = (source / "published-readme.md").read_text()
-    if preview:
-        assert project["site_name"] == f"Turnspan {number} preview"
-        assert index.startswith(f"# Turnspan {number} for ChatKit (preview)\n")
-        assert "stable-install.md" not in index
-        assert "git clone" not in quickstart
-        assert introduction == "Committed introduction"
-    else:
-        assert "stable-install.md" in index
-        assert f"git clone --branch v{version}" in quickstart
-        assert introduction == "Current introduction"
-
-
 @pytest.mark.parametrize("preview", [True, False])
-def test_themed_manual_keeps_layout_and_updates_edition(
+def test_manual_uses_its_own_migration_and_install(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, preview: bool
 ):
     builder = import_module("scripts.build-stable-docs")
     monkeypatch.setattr(builder, "ROOT", tmp_path)
-    source = _checkout(tmp_path, 17)
+    source = _checkout(tmp_path)
     docs = source / "docs"
-    root = Path(__file__).parents[1]
-    layout = (root / "docs/index.md").read_text()
-    (docs / "index.md").write_text(layout)
     edition = docs / "_edition.md"
-    shutil.copyfile(root / "docs/_edition.md", edition)
-    quickstart = docs / "quickstart.md"
-    shutil.copyfile(root / "docs/quickstart.md", quickstart)
+    before = edition.read_text()
+    layout = (docs / "index.md").read_text()
+    builder.prepare_pages(source, "1.6.6+turnspan.18", preview=preview)
 
-    builder.prepare_pages(source, "1.6.6+turnspan.17", preview=preview)
-
+    project = tomllib.loads((source / "zensical.toml").read_text())["project"]
+    assert project["theme"]["logo"] == "assets/brand/symbol.svg"
+    assert project["theme"]["favicon"] == "assets/brand/favicon.svg"
+    assert "stylesheets/turnspan.css" in project["extra_css"]
     assert (docs / "index.md").read_text() == layout
-    demo = quickstart.read_text()
+    demo = (docs / "quickstart.md").read_text()
     if preview:
+        # The first development commit can still carry the published version.
+        assert project["site_name"] == "Turnspan preview"
+        assert edition.read_text() == before
         assert "git clone --branch" not in demo
+        assert (source / "README.md").read_text() == "Committed introduction"
     else:
-        clone = demo.index("git clone --branch v1.6.6+turnspan.17")
-        assert demo.index("no model") < clone < demo.index("make demo")
-
-    data = edition.read_text()
-    assert '--8<-- "published-readme.md:intro"' in data
-    assert "[Upgrade from Turnspan 16](migrations/16-to-17.md)" in data
-    assert "`openai-chatkit 1.6.6+turnspan.17`" in data
-    introduction = (source / "published-readme.md").read_text()
-    if preview:
-        assert introduction == "Committed introduction"
-        assert "# Turnspan 17 for ChatKit (preview)" in data
-        assert '--8<-- "docs/_checkout.md:command"' in data
-        assert "Verified wheel" not in data and "stable-install.md" not in data
-    else:
-        assert introduction == "Current introduction"
+        assert project["site_name"] == "Turnspan 18 for ChatKit"
+        assert (source / "published-readme.md").read_text() == "Current introduction"
+        data = edition.read_text()
+        assert '--8<-- "published-readme.md:intro"' in data
+        assert "[Upgrade from Turnspan 17](migrations/17-to-18.md)" in data
+        assert "`openai-chatkit 1.6.6+turnspan.18`" in data
         assert "### Verified wheel" in data
         assert '--8<-- "stable-install.md:command"' in data
-        assert "(preview)" not in data and "checkout.md" not in data
+        assert "checkout.md" not in data
+        clone = demo.index("git clone --branch v1.6.6+turnspan.18")
+        assert demo.index("no model") < clone < demo.index("make demo")
+
+
+@pytest.mark.parametrize(
+    "missing", ["migrations/17-to-18.md", "_edition.md", "quickstart.md"]
+)
+def test_release_requires_its_migration_and_install_slots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str
+):
+    builder = import_module("scripts.build-stable-docs")
+    monkeypatch.setattr(builder, "ROOT", tmp_path)
+    source = _checkout(tmp_path)
+    path = source / "docs" / missing
+    if missing == "quickstart.md":
+        path.write_text("# Demo\n")
+    else:
+        path.unlink()
+    with pytest.raises(ValueError, match="Missing"):
+        builder.prepare_pages(source, "1.6.6+turnspan.18")
 
 
 def test_shared_intro_works_without_checkout_assets():
