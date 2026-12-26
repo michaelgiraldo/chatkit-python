@@ -15,7 +15,8 @@ from tests.test_approval_handoffs import record
 from tests.test_callback_history import Mode, reader, worker
 from tests.test_native_history import OWNER, allow_text, message, run
 from turnspan.errors import ConflictError, NotFoundError
-from turnspan.models import UserMessageItem
+from turnspan.execution import WaitReason
+from turnspan.models import StructuredInputItem, UserMessageItem
 from turnspan.operations import (
     AddUserMessage,
     ClientToolCallbackResult,
@@ -248,3 +249,144 @@ async def test_provisional_items_are_isolated_and_discarded_when_superseded(
     )
     assert_settled(path)
     assert await transcript(path, retry) == before and history(path) == exchanges
+
+
+@pytest.mark.parametrize("retrying", [False, True])
+@pytest.mark.parametrize("action", ["cancel", "delete"])
+async def test_remove_last_callback_retires_wait(
+    tmp_path: Path, retrying: bool, action: str
+):
+    path = tmp_path / "callback.db"
+    retry = await seed(path)
+    thread = retry.thread_id
+    before, exchanges = await transcript(path, retry), history(path)
+    operation = (
+        retry if retrying else AddUserMessage(thread_id=thread, input=message("Read"))
+    )
+    model = ScriptedModel([[function_call("read", {}, call_id="read")]])
+    stream = await worker(path, reader(model)).execute(operation, OWNER)
+    assert isinstance(stream, StreamingResult) and stream.turn_id
+    await run(stream, TurnState.WAITING)
+    callback = (await transcript(path, retry))[-1]
+    assert callback.type == "client_tool_call"
+    store = SQLiteThreadStore[RequestContext](path)
+    await store.cancel_client_tool_call(thread, "unrelated", OWNER)
+    if retrying and action == "delete":
+        with pytest.raises(ConflictError):
+            await store.delete_thread_items(thread, (callback.id, before[-1].id), OWNER)
+    assert (
+        await store.execution_status(thread, stream.turn_id, OWNER)
+    ).wait is WaitReason.CLIENT_TOOL
+    remove = (
+        store.cancel_client_tool_call
+        if action == "cancel"
+        else store.delete_thread_item
+    )
+    await remove(thread, callback.id, OWNER)
+    await remove(thread, callback.id, OWNER)
+    status = await store.execution_status(thread, stream.turn_id, OWNER)
+    assert status.state is TurnState.CANCELLED and status.wait is None
+    assert (
+        await store.load_client_tool_status(thread, callback.id, OWNER) == "cancelled"
+    )
+    assert_settled(path)
+    assert history(path) == exchanges
+    if retrying:
+        assert await transcript(path, retry) == before
+    with pytest.raises(ConflictError):
+        await store.claim_client_tool(
+            thread, callback.id, "late", OWNER, next_turn_id="late"
+        )
+
+
+@pytest.mark.parametrize("retrying", [False, True])
+@pytest.mark.parametrize("action", ["delete", "claim"])
+async def test_remove_last_form_retires_wait(
+    tmp_path: Path, retrying: bool, action: str
+):
+    path = tmp_path / "forms.db"
+    retry = await seed(path)
+    thread = retry.thread_id
+    before, exchanges = await transcript(path, retry), history(path)
+    store = SQLiteThreadStore[RequestContext](path)
+    if retrying:
+        target = await store.load_retry_target(thread, retry.item_id, OWNER)
+        await store.begin_retry(thread, "asking", OWNER, target=target)
+    else:
+        await store.begin_turn(thread, "asking", OWNER)
+    await store.start_turn(thread, "asking", OWNER)
+    form = StructuredInputItem(
+        id="form", thread_id=thread, created_at=before[0].created_at, inputs=[]
+    )
+    for item in [form, form.model_copy(update={"id": "second"})]:
+        await store.add_thread_item(thread, item, OWNER, turn_id="asking")
+    assert (
+        await store.finish_turn(thread, "asking", TurnOutcome.COMPLETED, OWNER)
+        is TurnState.WAITING
+    )
+    peer = SQLiteThreadStore[RequestContext](path)
+    await peer.delete_thread_item(thread, "second", OWNER)
+    assert (
+        await peer.execution_status(thread, "asking", OWNER)
+    ).wait is WaitReason.FORM
+    if action == "claim":
+        answered = form.model_copy(update={"status": "answered"})
+        await peer.claim_pending_item(thread, form, answered, OWNER)
+        assert (
+            await store.load_turn_state(thread, "asking", OWNER) is TurnState.COMPLETED
+        )
+        assert await store.load_item(thread, form.id, OWNER) == answered
+    else:
+        await peer.delete_thread_item(thread, form.id, OWNER)
+        assert (
+            await store.load_turn_state(thread, "asking", OWNER) is TurnState.CANCELLED
+        )
+        assert await transcript(path, retry) == before and history(path) == exchanges
+    assert_settled(path)
+
+
+async def test_wait_requires_pending_input(tmp_path: Path):
+    path = tmp_path / "input.db"
+    retry = await seed(path)
+    t = retry.thread_id
+    store = SQLiteThreadStore[RequestContext](path)
+    await store.begin_turn(t, "ordinary", OWNER)
+    await store.start_turn(t, "ordinary", OWNER)
+    with pytest.raises(ConflictError):
+        await store.finish_turn(t, "ordinary", TurnOutcome.WAITING, OWNER)
+    assert (
+        await store.finish_turn(t, "ordinary", TurnOutcome.CANCELLED, OWNER)
+        is TurnState.CANCELLED
+    )
+
+
+@pytest.mark.parametrize("write", ["insert", "upsert", "replace_form"])
+async def test_unscoped_writes_cannot_leave_an_empty_wait(tmp_path: Path, write: str):
+    path = tmp_path / "edit.db"
+    retry = await seed(path)
+    thread = retry.thread_id
+    store = SQLiteThreadStore[RequestContext](path)
+    first = await store.load_item(thread, retry.item_id, OWNER)
+    if write == "replace_form":
+        owner = "ask"
+        form = StructuredInputItem(
+            id="form", thread_id=thread, created_at=first.created_at, inputs=[]
+        )
+        await store.begin_turn(thread, owner, OWNER)
+        await store.start_turn(thread, owner, OWNER)
+        await store.add_thread_item(thread, form, OWNER, turn_id=owner)
+        await store.finish_turn(thread, owner, TurnOutcome.WAITING, OWNER)
+        await store.save_item(
+            thread, form.model_copy(update={"status": "skipped"}), OWNER
+        )
+    else:
+        model = ScriptedModel([[function_call("read", {}, call_id="read")]])
+        stream = await worker(path, reader(model)).execute(
+            AddUserMessage(thread_id=thread, input=message("Read")), OWNER
+        )
+        assert isinstance(stream, StreamingResult) and stream.turn_id
+        owner = stream.turn_id
+        await run(stream, TurnState.WAITING)
+        insert = store.add_thread_item if write == "insert" else store.save_item
+        await insert(thread, first.model_copy(update={"id": "other"}), OWNER)
+    assert await store.load_turn_state(thread, owner, OWNER) is TurnState.CANCELLED

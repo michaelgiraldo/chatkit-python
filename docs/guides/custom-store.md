@@ -110,6 +110,13 @@ alone. Closing an ordinary accepted stream before it starts marks it
 abandoned. Accepted successors for approvals, forms and browser tools can
 be opened again if a delivery attempt closes before the turn starts.
 
+A current `WAITING` turn must have a pending input. Reject an explicit wait
+without one. When cancelling a browser call or deleting a pending request,
+check for other pending inputs under the same lock. If the last one is gone,
+cancel the waiting turn and discard its retry candidate in that transaction.
+A direct form claim without a successor completes the waiting turn when it
+answers the final input. Leave running turns to their producers.
+
 ## Claim forms and retry messages
 
 If a visitor submits an older form from a second tab while a newer reply is
@@ -157,9 +164,10 @@ transaction. On failure, cancellation, abandonment or supersession, discard
 only the candidate. Keep tool receipts separate so discarding a candidate
 cannot repeat an external action. Delete candidate data with its thread.
 
-SQLite reserves the thread's item order for the running retry. An unscoped
-item write or an edit to a published item raises `ConflictError` until the
-retry settles or another turn supersedes it. Other stores can use separate
+SQLite reserves the thread's item order for the running retry. The app can
+withdraw a pending form or browser call from a waiting candidate. Other
+unscoped item writes and edits to published items raise `ConflictError`
+until the retry settles or another turn supersedes it. Other stores can use separate
 branches and a conditional publish. Test a retry beyond one batch and stop
 a second retry before reading its first event.
 

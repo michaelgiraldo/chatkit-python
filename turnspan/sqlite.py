@@ -945,10 +945,12 @@ class SQLiteThreadStore[TContext: UserContext](
         if (
             is_current
             and state is TurnState.RUNNING
-            and outcome is TurnOutcome.COMPLETED
-            and self._has_pending_input(conn, scope)
+            and outcome in (TurnOutcome.COMPLETED, TurnOutcome.WAITING)
         ):
-            outcome = TurnOutcome.WAITING
+            if self._has_pending_input(conn, scope):
+                outcome = TurnOutcome.WAITING
+            elif outcome is TurnOutcome.WAITING:
+                raise ConflictError("Waiting requires a pending input.")
         next_state = finish_turn_state(state, outcome, is_current=is_current)
         if next_state is state:
             return state
@@ -973,6 +975,28 @@ class SQLiteThreadStore[TContext: UserContext](
             )
         self._write_turn_state(conn, scope, next_state)
         return next_state
+
+    def _settle_empty_wait(
+        self,
+        conn: sqlite3.Connection,
+        scope: tuple[str, str],
+        *,
+        answered: bool = False,
+    ) -> None:
+        """Resolve an input removed outside a running producer, under its write lock."""
+        waiting = conn.execute(
+            """SELECT id FROM thread_turns WHERE thread_id=? AND user_id=?
+               AND is_current=1 AND state=?""",
+            (*scope, TurnState.WAITING),
+        ).fetchone()
+        if waiting is None or self._has_pending_input(conn, (*scope, waiting[0])):
+            return
+        _sqlite_retry.settle(conn, scope, publish=answered)
+        self._write_turn_state(
+            conn,
+            (*scope, waiting[0]),
+            TurnState.COMPLETED if answered else TurnState.CANCELLED,
+        )
 
     @staticmethod
     def _clear_approval_input(
@@ -1327,7 +1351,8 @@ class SQLiteThreadStore[TContext: UserContext](
         )
         if isinstance(item, UserMessageItem):
             self._record_model_parent(conn, thread_id, user_id, item.id)
-            self._cancel_pending_callbacks(conn, *scope)
+            if self._cancel_pending_callbacks(conn, *scope):
+                self._settle_empty_wait(conn, scope)
 
     @_on_worker
     def register_client_tool_call(
@@ -1440,7 +1465,10 @@ class SQLiteThreadStore[TContext: UserContext](
                 raise NotFoundError(f"Item {item.id} not found in thread {thread_id}")
             if current is None and isinstance(item, UserMessageItem):
                 self._record_model_parent(conn, *scope, item.id)
-                self._cancel_pending_callbacks(conn, *scope)
+                if self._cancel_pending_callbacks(conn, *scope):
+                    self._settle_empty_wait(conn, scope)
+            elif current is not None and current[1] is not None:
+                self._settle_empty_wait(conn, scope)
 
     @staticmethod
     def _callback_status(
@@ -1475,9 +1503,10 @@ class SQLiteThreadStore[TContext: UserContext](
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             self._require_running_turn(conn, thread_id, context.user_id, turn_id)
-            self._cancel_pending_callbacks(
+            if self._cancel_pending_callbacks(
                 conn, thread_id, context.user_id, item_id, turn_id=turn_id
-            )
+            ):
+                self._settle_empty_wait(conn, (thread_id, context.user_id))
 
     @staticmethod
     def _cancel_pending_callbacks(
@@ -1487,13 +1516,14 @@ class SQLiteThreadStore[TContext: UserContext](
         item_id: str | None = None,
         *,
         turn_id: str | None = None,
-    ) -> None:
-        conn.execute(
+    ) -> bool:
+        changed = conn.execute(
             """UPDATE client_tool_callbacks SET status = 'cancelled'
             WHERE thread_id = ? AND user_id = ? AND status = 'pending'
                 AND (? IS NULL OR id = ?) AND (? IS NULL OR turn_id = ?)""",
             (thread_id, user_id, item_id, item_id, turn_id, turn_id),
         )
+        return changed.rowcount > 0
 
     @_on_worker
     def claim_pending_item(
@@ -1597,6 +1627,8 @@ class SQLiteThreadStore[TContext: UserContext](
                 next_turn_id,
                 continuing=continuing,
             )
+        else:
+            self._settle_empty_wait(conn, scope, answered=True)
         return invocation
 
     async def claim_client_tool(
@@ -1851,7 +1883,7 @@ class SQLiteThreadStore[TContext: UserContext](
             self._require_running_turn(conn, thread_id, context.user_id, turn_id)
             for item_id in item_ids:
                 _sqlite_retry.require_writable(
-                    conn, (thread_id, context.user_id), turn_id, item_id
+                    conn, (thread_id, context.user_id), turn_id, item_id, deleting=True
                 )
                 self._cancel_pending_callbacks(
                     conn, thread_id, context.user_id, item_id
@@ -1860,3 +1892,5 @@ class SQLiteThreadStore[TContext: UserContext](
                     "DELETE FROM items WHERE id = ? AND thread_id = ? AND user_id = ?",
                     (item_id, thread_id, context.user_id),
                 )
+            if turn_id is None and item_ids:
+                self._settle_empty_wait(conn, (thread_id, context.user_id))

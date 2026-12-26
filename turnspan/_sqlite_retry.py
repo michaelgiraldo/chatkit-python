@@ -61,6 +61,8 @@ def require_writable(
     scope: Scope,
     turn_id: str | None,
     item_id: str | None = None,
+    *,
+    deleting: bool = False,
 ) -> None:
     """Only the running writer can append or edit its own provisional items."""
     if turn_id is not None and item_id is None:
@@ -76,6 +78,19 @@ def require_writable(
            )""",
         (*scope, turn_id, item_id),
     ).fetchone()
+    if locked and deleting and turn_id is None:
+        # Outside a run the caller can withdraw an outstanding retry input,
+        # never a published item or a provisional reply.
+        if conn.execute(
+            f"""SELECT 1 FROM items AS i
+                JOIN retry_candidates AS r USING(thread_id, user_id)
+                JOIN thread_turns AS t USING(thread_id, user_id)
+                WHERE i.thread_id=? AND i.user_id=? AND i.id=?
+                  AND i.position > r.item_head AND t.is_current=1 AND t.state='waiting'
+                  AND {_CONTROL} AND json_extract(i.data, '$.item.status')='pending'""",
+            (*scope, item_id),
+        ).fetchone():
+            return
     if locked:
         raise ConflictError("Cannot change published items while a retry is pending.")
 

@@ -793,9 +793,21 @@ async def check_client_tool_store[TContext](
                 "Retry must close active callbacks and retain their lifecycle",
             )
             await store.add_thread_item(thread.id, hidden, new_context())
-        explicitly_cancelled, _ = await register_tool()
+        explicitly_cancelled, pending = await register_tool()
+        _require(
+            await store.finish_turn(
+                thread.id, pending.turn_id, TurnOutcome.COMPLETED, new_context()
+            )
+            is TurnState.WAITING,
+            "An outstanding callback must keep the turn waiting",
+        )
         await peer.cancel_client_tool_call(
             thread.id, explicitly_cancelled.id, new_context()
+        )
+        _require(
+            await store.load_turn_state(thread.id, pending.turn_id, new_context())
+            is TurnState.CANCELLED,
+            "Cancelling the final input must retire the waiting turn",
         )
         visible = await peer.load_thread_items(
             thread.id, None, 1, "desc", new_context(), include_hidden=False

@@ -399,7 +399,8 @@ class ThreadStore[TContext = Any](ABC):
         Cancellation before start records abandonment. Previously finalized and
         superseded turns keep their state even when their producers finish later.
         A completed turn with persisted pending input waits. A current turn
-        that stops without waiting cancels its pending callback.
+        that stops without waiting cancels its pending callback. Reject an
+        explicit wait without a saved input using `ConflictError`.
         """
         pass
 
@@ -522,7 +523,9 @@ class ThreadStore[TContext = Any](ABC):
         An identical replay returns the saved successor, even if `expected`
         is already answered or skipped. Raise `ConflictError` on a different
         submission, including changes that yield the same displayed answer.
-        Return `None` only for a claim without a successor.
+        Return `None` only for a claim without a successor. When that claim
+        answers the last input of the current waiting turn, complete the turn
+        and publish any retry in the same transaction.
         """
         raise UnsupportedOperationError("Pending input is unavailable.")
 
@@ -597,6 +600,8 @@ class ThreadStore[TContext = Any](ABC):
     ) -> None:
         """Delete an item and atomically cancel its pending callback.
 
+        Removing the last pending form or callback cancels its waiting owner
+        and discards any provisional retry branch in the same transaction.
         When `turn_id` is given, verify ownership within the write transaction.
         """
         pass
@@ -690,6 +695,8 @@ class ClientToolThreadStore[TContext = Any](ThreadStore[TContext]):
     ) -> None:
         """Atomically cancel one pending callback. Closed or unknown IDs have no effect.
 
+        Cancel its waiting owner and discard any retry if this was its last
+        pending input. Keep a running turn under its producer's control.
         When `turn_id` is given, verify ownership within the write transaction.
         """
         pass
