@@ -13,6 +13,7 @@ from tests.helpers.mock_store import SQLiteStore, seed_thread
 from tests.helpers.storage_contract import make_thread, tool_invocation
 from tests.test_approval_store import CHECKPOINT, DECISIONS, start_turn
 from tests.test_native_history import OWNER, message
+from turnspan._approval_inputs import ApprovalInputs
 from turnspan.actions import IncomingAction
 from turnspan.attachments import AttachmentFileStore, AttachmentService
 from turnspan.diagnostics import Diagnostic, Operation, Outcome, RequestOutcome
@@ -213,7 +214,11 @@ async def test_receipt_replay_reports_actual_successor_after_lost_reply(
     store = SQLiteThreadStore[RequestContext](path)
     thread = await start_turn(store, OWNER)
     if stage == "claim_approval":
-        await store.pause_for_approval(thread.id, "original", CHECKPOINT, OWNER)
+        policy = ApprovalInputs.capture(Agent(name="A"), None)
+        bound = CHECKPOINT.model_copy(
+            update={"input_binding": policy.binding(CHECKPOINT)}
+        )
+        await store.pause_for_approval(thread.id, "original", bound, OWNER)
     elif stage == "claim_client_tool":
         call = ClientToolCallItem(
             id="input",

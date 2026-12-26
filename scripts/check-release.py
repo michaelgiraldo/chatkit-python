@@ -12,7 +12,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 from urllib.request import urlopen
@@ -83,34 +83,13 @@ class Migration:
 
     version: str
     digest: str
-    module: str
-    dependencies: tuple[str, ...] = ()
+    dependencies: tuple[str, ...]
 
 
-# Keep historical writers independent of the moving stable install link.
-SQLITE_V2 = Migration(
-    "1.6.6+turnspan.15",
-    "c4741853012ba5a231b785cd84004300b5ed3eab26d0bc7354660eb6cff340e5",
-    "tests.migrate_sqlite",
-)
-GUARDED_APPROVALS = Migration(
-    "1.6.6+turnspan.16",
-    "8d8771da10a319b37a0f6062e21007fcea2cf9261e9f7d2c0bc92c7df1eaeda4",
-    "tests.migrate_approvals",
-    # Reproduce the saved state from before the SDK's parallel input fix.
-    ("openai==3.68.0", "openai-agents==0.27.0"),
-)
-GIT_SDK_APPROVALS = Migration(
-    "1.6.6+turnspan.17",
-    "1a564f17214c268867ae74ab7aa99b72088bf3b7cc0ec38d0f3785503b4cb0dc",
-    "tests.migrate_approvals",
-    # The verified wheel itself pins the historical Agents SDK commit.
-    ("openai==3.72.0",),
-)
-PYPI_SDK_APPROVALS = Migration(
+# Verify recovery from the last stable build before changing the install link.
+PREVIOUS_RELEASE = Migration(
     "1.6.6+turnspan.18",
     "36fabbafb00d42f206de5d8173478a79b4cc652256b0e8315230b443d4ad5be8",
-    "tests.migrate_approvals",
     # Both consumers in the Turnspan 18 release manifest used this pair.
     ("openai==3.74.1", "openai-agents==0.28.0"),
 )
@@ -221,7 +200,7 @@ def check_consumer(
     *,
     python: str,
     browser: bool,
-    migrations: dict[Migration, Path],
+    writer: Path,
 ) -> dict[str, str]:
     url = wheel.as_uri()
     consumer = scratch / f"consumer-{python}"
@@ -269,29 +248,33 @@ def check_consumer(
         "https://pypi.org/simple",
     ]
     readers = []
-    for migration, writer in migrations.items():
-        database = str(consumer / f"{migration.version}-{migration.module}.db")
-        requirements = [
-            f"openai-chatkit[sqlite] @ {writer.as_uri()}",
-            *migration.dependencies,
-        ]
+    requirements = [
+        f"openai-chatkit[sqlite] @ {writer.as_uri()}",
+        *PREVIOUS_RELEASE.dependencies,
+    ]
+    for module in (
+        "tests.migrate_sqlite",
+        "tests.migrate_approvals",
+        "tests.migrate_callbacks",
+    ):
+        database = str(consumer / f"{module}.db")
         subprocess.run(
             [
                 *run_uv,
                 *[option for package in requirements for option in ("--with", package)],
                 "python",
                 "-m",
-                migration.module,
+                module,
                 "write",
                 database,
-                migration.version,
+                PREVIOUS_RELEASE.version,
             ],
             check=True,
             cwd=consumer,
             env=env,
             stdout=sys.stderr,
         )
-        readers.append((migration.version, migration.module, database))
+        readers.append((PREVIOUS_RELEASE.version, module, database))
     result = subprocess.run(
         [
             *run_uv,
@@ -558,12 +541,7 @@ def check_supported_installs(
     *,
     browser: bool,
 ) -> list[dict[str, str]]:
-    migrations = {SQLITE_V2: migration_wheel(scratch, SQLITE_V2)}
-    # These released packages write fixtures only. The reader is always current.
-    for writer in (GUARDED_APPROVALS, GIT_SDK_APPROVALS, PYPI_SDK_APPROVALS):
-        published = migration_wheel(scratch, writer)
-        migrations[writer] = published
-        migrations[replace(writer, module="tests.migrate_callbacks")] = published
+    writer = migration_wheel(scratch, PREVIOUS_RELEASE)
     return [
         check_consumer(
             source,
@@ -573,7 +551,7 @@ def check_supported_installs(
             locked,
             python=python,
             browser=browser,
-            migrations=migrations,
+            writer=writer,
         )
         for python in RELEASE_PYTHONS
     ]

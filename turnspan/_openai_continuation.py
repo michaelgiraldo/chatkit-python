@@ -38,23 +38,7 @@ class _Responses(BaseModel):
     call_ids: list[str] = Field(min_length=1)
 
 
-# Turnspan 16 stored a full replay or the provider outputs in the payload.
-# Read those records in place. Only the exchange owns model items in v2.
-class _LegacyLocal(_Local):
-    items: list[_Item]
-
-
-class _LegacyResponses(BaseModel):
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
-    type: Literal["responses"]
-    response_id: str = Field(min_length=1)
-    items: list[_Item]
-
-
 _ROUTE = TypeAdapter(Annotated[_Local | _Responses, Field(discriminator="type")])
-_LEGACY = TypeAdapter(
-    Annotated[_LegacyLocal | _LegacyResponses, Field(discriminator="type")]
-)
 
 
 class ClientToolRunInput(TypedDict):
@@ -143,27 +127,11 @@ def capture_continuation(
     )
 
 
-def _decode_route(saved: ClientToolContinuation, call_id: str) -> _Local | _Responses:
-    if saved.adapter != _ADAPTER or saved.version not in (1, _VERSION):
+def _decode_route(saved: ClientToolContinuation) -> _Local | _Responses:
+    if saved.adapter != _ADAPTER or saved.version != _VERSION:
         raise ValueError("Unsupported OpenAI client tool continuation format.")
     try:
-        if saved.version == _VERSION:
-            return _ROUTE.validate_json(saved.payload, strict=True)
-        old = _LEGACY.validate_json(saved.payload, strict=True)
-        if isinstance(old, _LegacyLocal):
-            _outputs(old.items, {call_id})
-            return _Local()
-        ids: list[str] = []
-        for item in old.items:
-            key = item.get("call_id")
-            if (
-                item.get("type") != "function_call_output"
-                or not isinstance(key, str)
-                or not isinstance(item.get("output"), (str, list))
-            ):
-                raise ValueError("Invalid OpenAI client tool continuation payload.")
-            ids.append(key)
-        return _Responses(response_id=old.response_id, call_ids=ids)
+        return _ROUTE.validate_json(saved.payload, strict=True)
     except ValidationError:
         raise ValueError("Invalid OpenAI client tool continuation payload.") from None
 
@@ -185,7 +153,7 @@ def prepare_client_tool_run(
         raise InvalidOperationError("This callback predates native model history.")
 
     call_id = invocation.call_id
-    route = _decode_route(saved, call_id)
+    route = _decode_route(saved)
     ids = route.call_ids if isinstance(route, _Responses) else [call_id]
     if isinstance(route, _Responses) and (
         route.response_id == _CHAT_COMPLETIONS_PLACEHOLDER_ID

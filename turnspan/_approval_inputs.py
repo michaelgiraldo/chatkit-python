@@ -65,8 +65,6 @@ class ApprovalInputs:
         checkpoint: ApprovalCheckpoint,
         decisions: Mapping[str, bool] | None = None,
     ) -> None:
-        # Turnspan 16 did not bind the policy. Always verify its saved results
-        # against the current checks, even when there is no digest to compare.
         # A complete rejection can finish without the removed local function.
         # Still verify the saved policy, route to each child and review binding.
         reject_all = (
@@ -75,7 +73,7 @@ class ApprovalInputs:
             and all(value is False for value in decisions.values())
         )
         binding = self.binding(checkpoint, check_tools=not reject_all)
-        if checkpoint.input_binding is not None and checkpoint.input_binding != binding:
+        if checkpoint.input_binding != binding:
             raise ApprovalError(
                 "The checkpoint does not match its pending reviews or input policy."
             )

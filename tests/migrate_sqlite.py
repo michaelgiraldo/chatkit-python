@@ -1,4 +1,4 @@
-"""Write with the published Turnspan 15 wheel and reopen with the candidate wheel."""
+"""Write with the published Turnspan 18 wheel and reopen with the candidate wheel."""
 
 import argparse
 import asyncio
@@ -21,6 +21,7 @@ from agents.testing import ScriptedModel, assistant_message, function_call
 from pydantic import BaseModel, TypeAdapter
 
 from tests._types import RequestContext
+from turnspan.errors import ConflictError
 from turnspan.events import ErrorEvent, ThreadItemUpdatedEvent
 from turnspan.models import (
     InferenceOptions,
@@ -195,9 +196,6 @@ async def resume(store: SQLiteThreadStore[RequestContext], pending: Approval) ->
 
 async def replay_approval(app: Server[RequestContext], pending: Approval) -> None:
     """Preserve the original review IDs, delivery policy and once-only execution."""
-    # Turnspan 15 imports this module to write the fixture before this error existed.
-    from turnspan.errors import ConflictError
-
     thread, turn = pending.thread, pending.turn
     if pending.successor is None:
         reviews = await app.pending_reviews(
@@ -229,16 +227,8 @@ def migration_args(description: str | None) -> argparse.Namespace:
     if args.phase == "write":
         assert version("openai-chatkit") == args.writer
         sdk = distribution("openai-agents")
-        if args.writer == "1.6.6+turnspan.16":
-            assert sdk.version == "0.27.0" and sdk.origin is None
-        elif args.writer == "1.6.6+turnspan.17":
-            # Both builds identify themselves as 0.27.0.
-            vcs = getattr(sdk.origin, "vcs_info", None)
-            assert vcs is not None and vcs.vcs == "git"
-            assert vcs.commit_id == "459fa525129d34dbfebe025669888b609bea59de"
-        elif args.writer == "1.6.6+turnspan.18":
-            assert sdk.version == "0.28.0" and sdk.origin is None
-            assert version("openai") == "3.74.1"
+        assert sdk.version == "0.28.0" and sdk.origin is None
+        assert version("openai") == "3.74.1"
     return args
 
 
@@ -270,9 +260,7 @@ async def main() -> None:
             await resume(store, pending)
 
     with closing(sqlite3.connect(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (
-            2 if args.phase == "write" else 3,
-        )
+        assert db.execute("PRAGMA user_version").fetchone() == (3,)
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
         assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
 

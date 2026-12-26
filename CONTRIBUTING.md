@@ -48,7 +48,7 @@ and local links. Choose additional checks based on what changed.
   checks for updates and known vulnerabilities.
 - `make sdk-min-check` checks direct minimums and runs the full suite with
   all runtime extras.
-- Run `make sdk-check AGENTS_VERSION=0.28.0` to test a published Agents SDK
+- Run `make sdk-check AGENTS_VERSION=0.30.0` to test a published Agents SDK
   against the locked OpenAI client. Set `OPENAI_VERSION` to test a client
   release and add `FULL=1` for the full suite. See the
   [SDK checks](docs/maintainers/upstream.md#sdk-checks).
@@ -57,11 +57,10 @@ and local links. Choose additional checks based on what changed.
 
 - `make wheel-check` checks imports, types and extras in a wheel built
   from the working tree.
-- `make candidate-check` also tests the installed app, the
-  [Turnspan 15 database upgrade](tests/migrate_sqlite.py), and Turnspan 16 and 17
-  recovery for [approvals](tests/migrate_approvals.py) and
+- `make candidate-check` verifies the installed app and all wheel extras.
+  It opens [Turnspan 18 databases](tests/migrate_sqlite.py), resumes
+  [approvals](tests/migrate_approvals.py) and completes
   [browser callbacks](tests/migrate_callbacks.py) on Python 3.14 and 3.15.
-  The historical Turnspan 17 environment needs Git and access to GitHub.
 - Run `make browser-install` once to install Chromium. Use `make browser-check`
   to test the installed app from the working tree or `make release-check`
   to verify the wheel built from committed `HEAD` in Chromium.

@@ -100,8 +100,7 @@ and the text `Hello, world!`. The deterministic model runs without an API key.
 Run `make browser-install` once to install Playwright's Chromium, then run
 `make browser-check` to build a wheel and exercise the official ChatKit
 component against that wheel on Python 3.14 and 3.15. These checks need
-Git to reproduce the Turnspan 17 installation and network access to
-download the historical wheels and load the component.
+network access to download the stable wheel and load the component.
 
 ## Generate model responses
 

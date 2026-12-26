@@ -1,4 +1,4 @@
-"""Reopen guarded approvals written by Turnspan 16 through 18."""
+"""Reopen guarded approvals written by Turnspan 18."""
 
 import asyncio
 import json
@@ -37,17 +37,12 @@ from turnspan.turns import TurnState
 type Delivery = Literal["streaming", "reviewed_text"]
 
 
-class GuardedApproval(Approval):
-    cancelled: bool
-
-
 def server(
     store: SQLiteThreadStore[RequestContext],
     model: ScriptedModel,
     executions: list[str],
     delivery: Delivery,
     *,
-    cancel_check: bool = False,
     missing_tool: bool = False,
 ) -> Server[RequestContext]:
     requested = asyncio.Event()
@@ -58,10 +53,7 @@ def server(
 
     @input_guardrail(name="validate", run_in_parallel=True)
     async def validate(ctx, agent, data):
-        # Agents 0.27.0 could save a pause even when this check was cancelled.
         await requested.wait()
-        if cancel_check:
-            raise asyncio.CancelledError
         return GuardrailFunctionOutput(output_info=None, tripwire_triggered=False)
 
     @function_tool(needs_approval=ask)
@@ -87,18 +79,17 @@ async def write(
     store: SQLiteThreadStore[RequestContext],
     delivery: Delivery,
     accepted: bool,
-    cancelled: bool,
-) -> GuardedApproval:
+) -> Approval:
     executions: list[str] = []
     model = ScriptedModel([[function_call("publish", {}, call_id="publish")]])
-    app = server(store, model, executions, delivery, cancel_check=cancelled)
+    app = server(store, model, executions, delivery)
     stream = await app.execute(CreateThread(input=message("Publish")), REVIEWER)
     assert isinstance(stream, StreamingResult) and stream.thread_id and stream.turn_id
     await consume(stream, TurnState.WAITING)
     thread, turn = stream.thread_id, stream.turn_id
     checkpoint = await store.load_pending_checkpoint(thread, turn, REVIEWER)
     results = json.loads(checkpoint.payload)["input_guardrail_results"]
-    assert len(results) == (0 if cancelled else 1)
+    assert len(results) == 1 and checkpoint.input_binding
     (review,) = checkpoint.pending_review_ids
     successor = None
     if accepted:
@@ -106,13 +97,12 @@ async def write(
         assert receipt.state is TurnState.ACCEPTED
         successor = receipt.turn_id
     assert not executions
-    return GuardedApproval(
+    return Approval(
         thread=thread,
         turn=turn,
         review=review,
         successor=successor,
         delivery=delivery,
-        cancelled=cancelled,
     )
 
 
@@ -129,19 +119,16 @@ def blocked_review():
     assert vars(record)["turnspan_stage"] == "verify_checkpoint"
 
 
-async def read(store: SQLiteThreadStore[RequestContext], item: GuardedApproval) -> None:
+async def read(store: SQLiteThreadStore[RequestContext], item: Approval) -> None:
     thread, turn = item.thread, item.turn
     decisions = {item.review: True}
     executions: list[str] = []
     model = ScriptedModel([[assistant_message("Published")]])
     # A worker with the wrong tool set must leave valid work recoverable.
-    # For a cancelled check, use the correct tool set to isolate the failure.
     delivery: Delivery = (
         "streaming" if item.delivery == "reviewed_text" else "reviewed_text"
     )
-    blocked = server(
-        store, model, executions, delivery, missing_tool=not item.cancelled
-    )
+    blocked = server(store, model, executions, delivery, missing_tool=True)
     if item.successor is None:
         summary = Mock(return_value="unexpected")
         with blocked_review():
@@ -160,8 +147,6 @@ async def read(store: SQLiteThreadStore[RequestContext], item: GuardedApproval) 
             is TurnState.ACCEPTED
         )
     assert not model.calls and not executions
-    if item.cancelled:
-        return
 
     app = server(store, model, executions, delivery)
     await replay_approval(app, item)
@@ -173,14 +158,11 @@ async def main() -> None:
     args = migration_args(__doc__)
     path: Path = args.database
     ids = path.with_suffix(".json")
-    adapter = TypeAdapter(list[GuardedApproval])
-    # Turnspan 17 and later refuse to save an approval if the parallel check was cancelled.
-    cancellations = (False, True) if args.writer == "1.6.6+turnspan.16" else (False,)
-    cases: list[tuple[Delivery, bool, bool]] = [
-        (delivery, accepted, cancelled)
+    adapter = TypeAdapter(list[Approval])
+    cases: list[tuple[Delivery, bool]] = [
+        (delivery, accepted)
         for delivery in ("streaming", "reviewed_text")
         for accepted in (False, True)
-        for cancelled in cancellations
     ]
     if args.phase == "write":
         if path.exists() or ids.exists():
@@ -190,9 +172,7 @@ async def main() -> None:
         ids.write_bytes(adapter.dump_json(approvals))
     else:
         approvals = adapter.validate_json(ids.read_bytes())
-        assert [
-            (i.delivery, i.successor is not None, i.cancelled) for i in approvals
-        ] == cases
+        assert [(i.delivery, i.successor is not None) for i in approvals] == cases
         store = SQLiteThreadStore[RequestContext](path)
         for item in approvals:
             await read(store, item)
