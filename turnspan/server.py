@@ -93,7 +93,13 @@ from .models import (
 from .operations import StructuredInputSubmission
 from .protocol import BrowserReply, EmptyResult, to_operation
 from .requests import ChatKitReq
-from .store import ApprovalReceipt, ThreadPatch, ThreadStore, _require_approval_store
+from .store import (
+    ApprovalReceipt,
+    ThreadPatch,
+    ThreadStore,
+    _require_approval_store,
+    require_active_thread,
+)
 from .turns import (
     ActionPromptTurn,
     ActionResult,
@@ -555,7 +561,7 @@ class Server[TContext = Any]:
         """
         store = _require_approval_store(self.store)
         with _report_operation_errors(Stage.LOAD_ACCEPTED_APPROVAL):
-            thread = await self._load_thread(thread_id, context)
+            thread = await self._load_active_thread(thread_id, context)
             approval = await store.load_accepted_approval(thread_id, turn_id, context)
         self._verify_approval_checkpoint(
             approval.checkpoint, turn_id, approval.decisions
@@ -741,7 +747,10 @@ class Server[TContext = Any]:
             case operations.RenameThread():
                 with failure_stage(Stage.PATCH_THREAD):
                     updated = await self.store.patch_thread(
-                        request.thread_id, {"title": request.title}, context
+                        request.thread_id,
+                        {"title": request.title},
+                        context,
+                        require_active=True,
                     )
                 return browser_thread(updated)
             case operations.DeleteThread():
@@ -776,7 +785,7 @@ class Server[TContext = Any]:
                 )
 
             case operations.AddUserMessage():
-                thread = await self._load_thread(request.thread_id, context)
+                thread = await self._load_active_thread(request.thread_id, context)
                 user_message, verified = await self._build_user_message_item(
                     request.input, thread, context
                 )
@@ -810,7 +819,7 @@ class Server[TContext = Any]:
                 )
 
             case operations.SubmitForm():
-                thread = await self._load_thread(request.thread_id, context)
+                thread = await self._load_active_thread(request.thread_id, context)
                 with failure_stage(Stage.LOAD_ITEM):
                     item = await self.store.load_item(
                         request.thread_id,
@@ -846,7 +855,9 @@ class Server[TContext = Any]:
                 )
 
             case operations.RetryResponse():
-                thread_metadata = await self._load_thread(request.thread_id, context)
+                thread_metadata = await self._load_active_thread(
+                    request.thread_id, context
+                )
 
                 with failure_stage(Stage.LOAD_RETRY_TARGET):
                     target = await self.store.load_retry_target(
@@ -885,7 +896,9 @@ class Server[TContext = Any]:
                     raise UnsupportedOperationError.public(
                         "This streaming action is unavailable."
                     )
-                thread_metadata = await self._load_thread(request.thread_id, context)
+                thread_metadata = await self._load_active_thread(
+                    request.thread_id, context
+                )
 
                 sender, revision = await self._load_action_sender(request, context)
 
@@ -925,7 +938,7 @@ class Server[TContext = Any]:
             raise UnsupportedOperationError.public(
                 "This synchronous action is unavailable."
             )
-        thread_metadata = await self._load_thread(request.thread_id, context)
+        thread_metadata = await self._load_active_thread(request.thread_id, context)
 
         sender, revision = await self._load_action_sender(request, context)
         with failure_stage(Stage.RUN_WIDGET_ACTION):
@@ -1128,6 +1141,11 @@ class Server[TContext = Any]:
     async def _load_thread(self, thread_id: str, context: TContext) -> ThreadMetadata:
         with failure_stage(Stage.LOAD_THREAD):
             return await self.store.load_thread(thread_id, context=context)
+
+    async def _load_active_thread(
+        self, thread_id: str, context: TContext
+    ) -> ThreadMetadata:
+        return require_active_thread(await self._load_thread(thread_id, context))
 
     async def _load_thread_with_first_page(
         self, thread_id: str, context: TContext

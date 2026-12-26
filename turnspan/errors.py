@@ -79,6 +79,10 @@ class ConflictError(StorageError):
     reason = FailureCode.CONFLICT
 
 
+class ThreadInactiveError(ConflictError):
+    """A locked or closed thread cannot accept or start new work."""
+
+
 class TurnSupersededError(ConflictError):
     """Another turn owns the thread, or the thread no longer exists."""
 

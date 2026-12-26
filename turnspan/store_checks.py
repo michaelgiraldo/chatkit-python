@@ -14,15 +14,19 @@ from .errors import (
     ConflictError,
     InvalidOperationError,
     NotFoundError,
+    ThreadInactiveError,
     TurnSupersededError,
 )
 from .memory import ModelHistory
 from .models import (
+    ActiveStatus,
     AssistantMessageContent,
     AssistantMessageItem,
     ClientToolCallItem,
+    ClosedStatus,
     HiddenContextItem,
     InferenceOptions,
+    LockedStatus,
     SDKHiddenContextItem,
     StructuredInputAnswer,
     StructuredInputItem,
@@ -59,6 +63,25 @@ def _expect_superseded(operation: str) -> Iterator[None]:
             f"{operation} must raise TurnSupersededError when a turn loses ownership"
         ) from exc
     raise AssertionError(f"{operation} accepted a superseded turn")
+
+
+@asynccontextmanager
+async def _expect_inactive[TContext](
+    store: ThreadStore[TContext],
+    thread_id: str,
+    new_context: Callable[[], TContext],
+    operation: str,
+    status: LockedStatus | ClosedStatus,
+) -> AsyncGenerator[None]:
+    await store.patch_thread(thread_id, {"status": status}, new_context())
+    try:
+        yield
+    except ThreadInactiveError:
+        pass
+    else:
+        raise AssertionError(f"{operation} accepted a {status.type} thread")
+    finally:
+        await store.patch_thread(thread_id, {"status": ActiveStatus()}, new_context())
 
 
 async def _check_item_pagination[TContext](
@@ -155,6 +178,12 @@ async def _check_retry[TContext](
         "Reading a retry target must preserve the selected branch",
     )
     turn_id = str(uuid4())
+    async with _expect_inactive(
+        store, thread_id, new_context, "begin_retry", LockedStatus()
+    ):
+        await peer.begin_retry(thread_id, turn_id, new_context(), target=target)
+    # A valid revision may include metadata. Reload after unlocking.
+    target = await store.load_retry_target(thread_id, target_id, new_context())
     await peer.begin_retry(thread_id, turn_id, new_context(), target=target)
     try:
         await store.begin_retry(thread_id, str(uuid4()), new_context(), target=target)
@@ -249,6 +278,10 @@ async def _check_structured_input[TContext](
     await store.finish_turn(
         thread.id, active_turn, TurnOutcome.COMPLETED, active_context
     )
+    async with _expect_inactive(
+        store, thread.id, new_context, "claim_pending_item", ClosedStatus()
+    ):
+        await submit(peer, form, "Small")
     proposed, successor, answered = await _race_claims(
         form.type, submit(store, form, "Small"), submit(peer, form, "Large")
     )
@@ -447,9 +480,24 @@ async def check_thread_store[TContext](
             "Concurrent field patches must preserve unrelated state",
         )
 
+        async with _expect_inactive(
+            store, thread.id, new_context, "patch_thread", LockedStatus()
+        ):
+            await peer.patch_thread(
+                thread.id, {"title": "Blocked"}, new_context(), require_active=True
+            )
+        async with _expect_inactive(
+            store, thread.id, new_context, "begin_turn", ClosedStatus()
+        ):
+            await peer.begin_turn(thread.id, str(uuid4()), new_context())
+
         older_turn, newer_turn = str(uuid4()), str(uuid4())
         older_context = new_context()
         await store.begin_turn(thread.id, older_turn, older_context)
+        async with _expect_inactive(
+            peer, thread.id, new_context, "start_turn", LockedStatus()
+        ):
+            await store.start_turn(thread.id, older_turn, older_context)
         await store.start_turn(thread.id, older_turn, older_context)
         await store.require_current_turn(thread.id, older_turn, older_context)
         newer_context = new_context()
@@ -657,6 +705,10 @@ async def check_client_tool_store[TContext](
             )
             return proposed, invocation, output
 
+        async with _expect_inactive(
+            store, thread.id, new_context, "claim_client_tool", LockedStatus()
+        ):
+            await claim(peer, "blocked")
         winner_id, claimed, output = await _race_claims(
             tool.type, claim(store, "one"), claim(peer, "two")
         )
@@ -828,6 +880,10 @@ async def check_approval_store[TContext](
                 next_turn_id=str(uuid4()),
             )
 
+        async with _expect_inactive(
+            store, thread.id, new_context, "claim_approval", ClosedStatus()
+        ):
+            await claim(peer, True)
         first, duplicate = await asyncio.gather(claim(store, True), claim(peer, True))
         _require(
             first == duplicate

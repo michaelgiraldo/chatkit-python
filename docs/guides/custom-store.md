@@ -41,6 +41,27 @@ the caller's context. If your store applies additional visibility rules in
 browser listings, enforce those rules in this method too. A store can batch
 the reads and raise `NotFoundError` if any requested target is unavailable.
 
+## Enforce thread status
+
+Load the latest thread in the authenticated caller's scope and call
+`turnspan.store.require_active_thread(thread)` inside the write transaction.
+An unavailable thread raises `NotFoundError`. A locked or closed thread
+raises `ThreadInactiveError`, a subclass of `ConflictError`.
+
+- Check before accepting a turn, truncating a retry, claiming a form,
+  browser callback or approval, and before starting accepted work. Preserve
+  pending input and persisted receipts when refusing new work.
+- Add the keyword-only parameter `require_active: bool = False` to
+  `patch_thread`. The server passes `True` for a browser rename. Authorized
+  application patches can still reopen a thread.
+- Check before deleting a thread or replacing a widget outside a running
+  turn. Allow the current owner to settle a running turn.
+
+The server checks the status it loads before calling input preparers and
+widget handlers. Another worker can lock the thread after that read.
+Run the [store checks](../api/turnspan/store_checks.md) with two instances
+sharing a disposable database to verify your transaction boundaries.
+
 ## Admit a turn and commit its reply
 
 Keep one current turn ID per authenticated thread. `begin_turn` saves the

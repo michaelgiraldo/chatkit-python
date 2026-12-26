@@ -9,7 +9,13 @@ from ._request import current_request, failure_stage
 from ._stream import _closing_stream
 from ._turn_events import deliver_turn_events
 from .diagnostics import Stage
-from .errors import ApprovalError, ConflictError, NotFoundError, TurnSupersededError
+from .errors import (
+    ApprovalError,
+    ConflictError,
+    NotFoundError,
+    ThreadInactiveError,
+    TurnSupersededError,
+)
 from .events import (
     ErrorEvent,
     ThreadItemRemovedEvent,
@@ -76,6 +82,17 @@ async def run_turn[TContext](
         await server.store.start_turn(thread.id, turn_id, context)
     except TurnSupersededError, NotFoundError:
         await read_state()
+        return
+    except ThreadInactiveError:
+        # The thread closed between admission and the first stream read.
+        # A receipt can be reopened. A plain stream has no other owner.
+        if isinstance(turn.input, (ApprovalTurn, ClientToolTurn, StructuredInputTurn)):
+            await read_state()
+        else:
+            await settle(TurnOutcome.CANCELLED)
+        yield ErrorEvent(
+            message="This thread is locked or closed. Reload the conversation."
+        )
         return
     except ConflictError as error:
         if isinstance(turn.input, (ApprovalTurn, ClientToolTurn, StructuredInputTurn)):

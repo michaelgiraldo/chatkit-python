@@ -58,6 +58,7 @@ from turnspan.store import (
     RetryTarget,
     ThreadPatch,
     apply_thread_patch,
+    require_active_thread,
     validate_approval_decisions,
     validate_client_tool_registration,
     validate_pending_claim,
@@ -563,9 +564,7 @@ class SQLiteThreadStore[TContext: UserContext](
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             scope = (thread_id, context.user_id)
-            if create_thread is None:
-                self._require_thread(conn, *scope)
-            else:
+            if create_thread is not None:
                 if create_thread.id != thread_id:
                     raise ValueError("New thread must use the requested thread ID")
                 inserted = conn.execute(
@@ -605,6 +604,8 @@ class SQLiteThreadStore[TContext: UserContext](
         continuing: bool = False,
     ) -> None:
         scope = (thread_id, user_id)
+        # Check the latest status under the same write lock as supersession.
+        require_active_thread(self._load_thread(conn, *scope))
         conn.execute(
             "DELETE FROM model_exchanges WHERE thread_id = ? AND user_id = ? AND committed = 0",
             scope,
@@ -696,6 +697,7 @@ class SQLiteThreadStore[TContext: UserContext](
             scope = (thread_id, context.user_id, turn_id)
             if self._require_current_turn(conn, *scope) != TurnState.ACCEPTED:
                 raise ConflictError("Only an accepted turn can start")
+            require_active_thread(self._load_thread(conn, thread_id, context.user_id))
             self._write_turn_state(conn, scope, TurnState.RUNNING)
             self._clear_approval_input(conn, scope)
 
@@ -983,17 +985,14 @@ class SQLiteThreadStore[TContext: UserContext](
         context: TContext,
         *,
         turn_id: str | None = None,
+        require_active: bool = False,
     ) -> ThreadMetadata:
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             self._require_running_turn(conn, thread_id, context.user_id, turn_id)
-            row = conn.execute(
-                "SELECT data FROM threads WHERE id = ? AND user_id = ?",
-                (thread_id, context.user_id),
-            ).fetchone()
-            if row is None:
-                raise NotFoundError(f"Thread {thread_id} not found")
-            current = _ThreadData.model_validate_json(row[0]).thread
+            current = self._load_thread(conn, thread_id, context.user_id)
+            if require_active:
+                require_active_thread(current)
             updated = apply_thread_patch(current, patch)
             conn.execute(
                 "UPDATE threads SET data = ? WHERE id = ? AND user_id = ?",
@@ -1347,7 +1346,7 @@ class SQLiteThreadStore[TContext: UserContext](
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             user_id = context.user_id
-            self._require_thread(conn, thread_id, user_id)
+            require_active_thread(self._load_thread(conn, thread_id, user_id))
             stored = self._load_item_data(conn, thread_id, user_id, expected.id)
             if stored.form_successor_id is not None:
                 if stored.item != replacement or stored.form_submission != submission:
@@ -1463,7 +1462,7 @@ class SQLiteThreadStore[TContext: UserContext](
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             user_id = context.user_id
-            thread = self._load_thread(conn, thread_id, user_id)
+            thread = require_active_thread(self._load_thread(conn, thread_id, user_id))
             status = self._callback_status(conn, thread_id, user_id, item_id)
             if status is None:
                 raise NotFoundError("Client tool callback not found")
@@ -1627,6 +1626,10 @@ class SQLiteThreadStore[TContext: UserContext](
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             self._require_running_turn(conn, thread_id, context.user_id, turn_id)
+            if turn_id is None:
+                require_active_thread(
+                    self._load_thread(conn, thread_id, context.user_id)
+                )
             record = self._load_item_data(conn, thread_id, context.user_id, item_id)
             if (
                 not isinstance(record.item, WidgetItem)
@@ -1654,6 +1657,8 @@ class SQLiteThreadStore[TContext: UserContext](
     @_on_worker
     def delete_thread(self, thread_id: str, context: TContext) -> None:
         with closing(self._create_connection()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            require_active_thread(self._load_thread(conn, thread_id, context.user_id))
             conn.execute(
                 "DELETE FROM threads WHERE id = ? AND user_id = ?",
                 (thread_id, context.user_id),

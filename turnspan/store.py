@@ -8,6 +8,7 @@ from .errors import (
     ConflictError,
     InvalidOperationError,
     NotFoundError,
+    ThreadInactiveError,
     UnsupportedOperationError,
 )
 from .memory import ModelHistory
@@ -150,8 +151,21 @@ def validate_client_tool_registration(
         raise ValueError("A new client tool call must be pending")
 
 
+def require_active_thread(thread: ThreadMetadata) -> ThreadMetadata:
+    """Check the caller's authorized thread before admitting new work."""
+    if thread.status.type != "active":
+        raise ThreadInactiveError("The thread is locked or closed.")
+    return thread
+
+
 class ThreadStore[TContext = Any](ABC):
     """Persist threads and their items, with access scoped by the request context.
+
+    Use `require_active_thread` inside transactions that accept new turns,
+    retries, form answers, approvals or browser tool results, start accepted
+    work, replace a widget outside a turn or delete a thread. A repeat claim
+    can read an existing receipt without accepting new work. A running turn
+    can still finish and an authorized app can change the status.
 
     When a turn loses ownership, raise `TurnSupersededError` from ownership
     checks and turn-scoped writes. This lets an in-flight stream stop cleanly.
@@ -265,7 +279,8 @@ class ThreadStore[TContext = Any](ABC):
         """Atomically move the current accepted turn to running, once.
 
         Raise `TurnSupersededError` for a stale owner and `ConflictError`
-        for a current turn that has already started.
+        for a current turn that has already started. Raise `ThreadInactiveError`
+        for an accepted turn in a locked or closed thread without consuming it.
         """
         pass
 
@@ -304,9 +319,12 @@ class ThreadStore[TContext = Any](ABC):
         context: TContext,
         *,
         turn_id: str | None = None,
+        require_active: bool = False,
     ) -> ThreadMetadata:
         """Atomically apply a patch to the latest stored thread and return the result.
 
+        For a browser rename, require_active is true. Reject locked or closed
+        threads with ConflictError inside the same transaction.
         Omitted display fields are left alone. Delete metadata keys before applying
         `metadata_set`. Raise `NotFoundError` for an unavailable thread.
         When `turn_id` is given, verify ownership within the write transaction.

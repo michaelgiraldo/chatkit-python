@@ -228,6 +228,7 @@ def check_consumer(
             "tests/test_agent_stream_lifecycle.py",
             "tests/test_http_disconnect.py",
             "tests/test_turns.py",
+            "tests/test_thread_status.py",
             "tests/test_native_completion.py",
             "tests/test_widget_revisions.py",
             "tests/test_server_actions.py",

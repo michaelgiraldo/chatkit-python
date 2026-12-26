@@ -54,8 +54,8 @@ browser in one step by yielding `await server.update_thread(turn, {"title": titl
 
 When the user selects an active thread, ChatKit loads its items and reuses
 the thread ID for the next message. Change `thread.status` to pause or close
-the composer. The thread stays in history. [Enforce the write policy on the
-server](#block-server-side-work-when-locked-or-closed) as well.
+the composer. The thread stays in history. Turnspan also checks the saved status
+[on the server](#block-server-side-work-when-locked-or-closed).
 
 | State | When to use | What the user sees |
 | --- | --- | --- |
@@ -95,9 +95,19 @@ an enabled composer. [Upstream browser report](https://github.com/openai/chatkit
 
 ### Block server-side work when locked or closed
 
-Thread status controls how the client displays the composer. Enforce your
-write policy in the backend for locked or closed threads. Check it before
-dispatching a write operation, or enforce it in your store transaction when a
-thread could close concurrently. `prepare_user_message` checks only new messages.
-Retries, widget actions, form submissions, and callbacks need their own
-authorization checks.
+The SQLite store rejects new messages, retries, form submissions, widget
+actions, browser tool results and approval claims on inactive threads.
+Visitors can read the transcript and leave feedback. They cannot rename
+or delete the thread. The FastAPI adapter returns HTTP 409 on a conflict
+before streaming starts.
+
+If a thread closes between acceptance and the first read, the stream sends
+an error with retries disabled. A message without a running worker becomes
+`abandoned`. An accepted receipt stays available after reopening. A review
+already recorded can still return the same receipt. A running turn can
+finish, including a turn that closed its own thread.
+
+Your app still authenticates users and controls who may change status.
+A status change cannot undo external work already started by a tool or
+an action. If you use a [custom store](custom-store.md#enforce-thread-status),
+check the current status in the transaction that accepts the work.

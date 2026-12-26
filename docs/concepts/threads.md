@@ -43,8 +43,8 @@ with an earlier timestamp may appear later if its input checks took longer.
 - **Loading history**. When history is enabled, ChatKit retrieves past
   threads and their items. Users can continue an existing thread.
 - **Closing or locking**. Set the status to `ClosedStatus()` or
-  `LockedStatus()` to update the composer. Enforce write restrictions in
-  your server. Delete a thread to remove it from history.
+  `LockedStatus()` to disable the composer and [block new work](../guides/browse-past-threads.md#block-server-side-work-when-locked-or-closed).
+  Both states keep the transcript readable.
 
 ## How thread items are used
 
