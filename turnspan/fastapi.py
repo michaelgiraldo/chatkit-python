@@ -6,6 +6,7 @@ from contextlib import aclosing, asynccontextmanager
 from typing import Any
 
 from anyio import CancelScope
+from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
@@ -278,15 +279,25 @@ def invalid_request_response(error: InvalidRequestError) -> JSONResponse:
 _MAX_REQUEST_BYTES = 34_000_000
 
 
-class _RequestTooLarge(Exception):
-    pass
+class _RequestTooLarge(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(413, "ChatKit request too large.")
 
 
-async def _read_operation(request: Request) -> ChatKitReq:
+async def read_request(request: Request, *, max_bytes: int | None = None) -> ChatKitReq:
+    """Read and parse one ChatKit body before constructing a server.
+
+    Set max_bytes to lower the 34 MB limit. Oversize requests raise an HTTP
+    exception with status 413. Handle InvalidRequestError for invalid JSON
+    or parameters with invalid_request_response.
+    """
+    limit = _MAX_REQUEST_BYTES if max_bytes is None else max_bytes
+    if type(limit) is not int or not 1 <= limit <= _MAX_REQUEST_BYTES:
+        raise ValueError(f"max_bytes must be between 1 and {_MAX_REQUEST_BYTES}.")
     body = bytearray()
     async with aclosing(request.stream()) as chunks:
         async for chunk in chunks:
-            if len(body) + len(chunk) > _MAX_REQUEST_BYTES:
+            if len(body) + len(chunk) > limit:
                 raise _RequestTooLarge
             body.extend(chunk)
     return parse_request(body)
@@ -333,13 +344,13 @@ async def _http_request[TContext](
         try:
             try:
                 operation = (
-                    await _read_operation(request)
+                    await read_request(request)
                     if isinstance(request, Request)
                     else request
                 )
-            except _RequestTooLarge:
+            except _RequestTooLarge as error:
                 response = JSONResponse(
-                    {"detail": "ChatKit request too large."}, status_code=413
+                    {"detail": error.detail}, status_code=error.status_code
                 )
             except InvalidRequestError as error:
                 response = invalid_request_response(error)

@@ -1059,3 +1059,21 @@ async def test_chatkit_history_limit_returns_a_bounded_page_and_next_cursor():
             assert {thread["id"] for thread in first["data"] + second["data"]} == {
                 f"thread-{n}" for n in range(105)
             }
+
+
+async def test_read_request_caps_before_server_construction():
+    from starlette.exceptions import HTTPException
+
+    from turnspan.fastapi import read_request
+
+    async def receive():
+        return {"type": "http.request", "body": b"abc", "more_body": False}
+
+    for invalid in (0, -1, 34_000_001):
+        with pytest.raises(ValueError):
+            await read_request(
+                Request({"type": "http"}, receive=receive), max_bytes=invalid
+            )
+    with pytest.raises(HTTPException) as refused:
+        await read_request(Request({"type": "http"}, receive=receive), max_bytes=2)
+    assert refused.value.status_code == 413

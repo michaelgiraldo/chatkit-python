@@ -13,7 +13,7 @@ disconnect.
 `process_request` counts actual body bytes as it reads. It returns HTTP 413
 above 34,000,000 bytes, including the JSON envelope. Set a smaller limit at
 your proxy when appropriate. With `process_operation` the app reads the
-body and must enforce its own limit before parsing.
+body first. Use `read_request` to apply the same limit or a lower one.
 
 Responses include a server-generated `X-Request-ID` header. Malformed JSON
 returns HTTP 400. Inaccessible resources, conflicts and invalid operations
