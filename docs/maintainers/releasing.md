@@ -185,7 +185,8 @@ Turnspan 19 release under the earlier policy.
 
 Publication builds the manual from the public tag. The builder checks the
 latest stable release, manifest, tag target, wheel bytes, package metadata
-and notes. It uses the tagged documentation and theme with the shared
+and notes. It installs the public wheel in a clean Python environment and
+imports `Server`. It uses the tagged documentation and theme with the shared
 README introduction. It generates the install command, migration link and
 quickstart checkout in a temporary directory. No follow-up PR is needed.
 

@@ -1,9 +1,12 @@
 """Exercise the manual's asset checks against a small Pages site."""
 
+import json
 from importlib import import_module
 from pathlib import Path
 
 import pytest
+
+from scripts.release_core import GITHUB_REPO, install_command
 
 
 @pytest.fixture
@@ -67,3 +70,38 @@ def test_readme_image_must_exist_but_code_example_is_ignored(check, tmp_path: Pa
         '<img src="logo.svg" alt="">\n\n`<img src="example.svg">`'
     )
     assert check("") == ["README.md: logo.svg has no checked-in file on GitHub."]
+
+
+@pytest.mark.parametrize("problem", ["", "wheel", "checkout", "migration", "heading"])
+def test_stable_manual_requires_exact_install_and_checkout(
+    tmp_path, monkeypatch, problem
+):
+    checker = import_module("scripts.check-docs-links")
+    monkeypatch.setattr(checker, "ROOT", tmp_path)
+    (tmp_path / "zensical.toml").write_text(
+        '[project]\nsite_url="https://example.org/manual/"'
+    )
+    (tmp_path / "stable-release.json").write_text(
+        json.dumps(dict(version="20.0.0", sha256="2" * 64))
+    )
+    site = tmp_path / "site"
+    (site / "quickstart").mkdir(parents=True)
+    (site / "migrations/19-to-20").mkdir(parents=True)
+    (site / "migrations/19-to-20/index.html").touch()
+    command = install_command("20.0.0", "2" * 64)
+    if problem == "wheel":
+        command = command.replace("turnspan-20.0.0-", "turnspan-20.0.1-")
+    checkout = "20.0.1" if problem == "checkout" else "20.0.0"
+    (site / "quickstart/index.html").write_text(
+        f"<code>git clone --branch v{checkout} --depth 1 {GITHUB_REPO}.git turnspan-demo</code>"
+    )
+    home = f"<code><span>python</span>{command[6:]}</code>"
+    if problem != "migration":
+        home += '<a href="migrations/19-to-20/">Upgrade</a>'
+    if problem != "heading":
+        home += '<h1 id="turnspan-2000-for-chatkit">Turnspan 20.0.0 for ChatKit</h1>'
+    (site / "index.html").write_text(home)
+    errors = checker.check_links(site, stable=True)
+    assert bool(errors) == bool(problem)
+    if problem:
+        assert problem in errors[0]

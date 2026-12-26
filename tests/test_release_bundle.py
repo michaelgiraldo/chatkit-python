@@ -1,6 +1,7 @@
 """Exercise the read-only public verification boundary without network or credentials."""
 
 import json
+from hashlib import sha256 as hash_bytes
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
@@ -153,3 +154,24 @@ def test_only_the_complete_stable_release_can_supply_the_manual(
             verify.published(destination, SHA)
     else:
         assert verify.published(destination, SHA)["version"] == "20.0.0"
+
+
+@pytest.mark.parametrize("propagates", [True, False])
+def test_live_check_retries_stale_pages_but_never_accepts_them(monkeypatch, propagates):
+    from scripts import verify_public
+
+    calls = []
+
+    def fetch(url, timeout):
+        calls.append(url)
+        return BytesIO(b"published" if len(calls) > 1 and propagates else b"stale")
+
+    monkeypatch.setattr(verify_public, "urlopen", fetch)
+    monkeypatch.setattr(verify_public.time, "sleep", lambda _: None)
+    pages = {"": hash_bytes(b"published").hexdigest()}
+    if propagates:
+        verify_public.verify_live(pages, 1)
+    else:
+        with pytest.raises(ValueError, match="Live manual differs"):
+            verify_public.verify_live(pages, 1)
+    assert len(calls) == 2

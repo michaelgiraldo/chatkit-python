@@ -95,14 +95,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--expected-sha", required=True)
     parser.add_argument("--bundle", type=Path)
-    parser.add_argument("--live-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--live-only", action="store_true")
+    mode.add_argument("--install-only", action="store_true")
     args = parser.parse_args()
     proof = json.loads((ROOT / "build/stable-release.json").read_text())
     if args.expected_sha and args.expected_sha != proof["commit"]:
         parser.error("Built manual does not match the expected commit.")
     if not args.live_only:
         rehearse(proof["commit"], args.bundle)
-    verify_live(proof["pages"], 12 if args.live_only else 0)
+    if not args.install_only:
+        verify_live(proof["pages"], 12 if args.live_only else 0)
 
 
 if __name__ == "__main__":
