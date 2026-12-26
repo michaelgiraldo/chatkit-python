@@ -66,7 +66,9 @@ shows how to write JSON logs or attach events to an OpenTelemetry span.
 - [Action configuration](actions.md) connects a widget interaction to an
   app handler. A streaming handler receives a [`Turn`](turns.md)
   with the request context and a [`WidgetActionTurn`](turns.md).
-  It can yield `TextReply`, `ShowWidget`, `ReplaceWidget`, `ShowForm`, or
-  `RunAgent`. An `async def` handler in `sync_actions` returns a single
+  An async generator yields UI results such as `TextReply`, `ShowWidget`,
+  `ReplaceWidget` or `ShowForm`. To transfer control to the agent, write
+  an async function that returns `RunAgent`. An `async def` handler in
+  `sync_actions` returns a single
   result, either `ReplaceWidget`, `PreviewWidget` or `None`.
   [Widget actions](../../concepts/actions.md#widget-actions)

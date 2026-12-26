@@ -204,6 +204,8 @@ handler receives a `Turn` whose `WidgetActionTurn` input carries the incoming
 action and the triggering widget when one is available. Use `turn.id` for
 direct store writes.
 The turn uses the same completion and cancellation hooks as a user message.
+This example streams app output. To request a model response, use an
+[async handler that returns `RunAgent`](../concepts/actions.md#hand-off-to-the-agent).
 
 ```python
 from collections.abc import AsyncIterator

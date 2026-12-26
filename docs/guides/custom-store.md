@@ -92,9 +92,9 @@ turn can still send its last event after it finishes.
 
 Implement `commit_model_reply` as one write transaction. Check the running
 owner, insert the final assistant item, and commit the native model exchange.
-With `finish_turn=True`, settle the turn in that same transaction. A widget
-action that embeds an agent can continue emitting application results after
-the model reply commits.
+Mark the turn completed in that same transaction. This includes agent runs
+started by a widget. The final reply can reach the browser just before a
+disconnect. Closing the stream must preserve the saved outcome.
 
 When a streaming guardrail rejects output, Turnspan calls
 `delete_thread_items` before sending removal events to the browser.

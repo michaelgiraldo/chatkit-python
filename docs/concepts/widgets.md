@@ -49,7 +49,7 @@ Turnspan saves the completed tree in a
 The optional `copy_text` field supplies text for the copy button.
 
 The agent learns about a selection when a tool returns it or an authorized
-[widget action](actions.md#widget-actions) yields `RunAgent(text)`. Displaying
+[widget action](actions.md#widget-actions) returns `RunAgent(text)`. Displaying
 a widget alone leaves [model memory](model-memory.md) unchanged.
 
 ## Entity previews

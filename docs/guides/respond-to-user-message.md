@@ -199,7 +199,9 @@ works with both policies.
 Output review cannot undo actions a tool has already taken. A widget action
 that yields `TextReply` publishes the app’s own text
 directly. Apply any required content checks in that handler. A widget action
-that yields `RunAgent` uses the configured agent and its output guardrails.
+that [returns `RunAgent`](../concepts/actions.md#hand-off-to-the-agent) uses
+the configured agent and its output guardrails. The optional `before`
+updates are app output and bypass model review.
 
 In streaming delivery, the browser can show an item before an agent or
 function-tool guardrail rejects the run. Turnspan asks the store to delete the

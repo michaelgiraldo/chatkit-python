@@ -2,7 +2,8 @@
 
 A `Turn` carries the typed input, thread snapshot, ID and authenticated
 context for one interaction. Streaming [widget actions](../../concepts/actions.md)
-receive this object and yield `ActionResult` values.
+receive this object. A UI handler yields `ActionResult` values. An agent
+handler returns a single `RunAgent` command with optional `before` updates.
 
 | Type | When to use it |
 | --- | --- |
