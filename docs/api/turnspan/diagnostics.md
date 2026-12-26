@@ -68,6 +68,14 @@ A diagnostic can show `running` before settlement records `failed`. A
 disconnect can leave a `completed` turn. Read `state` alongside `outcome`
 and `delivery`, then verify external tool receipts separately.
 
+`model_responses`, `input_tokens` and `output_tokens` count responses and
+token usage reported by the Agents SDK's `on_llm_end` hook during this
+request. A resumed approval counts only new calls. A tool loop can produce
+several responses. Missing usage contributes zero. Partial calls, HTTP
+retries and independent clients inside tools may go unobserved. Use these
+counts to investigate changes in work per turn. Use provider reports for
+billing. The counters contain no message or tool content.
+
 `reused_tool_call_id_count` counts distinct IDs that appear in a new
 `function_call` after a matching call and output in the local input to
 the Agents SDK. Three successive call and output pairs sharing an ID count

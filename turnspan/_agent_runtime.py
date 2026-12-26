@@ -1,8 +1,9 @@
 """Drive the Agents SDK from an admitted Turnspan turn and its model history."""
 
 from collections.abc import AsyncGenerator, Callable, Sequence
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from dataclasses import KW_ONLY, dataclass, field, replace
+from threading import TIMEOUT_MAX
 from typing import (
     Literal,
     cast,
@@ -14,6 +15,7 @@ from agents import (
     RunConfig,
     Runner,
 )
+from openai.lib import rate_limit_retry_budget
 from openai.types.responses import ResponseInputItemParam
 
 from ._agent_checkpoints import restore_approval_checkpoint
@@ -87,12 +89,20 @@ class _AgentRuntime[TContext]:
     input_converter: Callable[[TContext], InputConverter] | None = None
     stream_converter: ResponseStreamConverter = _DEFAULT_RESPONSE_STREAM_CONVERTER
     run_config: RunConfig | None = None
+    rate_limit_retry_budget_seconds: float | None = None
     delivery: Literal["streaming", "reviewed_text"] = "streaming"
     client_tool_continuation: Literal["local", "responses"] = "local"
 
     _policy: RunPolicy = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
+        budget = self.rate_limit_retry_budget_seconds
+        if budget is not None and (
+            type(budget) not in (float, int) or not 0 <= budget <= TIMEOUT_MAX
+        ):
+            raise ConfigurationError(
+                f"rate_limit_retry_budget_seconds must be between 0 and {TIMEOUT_MAX}."
+            )
         if self.delivery not in ("streaming", "reviewed_text"):
             raise ConfigurationError("Unknown delivery policy.")
         if self.memory not in ("local", "responses"):
@@ -209,6 +219,9 @@ class _AgentRuntime[TContext]:
         context._client_tools_allowed = delivery == "streaming"
         context._client_tool_continuation = self.client_tool_continuation
         approval_inputs = ApprovalInputs.capture(self.agent, self.run_config)
+        policy = self._policy
+        previous_response_id = None
+        run_context = context
         if isinstance(turn.input, ApprovalTurn):
             checkpoint = turn.input.checkpoint
             if checkpoint.history_boundary is None:
@@ -216,7 +229,7 @@ class _AgentRuntime[TContext]:
                     "This approval predates native model history."
                 )
             with failure_stage(Stage.VERIFY_CHECKPOINT):
-                state = await restore_approval_checkpoint(
+                sdk_input = await restore_approval_checkpoint(
                     self.agent,
                     context,
                     checkpoint,
@@ -224,21 +237,17 @@ class _AgentRuntime[TContext]:
                     inputs=approval_inputs,
                 )
             boundary = checkpoint.history_boundary
-            with failure_stage(Stage.RUN_AGENT), sdk_call():
-                result = Runner.run_streamed(
-                    self.agent,
-                    state,
-                    run_config=self.run_config,
-                    hooks=self._policy,
-                )
+            # The restored state already carries the reconstructed context.
+            run_context = None
         else:
             if isinstance(turn.input, ClientToolTurn) and delivery != "streaming":
                 raise InvalidOperationError(
                     "Reviewed text delivery cannot continue a browser tool request."
                 )
             run_input, boundary = await self._new_run_input(store, turn)
-            policy = self._policy
-            if not policy.responses and "previous_response_id" in run_input:
+            sdk_input = run_input["input"]
+            previous_response_id = run_input.get("previous_response_id")
+            if not policy.responses and previous_response_id is not None:
                 # A saved Responses callback can outlive the worker's defaults.
                 # Check this run without enabling storage for future local turns.
                 with failure_stage(Stage.VALIDATE_POLICY):
@@ -246,18 +255,25 @@ class _AgentRuntime[TContext]:
                     policy.validate(self.agent)
             # A repeated pair may be a correction. Observe the local replay
             # before SDK normalization without changing the model input.
-            if "previous_response_id" not in run_input and (scope := current_request()):
-                scope.reused_tool_call_id_count = _count_reused_tool_call_ids(
-                    run_input["input"]
-                )
-            with failure_stage(Stage.RUN_AGENT), sdk_call():
-                result = Runner.run_streamed(
-                    self.agent,
-                    context=context,
-                    run_config=self.run_config,
-                    hooks=policy,
-                    **run_input,
-                )
+            if previous_response_id is None and (scope := current_request()):
+                scope.reused_tool_call_id_count = _count_reused_tool_call_ids(sdk_input)
+
+        # run_streamed creates the SDK task here. It inherits the deadline.
+        # Reset the caller's context before any browser event can be yielded.
+        budget = self.rate_limit_retry_budget_seconds
+        with (
+            failure_stage(Stage.RUN_AGENT),
+            sdk_call(),
+            rate_limit_retry_budget(budget) if budget is not None else nullcontext(),
+        ):
+            result = Runner.run_streamed(
+                self.agent,
+                input=sdk_input,
+                context=run_context,
+                previous_response_id=previous_response_id,
+                run_config=self.run_config,
+                hooks=policy,
+            )
 
         pending_reply: AssistantMessageItem | None = None
         async with aclosing(

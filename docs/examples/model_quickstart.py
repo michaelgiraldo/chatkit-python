@@ -39,7 +39,10 @@ def create_app(
                 model=OpenAIResponsesModel(model_id, provider),
             )
             app.state.server = Server(
-                agent, store=store, run_config=RunConfig(tracing_disabled=True)
+                agent,
+                store=store,
+                run_config=RunConfig(tracing_disabled=True),
+                rate_limit_retry_budget_seconds=5,
             )
             yield
 

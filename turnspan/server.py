@@ -283,6 +283,7 @@ class Server[TContext = Any]:
         *,
         store: ThreadStore[TContext],
         run_config: RunConfig | None = None,
+        rate_limit_retry_budget_seconds: float | None = None,
         delivery: Literal["streaming", "reviewed_text"] = "streaming",
         memory: Literal["local", "responses"] = "local",
         max_exchanges: int | None = None,
@@ -308,10 +309,13 @@ class Server[TContext = Any]:
         The agent owns inference and tools. The store owns the authorized thread,
         its private model history and durable continuations. A user-message
         preparer can decline input before acceptance or inference.
+        Set rate_limit_retry_budget_seconds to bound OpenAI HTTP 429 retry
+        waits within one agent run. It does not time out an active request.
         """
         self._runtime = _AgentRuntime(
             agent=agent,
             run_config=run_config,
+            rate_limit_retry_budget_seconds=rate_limit_retry_budget_seconds,
             delivery=delivery,
             memory=memory,
             max_exchanges=max_exchanges,

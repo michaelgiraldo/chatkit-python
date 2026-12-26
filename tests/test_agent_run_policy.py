@@ -1,13 +1,25 @@
 """Exercise SDK run boundaries with the real runner and synthetic models."""
 
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Literal
 
+import httpx2
 import pytest
-from agents import Agent, ModelSettings, RunConfig, RunInputQueue
-from agents.testing import ModelStep, ScriptedModel, assistant_message
+from agents import (
+    Agent,
+    ModelSettings,
+    OpenAIResponsesModel,
+    RunConfig,
+    RunInputQueue,
+    Usage,
+)
+from agents.testing import ModelStep, ScriptedModel, assistant_message, function_call
+from openai.lib import rate_limit_retry_budget
 
 from tests._types import RequestContext
+from tests.helpers.provider import mock_client, responses_stream
+from tests.test_approval_handoffs import pause, record
 from tests.test_native_history import OWNER, allow_text, message, run
 from turnspan import Server
 from turnspan.diagnostics import Stage
@@ -99,3 +111,104 @@ def test_persistent_reasoning_requires_a_resumable_worker(
             store=SQLiteThreadStore[RequestContext](tmp_path / "deadline.db"),
             run_config=RunConfig(model_settings=persistent if override else None),
         )
+
+
+@pytest.mark.parametrize("value", [-1, float("nan"), float("inf"), True, "5"])
+def test_invalid_budget_fails_at_setup(tmp_path: Path, value):
+    with pytest.raises(ConfigurationError, match="rate_limit_retry_budget_seconds"):
+        Server(
+            Agent(name="Test"),
+            store=SQLiteThreadStore[RequestContext](tmp_path / "budget.db"),
+            rate_limit_retry_budget_seconds=value,
+        )
+
+
+@pytest.mark.parametrize(
+    ("status", "budget", "outer", "succeeds"),
+    [
+        (429, None, None, True),
+        (429, 5, None, True),
+        (429, 0, None, False),
+        (429, 5, 0, False),
+        (503, 0, None, True),
+    ],
+)
+async def test_retry_budget_only_limits_openai_rate_limits(
+    tmp_path: Path,
+    status: int,
+    budget: float | None,
+    outer: float | None,
+    succeeds: bool,
+):
+    attempts = []
+
+    def provider(request):
+        attempts.append(request.url.path)
+        if len(attempts) == 1:
+            return httpx2.Response(
+                status,
+                json={"error": {"message": "wait"}},
+                headers={"Retry-After": "0.01"},
+            )
+        return httpx2.Response(
+            200, text=responses_stream(1), headers={"Content-Type": "text/event-stream"}
+        )
+
+    outcomes = []
+    async with mock_client(provider).with_options(max_retries=1) as client:
+        server = Server(
+            Agent(name="Test", model=OpenAIResponsesModel("gpt-6-luna", client)),
+            store=SQLiteThreadStore[RequestContext](tmp_path / "budget.db"),
+            run_config=RunConfig(tracing_disabled=True),
+            rate_limit_retry_budget_seconds=budget,
+            on_request_finished=outcomes.append,
+        )
+        with rate_limit_retry_budget(outer) if outer is not None else nullcontext():
+            stream = await server.execute(CreateThread(input=message("hello")), OWNER)
+            assert isinstance(stream, StreamingResult)
+            await run(stream, TurnState.COMPLETED if succeeds else TurnState.FAILED)
+    assert len(attempts) == (2 if succeeds else 1)
+    assert outcomes[-1].model_responses == int(succeeds)
+
+
+async def test_model_usage_counts_new_responses_only_across_restart(tmp_path: Path):
+    outcomes = []
+
+    def reopen(step):
+        return Server(
+            Agent(name="Test", model=ScriptedModel([step]), tools=[record]),
+            store=SQLiteThreadStore[RequestContext](tmp_path / "usage.db"),
+            run_config=RunConfig(tracing_disabled=True),
+            on_request_finished=outcomes.append,
+        )
+
+    server = reopen(
+        ModelStep(
+            output=[function_call("record", {}, call_id="record")],
+            usage=Usage(input_tokens=11, output_tokens=5),
+        )
+    )
+    thread, turn = await pause(server)
+    stopped = outcomes[-1]
+    worker = reopen(
+        ModelStep(
+            output=[assistant_message("secret reply")],
+            usage=Usage(input_tokens=17, output_tokens=2),
+        )
+    )
+    (review,) = await worker.pending_reviews(
+        thread, turn, OWNER, summarize=lambda _: "Record"
+    )
+    await run(await worker.resume_approval(thread, turn, {review: True}, OWNER))
+    resumed = outcomes[-1]
+    assert [
+        (o.model_responses, o.input_tokens, o.output_tokens) for o in (stopped, resumed)
+    ] == [(1, 11, 5), (1, 17, 2)]
+    await worker.execute(ReadThread(thread_id=thread), OWNER)
+    read = outcomes[-1].to_dict()
+    assert (read["model_responses"], read["input_tokens"], read["output_tokens"]) == (
+        0,
+        0,
+        0,
+    )
+    assert "secret reply" not in str(outcomes)

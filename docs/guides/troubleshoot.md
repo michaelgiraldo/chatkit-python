@@ -53,6 +53,17 @@ planned wait. The call summary reports actual sends. For example, an HTTP
 429 response with a `Retry-After` delay above 120 seconds can end the call
 with `stop_reason="retry_delay_exceeded"` before any retry is sent.
 
+The model demo sets `Server(..., rate_limit_retry_budget_seconds=5)`.
+The OpenAI client checks HTTP 429 retry waits against a shared deadline
+starting when Turnspan launches the SDK run. Later calls within that run
+have less time left. Each approval resume or browser continuation starts
+a new run. A shorter enclosing OpenAI budget still applies.
+
+Omit the option to inherit the client's policy. Zero disables OpenAI HTTP
+429 retries within the run. This setting leaves in-flight sends, other
+HTTP errors and the separate Agents SDK retry policy alone. Configure
+request timeouts and an overall deadline separately.
+
 For a streaming call, the client can report success before Turnspan reads
 the first event. If that read fails, the turn can still fail. Use Turnspan's
 [`on_request_finished`](#connect-an-application-observer) for the request

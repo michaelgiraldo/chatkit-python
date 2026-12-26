@@ -227,6 +227,9 @@ class RequestOutcome(_Record):
     delivery: Delivery
     http_status: int | None
     reused_tool_call_id_count: int = 0
+    model_responses: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
 
 
 type DiagnosticHandler = Callable[[Diagnostic], None]

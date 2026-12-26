@@ -4,6 +4,7 @@ from collections.abc import Iterator
 
 from agents import (
     Agent,
+    ModelResponse,
     OpenAIChatCompletionsModel,
     RunConfig,
     RunContextWrapper,
@@ -11,7 +12,7 @@ from agents import (
     TResponseInputItem,
 )
 
-from ._request import failure_stage
+from ._request import current_request, failure_stage
 from .diagnostics import Stage
 from .errors import ConfigurationError
 
@@ -102,6 +103,16 @@ class RunPolicy(RunHooks):
             ):
                 return "Filtered or nested handoffs require local model history."
         return None
+
+    async def on_llm_end(
+        self, context: RunContextWrapper, agent: Agent, response: ModelResponse
+    ) -> None:
+        # The SDK context can include usage restored from a previous worker.
+        # Record only this response, without retaining input, output or metadata.
+        if scope := current_request():
+            scope.model_responses += 1
+            scope.input_tokens += response.usage.input_tokens
+            scope.output_tokens += response.usage.output_tokens
 
     async def on_llm_start(
         self,
