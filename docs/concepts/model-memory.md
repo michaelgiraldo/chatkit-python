@@ -52,11 +52,22 @@ original model predecessor in the same transaction. The server resolves
 the selected input before replacing a branch. If another turn wins during
 that check, the retry is rejected. Reload the thread before trying again.
 
-An accepted retry restores the original predecessor and discards later replies,
-even if the new model run fails. A new server instance can continue the
-thread from the same database. When an SDK handoff filter rewrites prior
-context, Turnspan starts replay from the rewritten history. Retrying a message
-from before that handoff restores the earlier context.
+A retry builds a **candidate reply** using the selected message’s original
+model history. The previous answer and later messages remain available on
+reload. The candidate can stream and pause for an approval, a form or a
+browser tool. The store keeps these requests available across restarts.
+
+- **On success**, Turnspan replaces the later messages and their private
+  model exchanges together. Reload to see the new branch.
+- **On failure, cancellation or replacement by another turn**, the previous
+  branch stays available. Discard provisional UI output and reload the
+  thread. An earlier tool may already have acted. Check its result before
+  repeating an operation with external consequences.
+
+An accepted retry still supersedes the previous turn and cancels its pending
+browser call. A failed retry cannot reactivate that call. When an SDK handoff
+filter rewrites prior context, Turnspan starts replay from the rewritten
+history. Retrying a message from before that handoff restores the earlier context.
 
 Each new message starts with the server's configured agent. A handoff chooses
 the specialist for that run. Resuming an approval restores the paused SDK run,

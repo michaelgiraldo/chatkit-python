@@ -63,6 +63,7 @@ CONSUMER_TESTS = (
     "tests/test_reporting_isolation.py",
     "tests/test_request_context.py",
     "tests/test_retry_admission.py",
+    "tests/test_retry_publication.py",
     "tests/test_reviewed_delivery.py",
     "tests/test_server_actions.py",
     "tests/test_server_history.py",

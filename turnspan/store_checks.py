@@ -197,7 +197,18 @@ async def _check_retry[TContext](
         is TurnState.ACCEPTED,
         "A retry must accept its successor and fence stale claims",
     )
+    await _check_item_pagination(peer, thread_id, new_context, [target_id, *later_ids])
     await store.finish_turn(thread_id, turn_id, TurnOutcome.CANCELLED, new_context())
+    await _check_item_pagination(peer, thread_id, new_context, [target_id, *later_ids])
+    _require(
+        await peer.load_item(thread_id, later_ids[-1], new_context()) is not None,
+        "An abandoned retry must preserve direct reads of the old branch",
+    )
+    target = await store.load_retry_target(thread_id, target_id, new_context())
+    turn_id = str(uuid4())
+    await peer.begin_retry(thread_id, turn_id, new_context(), target=target)
+    await store.start_turn(thread_id, turn_id, new_context())
+    await peer.finish_turn(thread_id, turn_id, TurnOutcome.COMPLETED, new_context())
     remaining = await peer.load_thread_items(thread_id, None, 10, "asc", new_context())
     _require(
         remaining.data == [target.message]

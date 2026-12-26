@@ -18,7 +18,7 @@ from uuid import uuid4
 from anyio import CancelScope
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
-from turnspan import _sqlite_execution
+from turnspan import _sqlite_execution, _sqlite_retry
 from turnspan._tasks import settle_task, wait_for_task
 from turnspan.attachments import (
     AttachmentRecord,
@@ -205,6 +205,7 @@ class SQLiteThreadStore[TContext: UserContext](
             if version < 3:
                 self._migrate_transcript(conn)
             _sqlite_execution.create_schema(conn)
+            _sqlite_retry.create_schema(conn)
             conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
 
     @staticmethod
@@ -381,20 +382,32 @@ class SQLiteThreadStore[TContext: UserContext](
             conn.execute("BEGIN")
             scope = (thread_id, context.user_id)
             self._require_running_turn(conn, *scope, turn_id)
+            # Filter before finding a reset or applying the replay limit. The
+            # old suffix is still published while this candidate is running.
+            branch = """WITH branch AS NOT MATERIALIZED (
+                SELECT * FROM model_exchanges WHERE thread_id = ? AND user_id = ?
+                    AND committed = 1 AND NOT EXISTS (
+                        SELECT 1 FROM retry_candidates AS r
+                        WHERE r.thread_id = model_exchanges.thread_id
+                          AND r.user_id = model_exchanges.user_id
+                          AND model_exchanges.sequence > r.parent
+                          AND model_exchanges.sequence <= r.exchange_head
+                    )
+            )"""
             if max_exchanges == 0:
                 row = conn.execute(
-                    """SELECT response_id FROM model_exchanges WHERE thread_id = ?
-                       AND user_id = ? AND committed = 1 ORDER BY sequence DESC LIMIT 1""",
+                    branch
+                    + " SELECT response_id FROM branch ORDER BY sequence DESC LIMIT 1",
                     scope,
                 ).fetchone()
                 return ModelHistory(response_id=row[0] if row else None)
             rows = conn.execute(
-                """SELECT items, response_id FROM model_exchanges WHERE thread_id = ?
-                   AND user_id = ? AND committed = 1 AND sequence >= COALESCE((
-                     SELECT MAX(sequence) FROM model_exchanges WHERE thread_id = ?
-                       AND user_id = ? AND committed = 1 AND resets_history = 1
-                   ), 0) ORDER BY sequence DESC LIMIT ?""",
-                (*scope, *scope, -1 if max_exchanges is None else max_exchanges),
+                branch
+                + """
+                    SELECT items, response_id FROM branch WHERE sequence >= COALESCE((
+                        SELECT MAX(sequence) FROM branch WHERE resets_history = 1
+                    ), 0) ORDER BY sequence DESC LIMIT ?""",
+                (*scope, -1 if max_exchanges is None else max_exchanges),
             ).fetchall()
             return ModelHistory(
                 items=[
@@ -617,6 +630,8 @@ class SQLiteThreadStore[TContext: UserContext](
             ).fetchone()
         # Check the latest status under the same write lock as supersession.
         require_active_thread(self._load_thread(conn, *scope))
+        if not continuing:
+            _sqlite_retry.settle(conn, scope, publish=False)
         conn.execute(
             "DELETE FROM model_exchanges WHERE thread_id = ? AND user_id = ? AND committed = 0",
             scope,
@@ -907,6 +922,10 @@ class SQLiteThreadStore[TContext: UserContext](
                    AND user_id = ? AND turn_id = ? AND committed = 0""",
                 scope,
             )
+        if next_state is not TurnState.WAITING:
+            _sqlite_retry.settle(
+                conn, (thread_id, user_id), publish=next_state is TurnState.COMPLETED
+            )
         self._write_turn_state(conn, scope, next_state)
         return next_state
 
@@ -1117,7 +1136,7 @@ class SQLiteThreadStore[TContext: UserContext](
         if limit < 1:
             raise ValueError("Page limit must be positive")
         with closing(self._create_connection()) as conn, conn:
-            condition = "thread_id = ? AND user_id = ?"
+            condition = f"thread_id = ? AND user_id = ? AND {_sqlite_retry.PAGE_ITEM}"
             params: list[str | int | None] = [thread_id, context.user_id]
             if not include_hidden:
                 condition += """
@@ -1242,6 +1261,7 @@ class SQLiteThreadStore[TContext: UserContext](
         if item.thread_id != thread_id:
             raise ValueError("Item must belong to the requested thread")
         scope = (thread_id, user_id)
+        _sqlite_retry.require_writable(conn, scope, turn_id)
         if self._callback_status(conn, *scope, item.id) is not None:
             raise ConflictError("The client tool callback ID is already reserved")
         conn.execute(
@@ -1277,7 +1297,7 @@ class SQLiteThreadStore[TContext: UserContext](
             conn.execute("BEGIN IMMEDIATE")
             scope = (thread_id, context.user_id)
             self._require_running_turn(conn, *scope, invocation.turn_id)
-            self._insert_item(conn, *scope, item)
+            self._insert_item(conn, *scope, item, turn_id=invocation.turn_id)
             try:
                 conn.execute(
                     """INSERT INTO client_tool_callbacks
@@ -1326,6 +1346,7 @@ class SQLiteThreadStore[TContext: UserContext](
             scope = (thread_id, context.user_id)
             self._require_running_turn(conn, *scope, turn_id)
             self._require_thread(conn, *scope)
+            _sqlite_retry.require_writable(conn, scope, turn_id, item.id)
             current = conn.execute(
                 """SELECT json_extract(data, '$.item.type'), json_extract(data, '$.form_turn_id'),
                     json_extract(data, '$.form_successor_id') FROM items
@@ -1618,7 +1639,8 @@ class SQLiteThreadStore[TContext: UserContext](
         scope = (thread_id, user_id)
         row = conn.execute(
             """SELECT data, position FROM items
-               WHERE id = ? AND thread_id = ? AND user_id = ?""",
+               WHERE id = ? AND thread_id = ? AND user_id = ? AND """
+            + _sqlite_retry.READABLE_ITEM,
             (item_id, *scope),
         ).fetchone()
         if row is None:
@@ -1672,18 +1694,7 @@ class SQLiteThreadStore[TContext: UserContext](
                     "The conversation changed while preparing the retry."
                 )
             self._set_current_turn(conn, *scope, turn_id)
-            # Messages from schema 1 predate private model history.
-            conn.execute(
-                """DELETE FROM model_exchanges WHERE thread_id = ? AND user_id = ?
-                   AND sequence > COALESCE((SELECT parent_sequence FROM model_message_parents
-                                             WHERE message_id = ?), 0)""",
-                (*scope, target.message.id),
-            )
-            conn.execute(
-                """DELETE FROM items
-                WHERE thread_id = ? AND user_id = ? AND position > ?""",
-                (*scope, position),
-            )
+            _sqlite_retry.stage(conn, scope, target.message.id, position)
 
     @staticmethod
     def _require_thread(conn: sqlite3.Connection, thread_id: str, user_id: str) -> None:
@@ -1698,7 +1709,8 @@ class SQLiteThreadStore[TContext: UserContext](
         conn: sqlite3.Connection, thread_id: str, user_id: str, item_id: str
     ) -> _ItemData:
         row = conn.execute(
-            "SELECT data FROM items WHERE id = ? AND thread_id = ? AND user_id = ?",
+            "SELECT data FROM items WHERE id = ? AND thread_id = ? AND user_id = ? AND "
+            + _sqlite_retry.READABLE_ITEM,
             (item_id, thread_id, user_id),
         ).fetchone()
         if row is None:
@@ -1733,6 +1745,9 @@ class SQLiteThreadStore[TContext: UserContext](
                 require_active_thread(
                     self._load_thread(conn, thread_id, context.user_id)
                 )
+            _sqlite_retry.require_writable(
+                conn, (thread_id, context.user_id), turn_id, item_id
+            )
             record = self._load_item_data(conn, thread_id, context.user_id, item_id)
             if (
                 not isinstance(record.item, WidgetItem)
@@ -1790,6 +1805,9 @@ class SQLiteThreadStore[TContext: UserContext](
             conn.execute("BEGIN IMMEDIATE")
             self._require_running_turn(conn, thread_id, context.user_id, turn_id)
             for item_id in item_ids:
+                _sqlite_retry.require_writable(
+                    conn, (thread_id, context.user_id), turn_id, item_id
+                )
                 self._cancel_pending_callbacks(
                     conn, thread_id, context.user_id, item_id
                 )

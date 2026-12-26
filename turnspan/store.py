@@ -197,8 +197,9 @@ class ThreadStore[TContext = Any](ABC):
     ) -> ModelHistory:
         """Read the committed parent exchanges for this scoped running turn.
 
-        A zero limit returns only the last stored Responses ID. A retry must
-        restore the original message's parent before the successor can start.
+        A zero limit returns only the last stored Responses ID. A retry and its
+        continuations see the selected message's original predecessor. Apply
+        the branch boundary before history resets or exchange limits.
         """
         raise UnsupportedOperationError("Native model history is unavailable.")
 
@@ -521,9 +522,12 @@ class ThreadStore[TContext = Any](ABC):
         Recheck the scoped message, attachment bindings and branch in the write
         transaction. Reject stale targets with ConflictError and inaccessible
         records with NotFoundError, leaving the thread unchanged. On success,
-        atomically fence the old turn, cancel pending callbacks, restore the
-        selected message's model parent, hide every later item and accept the
-        new turn. Preserve the selected message and cancelled callback status.
+        atomically fence the old turn, cancel pending callbacks and stage a
+        replacement branch. Preserve the current transcript and model history
+        until the replacement completes. Carry the candidate through approval,
+        form and browser waits. Publish both histories in the same completion
+        transaction. Discard provisional items and exchanges on abandonment,
+        cancellation, failure or supersession. Never reopen cancelled callbacks.
         """
         raise UnsupportedOperationError("Retry is unavailable.")
 

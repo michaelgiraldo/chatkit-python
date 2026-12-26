@@ -411,8 +411,7 @@ class ThreadStoreContract(ABC):
             await store.load_client_tool_status(thread.id, next_tool.id, context)
             == "cancelled"
         )
-        with pytest.raises(NotFoundError):
-            await store.load_item(thread.id, next_tool.id, context)
+        assert await store.load_item(thread.id, next_tool.id, context) == next_tool
         with pytest.raises(ConflictError):
             await store.register_client_tool_call(
                 thread.id, next_tool, tool_invocation(next_tool, "retry"), context
@@ -422,7 +421,7 @@ class ThreadStoreContract(ABC):
         await store.register_client_tool_call(
             thread.id, third, tool_invocation(third, "retry"), context
         )
-        await store.delete_thread_item(thread.id, third.id, context)
+        await store.delete_thread_item(thread.id, third.id, context, turn_id="retry")
         assert (
             await store.load_client_tool_status(thread.id, third.id, context)
             == "cancelled"
@@ -474,6 +473,14 @@ class ThreadStoreContract(ABC):
                 thread.id, "wrong", ALTERNATIVE_CONTEXT, target=retry
             )
         await self.store.begin_retry(thread.id, "retry", DEFAULT_CONTEXT, target=retry)
+        before = await self.store.load_thread_items(
+            thread.id, None, 10, "asc", DEFAULT_CONTEXT
+        )
+        assert [item.id for item in before.data] == ["d", "b", "a", "c"]
+        await self.store.start_turn(thread.id, "retry", DEFAULT_CONTEXT)
+        await self.store.finish_turn(
+            thread.id, "retry", TurnOutcome.COMPLETED, DEFAULT_CONTEXT
+        )
         surviving_items = await self.store.load_thread_items(
             thread.id,
             None,

@@ -35,6 +35,7 @@ SDK_TESTS = [
     "tests/test_reviewed_delivery.py",
     "tests/test_recovery_policy.py",
     "tests/test_retry_admission.py",
+    "tests/test_retry_publication.py",
 ]
 
 

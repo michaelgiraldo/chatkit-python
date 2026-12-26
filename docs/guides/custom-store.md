@@ -48,7 +48,7 @@ Load the latest thread in the authenticated caller's scope and call
 An unavailable thread raises `NotFoundError`. A locked or closed thread
 raises `ThreadInactiveError`, a subclass of `ConflictError`.
 
-- Check before accepting a turn, truncating a retry, claiming a form,
+- Check before accepting a turn, staging a retry, claiming a form,
   browser callback or approval, and before starting accepted work. Preserve
   pending input and persisted receipts when refusing new work.
 - Add the keyword-only parameter `require_active: bool = False` to
@@ -143,13 +143,25 @@ transaction.
    converter raises an exception. Returning a substitute accepts that input.
 3. `begin_retry(thread_id, turn_id, context, *, target)` checks the revision,
    user and attachment bindings again in the write transaction. Reject stale
-   input with `ConflictError`. Otherwise restore the recorded model predecessor,
-   hide later items from pages and direct reads, cancel the old callback,
-   supersede the old owner and accept the new turn together.
+   input with `ConflictError`. Otherwise stage a candidate, cancel the old
+   callback, supersede the old owner and accept the new turn together.
 
-A successful retry replaces the later branch even if the model subsequently
-fails. Stores with bounded transactions can commit the visibility change
-first and reclaim inactive records separately. Test a retry beyond one batch.
+Keep the published branch readable. Give the candidate the selected message's
+original model predecessor before applying any history reset or exchange
+limit. Hide provisional output from ordinary reads, including cursor lookups.
+Keep form and browser tool requests available for resumption. Carry the
+candidate through approval, form and browser tool continuations.
+
+Commit the replacement, its private history and successful settlement in one
+transaction. On failure, cancellation, abandonment or supersession, discard
+only the candidate. Keep tool receipts separate so discarding a candidate
+cannot repeat an external action. Delete candidate data with its thread.
+
+SQLite reserves the thread's item order for the running retry. An unscoped
+item write or an edit to a published item raises `ConflictError` until the
+retry settles or another turn supersedes it. Other stores can use separate
+branches and a conditional publish. Test a retry beyond one batch and stop
+a second retry before reading its first event.
 
 ## Bind attachments to messages
 
@@ -240,7 +252,7 @@ accepted successor. Only `start_turn` grants permission to execute it.
 
 Assign each item a stable position when the store first accepts it. Record
 the model predecessor for a user message in the same transaction. Use that
-position for history pages, cursor lookups and retry truncation. Edits keep
+position for history pages, cursor lookups and retry boundaries. Edits keep
 their position. Keep `created_at` for display.
 
 A slow input check can let a later message finish first. Test that ordering
