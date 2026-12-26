@@ -105,6 +105,27 @@ payloads, attachment content and tool results as untrusted input. Keep
 instructions separate from those values. Check permission to perform each
 action before the tool runs, including when [resuming a review](tool-approvals.md).
 
+### Test replacement across workers
+
+Run two server instances against the same store. Delay one model response,
+then replace its turn from the second instance. Let the first response
+request a local tool. The old tool should never start. Repeat with thread
+deletion and a paused approval. Run the [store checks](../api/turnspan/store_checks.md)
+to verify that the adapter distinguishes a running owner from a settled one.
+
+Turnspan checks the [running turn](custom-store.md#admit-a-turn-and-commit-its-reply)
+before each model or local tool call made through its Agents SDK run hooks,
+including handoffs and approved tool calls. It checks the restored turn
+before launching a resumed run. A store outage stops dispatch.
+
+This check cannot revoke an operation already dispatched. A provider can
+run hosted tools within a model request. A child launched with
+`Agent.as_tool()` uses its own run hooks. Application callbacks and
+provider retries can also run independently of these checks. Protect
+external changes at the destination. Verify authority as close as possible
+to the write, deduplicate repeated operations and check the outcome of an
+interrupted request before retrying it.
+
 ### Authenticate your ChatKit endpoint
 
 [Authenticate each request](http-delivery.md#authenticate-your-chatkit-endpoint)

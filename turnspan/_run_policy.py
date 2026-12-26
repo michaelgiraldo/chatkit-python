@@ -1,20 +1,25 @@
-"""Check execution, delivery and provider-managed history before an agent sends a model request."""
+"""Validate agent configuration and authorize work inside one SDK run."""
 
 from collections.abc import Iterator
+from dataclasses import dataclass
 
 from agents import (
     Agent,
+    AgentsException,
     ModelResponse,
     OpenAIChatCompletionsModel,
     RunConfig,
     RunContextWrapper,
     RunHooks,
+    Tool,
     TResponseInputItem,
 )
 
-from ._request import current_request, failure_stage
+from ._request import current_request, failure_stage, storage_stage
+from .agents import AgentContext
 from .diagnostics import Stage
 from .errors import ConfigurationError
+from .store import ThreadStore
 
 
 def _declared_agents(root: Agent) -> Iterator[Agent]:
@@ -49,12 +54,12 @@ def validate_reviewed_text(root: Agent, config: RunConfig | None) -> None:
     )
 
 
-class RunPolicy(RunHooks):
+@dataclass(frozen=True, slots=True)
+class RunPolicy:
     """Apply the same rules to static agents and runtime handoff targets."""
 
-    def __init__(self, config: RunConfig, *, responses: bool):
-        self.config = config
-        self.responses = responses
+    config: RunConfig
+    responses: bool
 
     def validate(self, root: Agent) -> None:
         """Inspect declared agents without invoking dynamic handoff callbacks."""
@@ -77,10 +82,10 @@ class RunPolicy(RunHooks):
                 "Filtered handoff guardrails require local model history."
             )
         for agent in _declared_agents(root):
-            if reason := self._incompatible_setting(agent):
+            if reason := self.incompatible_setting(agent):
                 raise ConfigurationError(reason)
 
-    def _incompatible_setting(self, agent: Agent) -> str | None:
+    def incompatible_setting(self, agent: Agent) -> str | None:
         reasoning = agent.model_settings.resolve(self.config.model_settings).reasoning
         if reasoning and reasoning.experimental and reasoning.experimental.persistent:
             return "Persistent reasoning requires a worker that can resume provider checkpoints."
@@ -104,6 +109,41 @@ class RunPolicy(RunHooks):
                 return "Filtered or nested handoffs require local model history."
         return None
 
+
+class DispatchDenied(AgentsException):
+    """Carry the ownership failure through SDK tool dispatch without disclosing it."""
+
+    def __init__(self, error: Exception):
+        super().__init__("The turn could not authorize this operation.")
+        self.error = error
+
+
+@dataclass(frozen=True, slots=True, repr=False, eq=False)
+class ExecutionHooks[TContext](RunHooks[AgentContext[TContext]]):
+    """Bind the admitted owner to exactly one run, including SDK handoffs."""
+
+    policy: RunPolicy
+    store: ThreadStore[TContext]
+    thread_id: str
+    turn_id: str
+    request_context: TContext
+
+    async def require_running(self) -> None:
+        try:
+            with storage_stage(Stage.CHECK_TURN_OWNERSHIP):
+                await self.store.require_running_turn(
+                    self.thread_id, self.turn_id, self.request_context
+                )
+        except Exception as error:
+            # SDK 0.30 wraps raw tool-hook errors in UserError, including their
+            # message. Preserve our stage and silent supersession semantics.
+            raise DispatchDenied(error) from None
+
+    async def on_tool_start(
+        self, context: RunContextWrapper, agent: Agent, tool: Tool
+    ) -> None:
+        await self.require_running()
+
     async def on_llm_end(
         self, context: RunContextWrapper, agent: Agent, response: ModelResponse
     ) -> None:
@@ -121,8 +161,9 @@ class RunPolicy(RunHooks):
         system_prompt: str | None,
         input_items: list[TResponseInputItem],
     ) -> None:
+        await self.require_running()
         # A custom handoff chooses its target at runtime. Check it before its
         # first model request, even on a thread with no provider parent yet.
-        if reason := self._incompatible_setting(agent):
+        if reason := self.policy.incompatible_setting(agent):
             with failure_stage(Stage.VALIDATE_POLICY):
                 raise ConfigurationError(reason)

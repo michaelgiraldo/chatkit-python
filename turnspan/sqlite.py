@@ -128,6 +128,10 @@ async def _run_sqlite[T](
                             name="chatkit-sqlite-abandon-turn",
                         )
                     )
+            except TurnSupersededError:
+                # Parallel SDK tools can lose the same turn. Cancelling the
+                # remaining reads after the first denial is normal.
+                pass
             except Exception as error:
                 log_failure(
                     Stage.SETTLE_CANCELLED_SQLITE_WORK, error, level=logging.WARNING

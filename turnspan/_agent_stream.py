@@ -34,6 +34,7 @@ from ._approval_inputs import ApprovalInputs
 from ._openai_continuation import capture_continuation
 from ._recovery import PublicStreamFailure, ReportedFailure
 from ._request import failure_stage
+from ._run_policy import DispatchDenied
 from ._stream import _close_stream
 from ._tasks import settle_task
 from ._web_search import _WebSearchProgress
@@ -147,6 +148,8 @@ def sdk_call(*, stream: RunResultStreaming | None = None) -> Iterator[None]:
         yield
     except StopAsyncIteration:
         raise
+    except DispatchDenied as denial:
+        raise denial.error from None
     except Exception as error:
         stage = _sdk_failure_stage(error, stream)
         if stage is None:

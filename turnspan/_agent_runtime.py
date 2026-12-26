@@ -31,7 +31,7 @@ from ._openai_continuation import (
     prepare_client_tool_run,
 )
 from ._request import current_request, failure_stage
-from ._run_policy import RunPolicy, validate_reviewed_text
+from ._run_policy import ExecutionHooks, RunPolicy, validate_reviewed_text
 from .agent_input import InputConverter
 from .agents import AgentContext, ResponseStreamConverter
 from .diagnostics import Stage
@@ -258,6 +258,13 @@ class _AgentRuntime[TContext]:
             if previous_response_id is None and (scope := current_request()):
                 scope.reused_tool_call_id_count = _count_reused_tool_call_ids(sdk_input)
 
+        hooks = ExecutionHooks(policy, store, turn.thread.id, turn.id, turn.context)
+        if isinstance(turn.input, ApprovalTurn):
+            # A restored run can resume a nested agent directly, without an
+            # initial model request or a second outer tool-start callback.
+            with sdk_call():
+                await hooks.require_running()
+
         # run_streamed creates the SDK task here. It inherits the deadline.
         # Reset the caller's context before any browser event can be yielded.
         budget = self.rate_limit_retry_budget_seconds
@@ -272,7 +279,7 @@ class _AgentRuntime[TContext]:
                 context=run_context,
                 previous_response_id=previous_response_id,
                 run_config=self.run_config,
-                hooks=policy,
+                hooks=hooks,
             )
 
         pending_reply: AssistantMessageItem | None = None
