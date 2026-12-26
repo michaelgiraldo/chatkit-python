@@ -29,6 +29,7 @@ MANIFEST_NAME = "turnspan-release.json"
 NOTES_NAME = "turnspan-release-notes.md"
 APP_EXTRAS = "fastapi,sqlite"
 CONSUMER_TESTS = (
+    "tests/test_action_handoffs.py",
     "tests/test_admission_diagnostics.py",
     "tests/test_agent_approvals.py",
     "tests/test_agent_failure_attribution.py",

@@ -19,16 +19,14 @@ from agents.testing import ModelStep, ScriptedModel, assistant_message, function
 from agents.tool_context import ToolContext
 
 from tests._types import RequestContext
-from tests.helpers.mock_store import seed_thread
 from tests.test_native_history import OWNER, allow_text, message, run
-from turnspan.actions import IncomingAction
 from turnspan.agents import AgentContext
 from turnspan.events import ClientEffectEvent, ProgressUpdateEvent
-from turnspan.models import AssistantMessageItem, ThreadMetadata
-from turnspan.operations import AddUserMessage, CreateThread, StreamWidgetAction
+from turnspan.models import AssistantMessageItem
+from turnspan.operations import AddUserMessage, CreateThread
 from turnspan.server import Server, StreamingResult
 from turnspan.sqlite import SQLiteThreadStore
-from turnspan.turns import RunAgent, TextReply, TurnOutcome, TurnState
+from turnspan.turns import TurnOutcome, TurnState
 
 
 @pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
@@ -327,47 +325,6 @@ async def test_atomic_reply_rolls_back_if_settling_fails(
         assert db.execute("SELECT COUNT(*) FROM model_exchanges").fetchone() == (0,)
     items = await store.load_thread_items(stream.thread_id, None, 10, "asc", OWNER)
     assert [i.type for i in items.data] == ["user_message"]
-
-
-async def test_embedded_agent_can_finish_before_the_widget_action(tmp_path: Path):
-    from datetime import UTC, datetime
-
-    model = ScriptedModel([
-        [assistant_message("Model answer.")],
-        [assistant_message("Next.")],
-    ])
-    store = SQLiteThreadStore[RequestContext](tmp_path / "action.db")
-    thread = ThreadMetadata(id="thread", created_at=datetime.now(UTC))
-    await seed_thread(store, thread, OWNER)
-
-    async def action(_turn):
-        yield RunAgent("Model input.")
-        yield TextReply("App follow-up.")
-
-    server = Server(
-        Agent(name="Agent", model=model),
-        store=store,
-        stream_actions={"ask": action},
-        run_config=RunConfig(tracing_disabled=True),
-    )
-    stream = await server.execute(
-        StreamWidgetAction(thread_id=thread.id, action=IncomingAction(type="ask")),
-        OWNER,
-    )
-    assert isinstance(stream, StreamingResult)
-    replies = [
-        e.item.content[0].text
-        for e in await run(stream)
-        if e.type == "thread.item.done" and isinstance(e.item, AssistantMessageItem)
-    ]
-    assert replies == ["Model answer.", "App follow-up."]
-    follow = await server.execute(
-        AddUserMessage(thread_id=thread.id, input=message("Next?")), OWNER
-    )
-    assert isinstance(follow, StreamingResult)
-    await run(follow)
-    private = json.dumps(model.calls[1].input)
-    assert "Model answer." in private and "App follow-up." not in private
 
 
 @pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])

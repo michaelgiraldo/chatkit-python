@@ -407,9 +407,7 @@ async def _check_model_memory[TContext](
         content=[AssistantMessageContent(text="Saved reply")],
     )
     final = ModelHistory(items=[{"role": "assistant", "content": "Saved reply"}])
-    await store.commit_model_reply(
-        thread_id, reader, reply, final, context, finish_turn=True
-    )
+    await store.commit_model_reply(thread_id, reader, reply, final, context)
     _require(
         await peer.load_turn_state(thread_id, reader, context) is TurnState.COMPLETED
         and await peer.load_item(thread_id, reply.id, context) == reply,

@@ -440,8 +440,6 @@ class SQLiteThreadStore[TContext: UserContext](
         item: AssistantMessageItem,
         exchange: ModelHistory,
         context: TContext,
-        *,
-        finish_turn: bool,
     ) -> None:
         with closing(self._create_connection()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -449,8 +447,7 @@ class SQLiteThreadStore[TContext: UserContext](
             self._require_running_turn(conn, *scope)
             self._insert_item(conn, thread_id, context.user_id, item, turn_id=turn_id)
             self._insert_model_exchange(conn, scope, exchange, committed=True)
-            if finish_turn:
-                self._finish_turn_in_transaction(conn, scope, TurnOutcome.COMPLETED)
+            self._finish_turn_in_transaction(conn, scope, TurnOutcome.COMPLETED)
 
     @staticmethod
     def _load_thread(

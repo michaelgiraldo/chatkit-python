@@ -9,6 +9,7 @@ from importlib.metadata import distribution
 from pathlib import Path
 
 SDK_TESTS = [
+    "tests/test_action_handoffs.py",
     "tests/test_agent_approvals.py",
     "tests/test_agent_failure_attribution.py",
     "tests/test_agent_run_policy.py",

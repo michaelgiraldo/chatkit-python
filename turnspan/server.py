@@ -125,7 +125,9 @@ from .turns import (
 DEFAULT_PAGE_SIZE = 20
 
 
-type StreamAction[TContext] = Callable[[Turn[TContext]], AsyncIterator[ActionResult]]
+type StreamAction[TContext] = Callable[
+    [Turn[TContext]], AsyncIterator[ActionResult] | Awaitable[RunAgent]
+]
 type UserMessagePreparer[TContext] = Callable[
     [ThreadMetadata, UserMessageItem, TContext], Awaitable[UserMessageItem]
 ]
@@ -397,9 +399,28 @@ class Server[TContext = Any]:
     async def _action_events(self, turn: Turn[TContext]) -> AsyncIterator[_RunEvent]:
         assert isinstance(turn.input, WidgetActionTurn)
         handler = self._stream_actions[turn.input.action.type]
-        ran_agent = False
         with failure_stage(Stage.STREAM_WIDGET_ACTION), public_stream_errors():
             actions = handler(turn)
+
+        if isinstance(actions, Awaitable):
+            with failure_stage(Stage.STREAM_WIDGET_ACTION), public_stream_errors():
+                command = await actions
+                if not isinstance(command, RunAgent):
+                    raise TypeError("An async action must return RunAgent.")
+            # No application generator may remain suspended across an SDK pause.
+            for update in command.before:
+                yield update
+            prompt = Turn(
+                turn.thread,
+                ActionPromptTurn(command.text),
+                turn.context,
+                turn.id,
+            )
+            async with _closing_stream(self._run_agent(prompt)) as output:
+                async for event in output:
+                    yield event
+            return
+
         async with _closing_stream(actions) as results:
             while True:
                 with failure_stage(Stage.STREAM_WIDGET_ACTION), public_stream_errors():
@@ -407,25 +428,11 @@ class Server[TContext = Any]:
                         result = await anext(results)
                     except StopAsyncIteration:
                         break
-                if not isinstance(result, ActionResult):
-                    raise TypeError("Widget actions must yield an ActionResult.")
-                if isinstance(result, RunAgent):
-                    if ran_agent:
-                        raise InvalidOperationError(
-                            "A widget action can start one agent run."
+                    if not isinstance(result, ActionResult):
+                        raise TypeError(
+                            "Yield an ActionResult or return RunAgent from an async function."
                         )
-                    ran_agent = True
-                    prompt = Turn(
-                        turn.thread,
-                        ActionPromptTurn(result.text),
-                        turn.context,
-                        turn.id,
-                    )
-                    async with _closing_stream(self._run_agent(prompt)) as output:
-                        async for event in output:
-                            yield event
-                else:
-                    yield result
+                yield result
 
     async def _response_events(
         self, turn: Turn[TContext]

@@ -327,11 +327,7 @@ class _AgentRuntime[TContext]:
                 yield event
         exchange = native_exchange(result, boundary, self.memory)
         if pending_reply is not None:
-            yield _CompletedModelReply(
-                pending_reply,
-                exchange,
-                finish_turn=not isinstance(turn.input, ActionPromptTurn),
-            )
+            yield _CompletedModelReply(pending_reply, exchange)
             return
         with failure_stage(Stage.STAGE_MODEL_EXCHANGE):
             await store.stage_model_exchange(

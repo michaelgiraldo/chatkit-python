@@ -221,14 +221,11 @@ class ThreadStore[TContext = Any](ABC):
         item: AssistantMessageItem,
         exchange: ModelHistory,
         context: TContext,
-        *,
-        finish_turn: bool,
     ) -> None:
         """Atomically persist a completed native reply and its private model exchange.
 
-        Require the scoped current running turn. Settle it in the same transaction
-        when requested. A widget action can keep its turn open for further work
-        after its embedded agent has produced a complete reply.
+        Require the scoped current running turn. Always complete that turn in the
+        same transaction, including a run requested by a widget action.
         """
         raise UnsupportedOperationError("Atomic native replies are unavailable.")
 

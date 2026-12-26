@@ -50,13 +50,6 @@ class ShowForm:
 
 
 @dataclass(frozen=True, slots=True)
-class RunAgent:
-    """Start one agent run with input supplied by an authorized widget action."""
-
-    text: str
-
-
-@dataclass(frozen=True, slots=True)
 class ShowWidget:
     """Save and show a new widget in the turn's thread."""
 
@@ -190,7 +183,6 @@ class _CompletedModelReply:
 
     item: AssistantMessageItem
     exchange: ModelHistory = field(repr=False)
-    finish_turn: bool
 
 
 type _ExecutionEvent = (
@@ -201,17 +193,36 @@ type _ExecutionEvent = (
     | _SavedWidget
     | _CompletedModelReply
 )
-ActionResult = (
+ActionUpdate = (
     TextReply
     | ShowWidget
     | ReplaceWidget
-    | ShowForm
-    | RunAgent
     | ProgressUpdateEvent
     | ClientEffectEvent
     | ThreadUpdatedEvent
 )
-type _RunEvent = _ExecutionEvent | TextReply | ShowWidget | ReplaceWidget | ShowForm
+ActionResult = ActionUpdate | ShowForm
+type _RunEvent = _ExecutionEvent | ActionResult
+
+
+@dataclass(frozen=True, slots=True)
+class RunAgent:
+    """Return from an async widget handler to transfer the turn to the agent.
+
+    Turnspan emits the optional app updates in order before starting the run.
+    A form requests its own continuation and cannot precede an agent command.
+    """
+
+    text: str = field(repr=False)
+    before: tuple[ActionUpdate, ...] = field(default=(), kw_only=True, repr=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.text, str) or not self.text.strip():
+            raise ValueError("RunAgent requires a non-empty prompt.")
+        if not isinstance(self.before, tuple) or not all(
+            isinstance(update, ActionUpdate) for update in self.before
+        ):
+            raise TypeError("RunAgent.before must be a tuple of action updates.")
 
 
 @dataclass(frozen=True, slots=True)
