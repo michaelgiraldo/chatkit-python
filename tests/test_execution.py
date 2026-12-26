@@ -3,12 +3,15 @@
 from pathlib import Path
 
 import pytest
+from agents import Agent
 
 from tests._types import RequestContext
 from tests.helpers.storage_contract import make_thread, tool_invocation
 from tests.test_approval_store import CHECKPOINT, OWNER
-from turnspan.errors import ConflictError
+from turnspan.errors import ConflictError, NotFoundError
+from turnspan.execution import NextStep, WaitReason
 from turnspan.models import ClientToolCallItem, StructuredInputItem
+from turnspan.server import Server
 from turnspan.sqlite import SQLiteThreadStore
 from turnspan.turns import TurnOutcome, TurnState
 
@@ -51,6 +54,8 @@ async def test_old_form_cannot_displace_wait(tmp_path: Path, wait: str):
         )
 
     peer = SQLiteThreadStore[RequestContext](path)
+    waiting = await peer.execution_status(tid, "next", OWNER)
+    assert waiting.wait is WaitReason(wait) and waiting.next_step is NextStep.ANSWER
     with pytest.raises(ConflictError):
         await peer.claim_pending_item(
             tid,
@@ -76,3 +81,75 @@ async def test_old_form_cannot_displace_wait(tmp_path: Path, wait: str):
             )
             == "reply"
         )
+    if wait == "approval":
+        await peer.claim_approval(
+            tid,
+            "next",
+            {"example-review": True},
+            OWNER,
+            next_turn_id="reply",
+            expected_checkpoint=CHECKPOINT,
+        )
+    elif wait == "client_tool":
+        await peer.claim_client_tool(tid, "tool", {}, OWNER, next_turn_id="reply")
+    prior = await store.execution_status(tid, "next", OWNER)
+    current_status = await store.execution_status(tid, "reply", OWNER)
+    assert (
+        not prior.current and prior.wait is None and prior.next_step is NextStep.RELOAD
+    )
+    assert current_status.execution_id == prior.execution_id == "next"
+    assert current_status.revision == 1 and current_status.next_step is NextStep.OPEN
+    assert current_status.started_at is None
+
+
+async def test_recover_only_a_current_lost_attempt(tmp_path: Path):
+    path = tmp_path / "worker.db"
+    store = SQLiteThreadStore[RequestContext](path)
+    thread = make_thread()
+    tid = thread.id
+    await store.begin_turn(tid, "start", OWNER, create_thread=thread)
+    await store.start_turn(tid, "start", OWNER)
+    await store.pause_for_approval(tid, "start", CHECKPOINT, OWNER)
+    await store.claim_approval(
+        tid,
+        "start",
+        {"example-review": True},
+        OWNER,
+        next_turn_id="worker",
+        expected_checkpoint=CHECKPOINT,
+    )
+    server = Server(Agent(name="test"), store=SQLiteThreadStore[RequestContext](path))
+    with pytest.raises(ConflictError):
+        await server.interrupt_execution(tid, "worker", OWNER)
+    await store.start_turn(tid, "worker", OWNER)
+    lost = await server.execution_status(tid, "worker", OWNER)
+    assert lost.started_at is not None and lost.next_step is NextStep.OBSERVE
+    other = RequestContext(user_id="other")
+    with pytest.raises(NotFoundError):
+        await server.execution_status(tid, "worker", other)
+    with pytest.raises(ConflictError):
+        await server.interrupt_execution(tid, "worker", other)
+    with pytest.raises(ConflictError):
+        await server.interrupt_execution(tid, "start", OWNER)
+    failed = await server.interrupt_execution(tid, "worker", OWNER)
+    assert failed.state is TurnState.FAILED and failed.next_step is NextStep.VERIFY
+    with pytest.raises(ConflictError):
+        await store.require_running_turn(tid, "worker", OWNER)
+    with pytest.raises(ConflictError):
+        await server.interrupt_execution(tid, "worker", OWNER)
+    assert (
+        await store.finish_turn(tid, "worker", TurnOutcome.COMPLETED, OWNER)
+        is TurnState.FAILED
+    )
+    replay = await store.claim_approval(
+        tid,
+        "start",
+        {"example-review": True},
+        OWNER,
+        next_turn_id="duplicate",
+        expected_checkpoint=None,
+    )
+    assert replay.turn_id == "worker" and replay.state is TurnState.FAILED
+    await store.delete_thread(tid, OWNER)
+    with pytest.raises(NotFoundError):
+        await server.execution_status(tid, "worker", OWNER)

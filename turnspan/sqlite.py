@@ -18,6 +18,7 @@ from uuid import uuid4
 from anyio import CancelScope
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
+from turnspan import _sqlite_execution
 from turnspan._tasks import settle_task, wait_for_task
 from turnspan.attachments import (
     AttachmentRecord,
@@ -35,6 +36,7 @@ from turnspan.errors import (
     NotFoundError,
     TurnSupersededError,
 )
+from turnspan.execution import ExecutionStatus, WaitReason
 from turnspan.logger import log_failure
 from turnspan.memory import ModelHistory
 from turnspan.models import (
@@ -148,7 +150,7 @@ def _on_worker[TStore: SQLiteThreadStore[Any], **P, T](
 _ATTACHMENT_RECORD = TypeAdapter[AttachmentRecord](AttachmentRecord)
 _APPROVAL_DECISIONS = TypeAdapter(dict[str, bool])
 _MODEL_ITEMS = TypeAdapter(list[dict[str, JsonValue]])
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 # Bound the extra pagination lookahead row to a SQLite signed integer.
 _SQLITE_MAX_INTEGER = 2**63 - 1
 
@@ -187,7 +189,7 @@ class SQLiteThreadStore[TContext: UserContext](
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             if version == _SCHEMA_VERSION:
                 return
-            if version not in (0, 1, 2):
+            if version not in (0, 1, 2, 3):
                 raise ConfigurationError(
                     f"Unsupported Turnspan SQLite schema version {version}."
                 )
@@ -196,7 +198,9 @@ class SQLiteThreadStore[TContext: UserContext](
                 self._create_schema(conn)
             if version in (0, 1):
                 self._create_memory_schema(conn)
-            self._migrate_transcript(conn)
+            if version < 3:
+                self._migrate_transcript(conn)
+            _sqlite_execution.create_schema(conn)
             conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
 
     @staticmethod
@@ -604,6 +608,12 @@ class SQLiteThreadStore[TContext: UserContext](
         continuing: bool = False,
     ) -> None:
         scope = (thread_id, user_id)
+        parent = None
+        if continuing:
+            (parent,) = conn.execute(
+                """SELECT id FROM thread_turns WHERE thread_id=? AND user_id=? AND is_current=1""",
+                scope,
+            ).fetchone()
         # Check the latest status under the same write lock as supersession.
         require_active_thread(self._load_thread(conn, *scope))
         conn.execute(
@@ -635,6 +645,7 @@ class SQLiteThreadStore[TContext: UserContext](
             )
             if not inserted.rowcount:
                 raise ConflictError("The turn ID is already reserved")
+            _sqlite_execution.admit(conn, (*scope, turn_id), parent)
         self._cancel_pending_callbacks(conn, *scope)
         conn.execute(
             "DELETE FROM approval_checkpoints WHERE thread_id = ? AND user_id = ?",
@@ -699,6 +710,11 @@ class SQLiteThreadStore[TContext: UserContext](
                 raise ConflictError("Only an accepted turn can start")
             require_active_thread(self._load_thread(conn, thread_id, context.user_id))
             self._write_turn_state(conn, scope, TurnState.RUNNING)
+            conn.execute(
+                """UPDATE execution_attempts SET started_at=?
+                WHERE thread_id=? AND user_id=? AND turn_id=?""",
+                (datetime.now(UTC).isoformat(), *scope),
+            )
             self._clear_approval_input(conn, scope)
 
     def _cancel_started_turn(
@@ -720,9 +736,30 @@ class SQLiteThreadStore[TContext: UserContext](
         self, thread_id: str, turn_id: str, context: TContext
     ) -> None:
         with closing(self._create_connection()) as conn:
-            state = self._require_current_turn(conn, thread_id, context.user_id, turn_id)
+            state = self._require_current_turn(
+                conn, thread_id, context.user_id, turn_id
+            )
             if state is not TurnState.RUNNING:
                 raise TurnSupersededError("The turn cannot start more work")
+
+    @_on_worker
+    def execution_status(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> ExecutionStatus:
+        with closing(self._create_connection()) as conn, conn:
+            conn.execute("BEGIN")
+            return _sqlite_execution.status(conn, (thread_id, context.user_id, turn_id))
+
+    @_on_worker
+    def interrupt_execution(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> ExecutionStatus:
+        with closing(self._create_connection()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            scope = (thread_id, context.user_id, turn_id)
+            self._require_running_turn(conn, *scope)
+            self._finish_turn_in_transaction(conn, scope, TurnOutcome.FAILED)
+            return _sqlite_execution.status(conn, scope)
 
     @_on_worker
     def load_turn_state(
@@ -825,19 +862,7 @@ class SQLiteThreadStore[TContext: UserContext](
     def _has_pending_input(
         conn: sqlite3.Connection, scope: tuple[str, str, str]
     ) -> bool:
-        return (
-            conn.execute(
-                """SELECT 1 FROM client_tool_callbacks
-            WHERE thread_id = ? AND user_id = ? AND turn_id = ? AND status = 'pending'
-            UNION ALL
-            SELECT 1 FROM items WHERE thread_id = ? AND user_id = ?
-                AND json_extract(data, '$.form_turn_id') = ?
-                AND json_extract(data, '$.item.status') = 'pending'
-            LIMIT 1""",
-                (*scope, *scope),
-            ).fetchone()
-            is not None
-        )
+        return _sqlite_execution.wait_reason(conn, scope) is not None
 
     @_on_worker
     def pause_for_approval(
@@ -1389,13 +1414,19 @@ class SQLiteThreadStore[TContext: UserContext](
         params = (expected.id, *scope)
         validate_pending_claim(stored.item, expected, replacement)
         invocation = None
+        continuing = isinstance(expected, ClientToolCallItem)
         if isinstance(expected, StructuredInputItem):
             active = conn.execute(
                 """SELECT id FROM thread_turns WHERE thread_id = ? AND user_id = ?
                 AND is_current = 1 AND state IN (?, ?, ?)""",
                 (*scope, TurnState.ACCEPTED, TurnState.RUNNING, TurnState.WAITING),
             ).fetchone()
-            if active is not None and active[0] != stored.form_turn_id:
+            continuing = active is not None
+            if active is not None and (
+                active[0] != stored.form_turn_id
+                or _sqlite_execution.wait_reason(conn, (*scope, active[0]))
+                is not WaitReason.FORM
+            ):
                 raise ConflictError("A newer reply is active on this thread")
         else:
             if next_turn_id is None:
@@ -1435,7 +1466,7 @@ class SQLiteThreadStore[TContext: UserContext](
                 conn,
                 *scope,
                 next_turn_id,
-                continuing=isinstance(expected, ClientToolCallItem),
+                continuing=continuing,
             )
         return invocation
 

@@ -39,6 +39,8 @@ class Operation(StrEnum):
     ACTION_STREAM = "action.stream"
     ACTION_RUN = "action.run"
     ATTACHMENT_REGISTER = "attachment.register"
+    EXECUTION_STATUS = "execution.status"
+    INTERRUPT_EXECUTION = "execution.interrupt"
     REVIEW_LIST = "review.list"
     APPROVE = "review.approve"
     CONTINUE_APPROVAL = "review.continue"
@@ -143,6 +145,7 @@ class Stage(StrEnum):
     REPLACE_WIDGET_IF_CURRENT = "replace_widget_if_current", FailureCode.STORAGE
     PATCH_THREAD = "patch_thread", FailureCode.STORAGE
     START_TURN = "start_turn", FailureCode.STORAGE
+    INTERRUPT_EXECUTION = "interrupt_execution", FailureCode.STORAGE
     RECONCILE_TURN = "reconcile_turn", FailureCode.STORAGE
     CHECK_TURN_OWNERSHIP = "check_turn_ownership", FailureCode.STORAGE
     LOAD_PENDING_CHECKPOINT = "load_pending_checkpoint", FailureCode.STORAGE

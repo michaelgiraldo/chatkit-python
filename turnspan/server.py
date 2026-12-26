@@ -72,6 +72,7 @@ from .events import (
     ThreadStreamEvent,
     ThreadUpdatedEvent,
 )
+from .execution import ExecutionStatus
 from .logger import finish_request, log, log_failure
 from .models import (
     AssistantMessageItem,
@@ -474,6 +475,28 @@ class Server[TContext = Any]:
             ApprovalInputs.capture(
                 self._runtime.agent, self._runtime.run_config
             ).verify_checkpoint(checkpoint, decisions)
+
+    @scoped(Operation.EXECUTION_STATUS)
+    async def execution_status(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> ExecutionStatus:
+        """Inspect one attempt, including after restart or supersession."""
+        with _report_operation_errors(Stage.RECONCILE_TURN, turn_id=turn_id):
+            return await self.store.execution_status(thread_id, turn_id, context)
+
+    @scoped(Operation.INTERRUPT_EXECUTION)
+    async def interrupt_execution(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> ExecutionStatus:
+        """Retire a confirmed lost worker. Never rerun its tools or claim a wait.
+
+        Restrict this operation to authorized recovery code. Independently
+        verify external actions before initiating replacement work.
+        """
+        with _report_operation_errors(Stage.INTERRUPT_EXECUTION, turn_id=turn_id):
+            status = await self.store.interrupt_execution(thread_id, turn_id, context)
+        self._notify_local_responses(thread_id)
+        return status
 
     @scoped(Operation.REVIEW_LIST)
     async def pending_reviews(

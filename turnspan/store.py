@@ -11,6 +11,7 @@ from .errors import (
     ThreadInactiveError,
     UnsupportedOperationError,
 )
+from .execution import ExecutionStatus
 from .memory import ModelHistory
 from .models import (
     AssistantMessageItem,
@@ -301,6 +302,29 @@ class ThreadStore[TContext = Any](ABC):
         more work. A current but settled turn may still deliver its last event.
         """
         pass
+
+    @abstractmethod
+    async def execution_status(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> ExecutionStatus:
+        """Read state, ownership and active wait in one scoped snapshot.
+
+        Use the first turn ID as execution_id. Inherit it and increment revision
+        when claiming a current form, approval or tool result. An older form
+        submitted after completion starts a new execution.
+        """
+        ...
+
+    @abstractmethod
+    async def interrupt_execution(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> ExecutionStatus:
+        """Fail only this caller's current running attempt and preserve its receipts.
+
+        Release staged writes and pending inputs in the same transaction.
+        Reject a changed owner or a settled attempt with ConflictError.
+        """
+        ...
 
     @abstractmethod
     async def load_turn_state(

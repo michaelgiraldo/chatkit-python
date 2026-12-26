@@ -260,7 +260,8 @@ async def main() -> None:
             await resume(store, pending)
 
     with closing(sqlite3.connect(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (3,)
+        expected = 3 if args.phase == "write" else 4
+        assert db.execute("PRAGMA user_version").fetchone() == (expected,)
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
         assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
 

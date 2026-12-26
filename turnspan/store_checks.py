@@ -17,6 +17,7 @@ from .errors import (
     ThreadInactiveError,
     TurnSupersededError,
 )
+from .execution import NextStep, WaitReason
 from .memory import ModelHistory
 from .models import (
     ActiveStatus,
@@ -832,6 +833,13 @@ async def check_approval_store[TContext](
             delivery="streaming",
         )
         await store.pause_for_approval(thread.id, parent, checkpoint, owner)
+        pending = await peer.execution_status(thread.id, parent, new_context())
+        _require(
+            pending.current
+            and pending.wait is WaitReason.APPROVAL
+            and pending.next_step is NextStep.ANSWER,
+            "An active approval must be actionable",
+        )
         _require(
             await peer.load_pending_checkpoint(thread.id, parent, new_context())
             == checkpoint,
@@ -935,6 +943,16 @@ async def check_approval_store[TContext](
             raise AssertionError(
                 "Another owner can read the private approval checkpoint"
             )
+        previous = await peer.execution_status(thread.id, parent, new_context())
+        successor = await peer.execution_status(thread.id, first.turn_id, new_context())
+        _require(
+            not previous.current
+            and previous.wait is None
+            and successor.current
+            and successor.execution_id == previous.execution_id
+            and successor.revision == previous.revision + 1,
+            "Claims must preserve execution identity and retire the previous wait",
+        )
         accepted = await peer.load_accepted_approval(
             thread.id, first.turn_id, new_context()
         )
