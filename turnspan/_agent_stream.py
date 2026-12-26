@@ -420,6 +420,13 @@ async def stream_agent_response(
             except asyncio.CancelledError as error:
                 log_failure(Stage.RUN_AGENT, error, turn_id=turn_id)
                 raise ReportedFailure(error) from None
+        # The iterator also ends normally when a provider pauses inference.
+        # There is no completed exchange or approval to save in that case.
+        if result.checkpoint_reason is not None:
+            with failure_stage(Stage.VALIDATE_POLICY):
+                raise ConfigurationError(
+                    "Turnspan cannot resume a provider checkpoint."
+                )
         if result.interruptions:
             if context._client_tool_request is not None:
                 raise ValueError("A paused run cannot also hand off a browser tool.")

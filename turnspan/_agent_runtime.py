@@ -29,7 +29,7 @@ from ._openai_continuation import (
     prepare_client_tool_run,
 )
 from ._request import current_request, failure_stage
-from ._responses_policy import ResponsesPolicy, validate_reviewed_text
+from ._run_policy import RunPolicy, validate_reviewed_text
 from .agent_input import InputConverter
 from .agents import AgentContext, ResponseStreamConverter
 from .diagnostics import Stage
@@ -90,9 +90,7 @@ class _AgentRuntime[TContext]:
     delivery: Literal["streaming", "reviewed_text"] = "streaming"
     client_tool_continuation: Literal["local", "responses"] = "local"
 
-    _responses_policy: ResponsesPolicy | None = field(
-        init=False, default=None, repr=False
-    )
+    _policy: RunPolicy = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.delivery not in ("streaming", "reviewed_text"):
@@ -105,18 +103,20 @@ class _AgentRuntime[TContext]:
             raise ConfigurationError("Unknown client tool continuation policy.")
         if self.memory == "responses" and self.max_exchanges is not None:
             raise ConfigurationError("A local exchange limit requires local memory.")
-        self.validate_delivery(self.delivery)
-        if self.memory == "responses" or self.client_tool_continuation == "responses":
-            config = self.run_config or RunConfig()
-            policy = ResponsesPolicy(config)
-            policy.validate(self.agent)
-            object.__setattr__(self, "_responses_policy", policy)
+        # Snapshot the top level so a caller can reuse its RunConfig for
+        # another SDK run without attaching that run's input queue to this server.
+        config = replace(self.run_config) if self.run_config else RunConfig()
+        responses = (
+            self.memory == "responses" or self.client_tool_continuation == "responses"
+        )
+        policy = RunPolicy(config, responses=responses)
+        policy.validate(self.agent)
+        object.__setattr__(self, "_policy", policy)
+        if responses:
             settings = config.model_settings or ModelSettings()
-            object.__setattr__(
-                self,
-                "run_config",
-                replace(config, model_settings=replace(settings, store=True)),
-            )
+            config = replace(config, model_settings=replace(settings, store=True))
+        object.__setattr__(self, "run_config", config)
+        self.validate_delivery(self.delivery)
 
     def validate_delivery(
         self, delivery: Literal["streaming", "reviewed_text"]
@@ -229,7 +229,7 @@ class _AgentRuntime[TContext]:
                     self.agent,
                     state,
                     run_config=self.run_config,
-                    hooks=self._responses_policy,
+                    hooks=self._policy,
                 )
         else:
             if isinstance(turn.input, ClientToolTurn) and delivery != "streaming":
@@ -237,12 +237,12 @@ class _AgentRuntime[TContext]:
                     "Reviewed text delivery cannot continue a browser tool request."
                 )
             run_input, boundary = await self._new_run_input(store, turn)
-            policy = self._responses_policy
-            if policy is None and "previous_response_id" in run_input:
+            policy = self._policy
+            if not policy.responses and "previous_response_id" in run_input:
                 # A saved Responses callback can outlive the worker's defaults.
                 # Check this run without enabling storage for future local turns.
                 with failure_stage(Stage.VALIDATE_POLICY):
-                    policy = ResponsesPolicy(self.run_config or RunConfig())
+                    policy = RunPolicy(policy.config, responses=True)
                     policy.validate(self.agent)
             # A repeated pair may be a correction. Observe the local replay
             # before SDK normalization without changing the model input.

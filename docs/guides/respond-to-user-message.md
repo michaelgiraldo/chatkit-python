@@ -128,6 +128,21 @@ call your app's PII detector there if the original message must remain
 outside the transcript. Turnspan uses the Agents SDK's built-in guardrails.
 It has no dependency on `openai-guardrails` or Presidio.
 
+### Keep input and pauses tied to a turn
+
+Submit each user message through the server. A live Agents SDK
+`RunConfig.input_queue` belongs to a single run. A server can serve many
+users, so it rejects a shared queue at construction. It also takes a shallow
+copy of the run configuration. Set the options before creating the server.
+
+Turnspan can resume a tool approval. A provider pausing inference at a
+reasoning deadline needs a different worker and a durable resume policy.
+Leave persistent reasoning off. Turnspan rejects that model setting. If a
+provider still returns a checkpoint, the turn fails at `validate_policy`
+without committing a final reply or advancing model history. Streaming
+clients may already have seen partial output. Check for tool side effects
+before starting a new run.
+
 ### Observe the turn outcome
 
 Pass an async `on_turn_finished(turn, outcome)` callback to record the outcome

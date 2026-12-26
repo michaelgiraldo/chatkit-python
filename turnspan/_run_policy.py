@@ -1,4 +1,4 @@
-"""Check delivery and provider-managed history before an agent sends a model request."""
+"""Check execution, delivery and provider-managed history before an agent sends a model request."""
 
 from collections.abc import Iterator
 
@@ -48,18 +48,28 @@ def validate_reviewed_text(root: Agent, config: RunConfig | None) -> None:
     )
 
 
-class ResponsesPolicy(RunHooks):
-    def __init__(self, config: RunConfig):
+class RunPolicy(RunHooks):
+    """Apply the same rules to static agents and runtime handoff targets."""
+
+    def __init__(self, config: RunConfig, *, responses: bool):
         self.config = config
+        self.responses = responses
 
     def validate(self, root: Agent) -> None:
         """Inspect declared agents without invoking dynamic handoff callbacks."""
-        if self.config.handoff_input_filter or self.config.nest_handoff_history:
+        if self.config.input_queue is not None:
+            raise ConfigurationError(
+                "RunConfig.input_queue belongs to a single run. Submit each input through Server.execute."
+            )
+        if self.responses and (
+            self.config.handoff_input_filter or self.config.nest_handoff_history
+        ):
             raise ConfigurationError(
                 "Filtered or nested handoffs require local model history."
             )
         if (
-            self.config.run_handoff_input_guardrails
+            self.responses
+            and self.config.run_handoff_input_guardrails
             and self.config.call_model_input_filter
         ):
             raise ConfigurationError(
@@ -70,6 +80,11 @@ class ResponsesPolicy(RunHooks):
                 raise ConfigurationError(reason)
 
     def _incompatible_setting(self, agent: Agent) -> str | None:
+        reasoning = agent.model_settings.resolve(self.config.model_settings).reasoning
+        if reasoning and reasoning.experimental and reasoning.experimental.persistent:
+            return "Persistent reasoning requires a worker that can resume provider checkpoints."
+        if not self.responses:
+            return None
         if agent.output_guardrails or self.config.output_guardrails:
             return "Output guardrails require local model history."
         if isinstance(self.config.model or agent.model, OpenAIChatCompletionsModel):

@@ -249,6 +249,7 @@ def check_consumer(
                 "tests/test_recovery_policy.py",
                 "tests/test_admission_diagnostics.py",
                 "tests/test_agent_failure_attribution.py",
+                "tests/test_agent_run_policy.py",
                 "tests/test_diagnostic_contract.py",
                 "tests/test_observability.py",
             )
