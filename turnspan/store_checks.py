@@ -17,7 +17,7 @@ from .errors import (
     ThreadInactiveError,
     TurnSupersededError,
 )
-from .execution import ExecutionAttempt, NextStep, WaitReason
+from .execution import EffectOutcome, ExecutionAttempt, NextStep, WaitReason
 from .memory import ModelHistory
 from .models import (
     ActiveStatus,
@@ -447,6 +447,57 @@ async def _check_model_memory[TContext](
     await peer.finish_turn(thread_id, successor, TurnOutcome.COMPLETED, context)
 
 
+async def _check_interruption[TContext](
+    store: ThreadStore[TContext],
+    peer: ThreadStore[TContext],
+    thread_id: str,
+    new_context: Callable[[], TContext],
+    other: TContext,
+) -> None:
+    turn_id, key = str(uuid4()), str(uuid4())
+    writer = new_context()
+    await store.begin_turn(thread_id, turn_id, writer)
+    claim = await store.start_turn(thread_id, turn_id, writer)
+    _require(
+        claim == ExecutionAttempt(turn_id, 0, turn_id),
+        "A new run must start its own execution",
+    )
+    await store.require_running_turn(thread_id, turn_id, writer, starting_tool=True)
+    receipt = await store.reserve_effect(thread_id, turn_id, key, writer)
+    try:
+        await peer.reserve_effect(thread_id, turn_id, key, new_context())
+    except ConflictError:
+        pass
+    else:
+        raise AssertionError("A second caller reserved the same action")
+    try:
+        await peer.execution_status(thread_id, turn_id, other)
+    except NotFoundError:
+        pass
+    else:
+        raise AssertionError("A different caller read a private execution")
+    lost = await peer.interrupt_execution(thread_id, turn_id, new_context())
+    _require(
+        not lost.current
+        and lost.state == TurnState.FAILED
+        and lost.local_tool_starts == 1
+        and lost.next_step == NextStep.VERIFY
+        and lost.effects == (receipt,)
+        and receipt.outcome == EffectOutcome.UNKNOWN,
+        "Interruption must revoke ownership and preserve uncertain actions",
+    )
+    with _expect_superseded("require_current_turn after retirement"):
+        await store.require_current_turn(thread_id, turn_id, writer)
+    resolved = await store.resolve_effect(
+        thread_id, turn_id, receipt.effect_id, new_context(), applied=True
+    )
+    status = await peer.execution_status(thread_id, turn_id, new_context())
+    _require(
+        resolved.outcome == EffectOutcome.APPLIED and status.effects == (resolved,),
+        "Verifying a result must not lose its original receipt",
+    )
+
+
 async def check_thread_store[TContext](
     store: ThreadStore[TContext],
     context: TContext,
@@ -516,6 +567,9 @@ async def check_thread_store[TContext](
         ):
             await peer.begin_turn(thread.id, str(uuid4()), new_context())
 
+        await _check_interruption(
+            store, peer, thread.id, new_context, fresh(other_context)
+        )
         older_turn, newer_turn = str(uuid4()), str(uuid4())
         older_context = new_context()
         await store.begin_turn(thread.id, older_turn, older_context)
