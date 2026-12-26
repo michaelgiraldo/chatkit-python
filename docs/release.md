@@ -2,9 +2,24 @@
 
 Get verified wheels and release notes from
 [Turnspan’s releases](https://github.com/michaelgiraldo/chatkit-python/releases).
-The distribution is `openai-chatkit`. Turnspan publishes fork builds with a
-`+turnspan.N` suffix on GitHub. The [upstream project](https://github.com/openai/chatkit-python)
-publishes to PyPI.
+Turnspan publishes wheels on GitHub. Starting at 20.0.0 the
+distribution is `turnspan`. Versions through 19 used `openai-chatkit` with a
+`+turnspan.N` suffix. The [upstream project](https://github.com/openai/chatkit-python)
+maintains its own distribution on PyPI.
+
+## Turnspan 20.0.0
+
+**Breaking packaging change.** [Upgrade from Turnspan 19](migrations/19-to-20.md)
+in a fresh environment. Replace the old `openai-chatkit` dependency with the
+verified `turnspan` wheel and regenerate the app lockfile. Keep
+`from turnspan import Server` and the ChatKit web component. SQLite stays at schema 4.
+
+- Version Turnspan independently of ChatKit Python. The upstream baseline
+  remains in the [maintenance guide](maintainers/upstream.md).
+- Compare the public Python API with the previous wheel and exercise
+  conversations, reviews and browser callbacks written by Turnspan 19.
+- Build the stable manual from verified release metadata. Publication requires
+  approval after the exact commit and its wheel pass verification.
 
 ## Turnspan 19 (`1.6.6+turnspan.19`)
 

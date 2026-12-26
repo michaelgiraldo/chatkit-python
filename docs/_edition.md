@@ -5,14 +5,14 @@
 <!-- --8<-- [end:cover] -->
 
 <!-- --8<-- [start:upgrade] -->
-- [Upgrade from Turnspan 18](migrations/18-to-19.md)
-  Migrate SQLite, widget actions and custom stores.
+- [Upgrade from Turnspan 19](migrations/19-to-20.md)
+  Switch the wheel and keep your Python imports.
 <!-- --8<-- [end:upgrade] -->
 
 <!-- --8<-- [start:label] -->
 ### Local checkout
 
-`openai-chatkit` from this repository
+`turnspan` from this repository
 <!-- --8<-- [end:label] -->
 
 <!-- --8<-- [start:command] -->

@@ -1,15 +1,82 @@
 # Verify and publish a release
 
-The working tree, the committed candidate and the published release can
-differ. Check which one you are testing.
+Turnspan ships a Python wheel on GitHub. Prepare one pull request, verify
+the merged commit, and approve the resulting draft. Publication starts
+the manual deployment. Keep the source, verified artifact and public
+release distinct when debugging a failure.
 
-| Source | What it determines | Local check |
+| What you want to check | Command | Source |
 | --- | --- | --- |
-| Working tree | Candidate code, lockfile, examples and API docs | `make check` and `make candidate-check` |
-| Committed `HEAD` | Candidate manual, wheel and generated release notes for a rehearsal | `make preview-docs` and `make release-check` |
-| `stable-release.toml` | Published wheel, install command and manual | `make stable-docs` |
+| Working tree | `make check` and `make candidate-check` | Local files, including edits |
+| Python API | `make api-check` | Public declarations compared with the previous wheel |
+| Committed candidate | `make preview-docs` and `make release-check` | Local `HEAD` |
+| Public release | `make stable-docs` | Latest published manifest, wheel and tagged source |
+| Live installation | `make rehearse-release EXPECTED_SHA=COMMIT_SHA` | Public package and deployed pages, read only |
+
+## Choose a version
+
+Use `turnspan` for the Python distribution and import. The historical
+`openai-chatkit 1.6.6+turnspan.19` wheel remains available under its
+original name. Track the [upstream baseline](upstream.md#integration-boundaries)
+separately. [Moving an application from Turnspan 19](../migrations/19-to-20.md)
+requires replacing the dependency.
+
+| Change | Example after 20.0.0 |
+| --- | --- |
+| Fix that keeps the public contract | `20.0.1` |
+| Compatible capability | `20.1.0` |
+| Breaking contract or migration | `21.0.0` |
+
+Use a full Git commit SHA to identify a routine candidate. Python recognizes
+`20.0.0rc1` as a prerelease. Text after `+` is a local version label.
+Turnspan allows canonical `rcN` checkout builds for testing and promotes
+only final `X.Y.Z` versions. The tag for 20.0.0 is `v20.0.0`.
 
 ## Prepare the candidate locally
+
+1. Write a `## Unreleased` section at the top of the [changelog](../release.md).
+   Describe app impact and name new public symbols. Keep subheadings at level
+   three or lower. The release tool pins relative links to the verified commit.
+2. For a major version, write `docs/migrations/PREVIOUS-to-NEXT.md` using
+   major numbers. Link it from the release notes, `docs/_edition.md` and
+   `zensical.toml`. Name changed and removed symbols such as `Server.__init__`.
+   Minor and patch releases keep the current major upgrade guide.
+3. Run `make prepare-release TURNSPAN_VERSION=20.0.0` with the intended
+   version. It verifies the latest public release, stages the version and
+   `uv.lock` in a temporary directory, promotes the authored heading and
+   records the migration writer in `release/previous.json`. It applies the
+   files after validation. A second run accepts an already prepared section.
+4. Inspect the diff. Run `make release-readiness` to repeat validation without
+   writing changes. Run `make check`, `make candidate-check` and
+   `make sdk-min-check`. Repeat the suite and SDK minimum check with
+   `TURNSPAN_PYTHON=3.15`. Check [SQLite upgrades](#verify-sqlite-upgrades).
+5. Commit the candidate. Install Chromium with `make browser-install`.
+   Use a new directory each time to keep prior evidence intact.
+
+```sh
+make release-check RELEASE_OUTPUT_DIR=build/local-release
+make candidate-docs RELEASE_BUNDLE=build/local-release
+```
+
+Inspect the generated notes, install command and migration in
+`build/candidate/stable-docs/`. The URL names a future asset. Only a
+published release supplies the public manual.
+
+### Review the Python API
+
+The checker reads source declarations from the previous verified wheel
+without importing it. It compares functions, methods, constructors, model
+fields, aliases and explicit re-exports in public modules. It ignores bodies
+and private helpers. The release build also compares the wheel to the
+checkout. A removed or changed declaration requires a major release and
+migration coverage. Additions need at least a minor release and an explanation.
+
+This is a conservative check. Even a compatible signature edit can be
+flagged. Review behavior, generated fields, error handling, database
+formats and the browser protocol separately. A wording match alone cannot
+establish that a migration is correct.
+
+### Review dependency changes
 
 Review [new upstream changes](upstream.md#review-new-upstream-changes).
 Run `make dependency-check` with the version of uv used in CI. It checks
@@ -29,42 +96,11 @@ version. Update every declaration, including extras and development
 groups, and regenerate `uv.lock` in the same commit. Keep the upper bound
 unless you have tested the next series. Review the Python minimum separately.
 
-Bump the `+turnspan.N` suffix in `pyproject.toml` and run `uv lock`.
-Update the checkout migration link in `docs/_edition.md` and the manual
-navigation in `zensical.toml`. Add one [changelog section](../release.md)
-with the exact package version.
-Follow the existing level-two heading format. Use level-three headings
-within the release and link to the migration guide for breaking changes.
-The release tool stops at the next level-two heading and pins relative
-links to the verified commit.
-
-1. Run `make check` for formatting, lint, type checks, tests and docs.
-   Run `make stable-docs` separately to check the existing public manual.
-2. Run `make candidate-check` to exercise a wheel built from the working
-   tree on Python 3.14 and 3.15. PR and main CI run the same check.
-3. Install Chromium with `make browser-install` and commit the candidate.
-   Run `make release-check` to build from that commit and exercise the ChatKit
-   web component in Chromium. Set `RELEASE_OUTPUT_DIR` to a new directory to
-   keep the local wheel, manifest and notes. Uncommitted edits are excluded.
-4. Read the generated notes. Check the install command, migration link and
-   test matrix. [Preview the release manual](#preview-the-release-manual).
-   Repeat the rehearsal after any fixes.
-
-Python 3.14 is the library minimum. Hosted CI and release verification ask
-`actions/setup-python` for the latest available patch in each tested Python
-series and tell `uv` to use those interpreters. For a local rehearsal, check
-the Python versions printed in the wheel verification table. They reflect
-the interpreters `uv` found on your machine.
-
-CI runs `make sdk-min-check` on both Python versions. It checks each direct
-requirement against the lockfile independently, even when multiple extras
-use the same package. It then tests the runtime minimums with all extras
-together and treats deprecation warnings as errors.
-
-Use `make sdk-check AGENTS_VERSION=VERSION` to test a published SDK against
-streaming, handoffs, model history, retries and approvals. Add `FULL=1`
-for the complete suite. To keep the locked Agents revision while testing
-the OpenAI client, pass only `OPENAI_VERSION=VERSION`.
+`make sdk-min-check` exercises all runtime extras and turns deprecation
+warnings into errors. Use `make sdk-check AGENTS_VERSION=VERSION` for a
+specific Agents SDK, or set `OPENAI_VERSION` to test the OpenAI client.
+Add `FULL=1` for the full suite. [Review SDK behavior](upstream.md#sdk-checks)
+before changing the supported ranges.
 
 ### Preview the release manual
 
@@ -101,99 +137,99 @@ another opens them with the installed candidate.
 | Approvals | Restore waiting and accepted reviews in both delivery modes. Preserve a receipt when the tool is missing. Execute it once after restoration. |
 | Browser tools | Resume waiting and accepted callbacks with all four memory and continuation combinations. Replay each result once. |
 
-Use the SDK versions resolved by the published consumers. The
-[Turnspan 18 manifest](https://github.com/michaelgiraldo/chatkit-python/releases/download/v1.6.6%2Bturnspan.18/turnspan-release.json)
-records Agents SDK 0.28.0 and OpenAI Python 3.74.1. Its checkout locked
-OpenAI Python 3.74.0. That distinction matters for reproducible upgrades.
-
-For the next upgrade, update `PREVIOUS_RELEASE` in `scripts/check-release.py`
-and the writer checks in `tests/migrate_sqlite.py`. Check the resolved
-versions against the release manifest. Keep the writer in a separate
-directory, even before the candidate version changes. Add regression
-cases for changes to saved data. Run the [custom store checks](../guides/custom-store.md)
-and rehearse on a copy of each app’s database.
+The writer uses the SDK versions resolved for each Python interpreter
+in the previous release manifest. For example, the
+[Turnspan 19 manifest](https://github.com/michaelgiraldo/chatkit-python/releases/download/v1.6.6%2Bturnspan.19/turnspan-release.json)
+records Agents SDK 0.30.0 and OpenAI Python 3.76.1. Keep this migration
+fixture pinned until preparing the next release. Add regression cases for
+changes to saved data and run the [custom store checks](../guides/custom-store.md).
 
 ## Verify the merged commit
 
-Open a PR to `main`, wait for CI and merge it. Record the resulting commit
-on `main`. The workflow checks that this commit is reachable from `main` and
-that its most recent push or manually triggered CI run on `main` passed.
-A passing PR run alone cannot satisfy that check.
-
-Run **Verify Turnspan release** using the merged commit's full 40-character
-lowercase SHA in place of `COMMIT_SHA`.
+Review the branch and its commits before pushing. Open one PR to `main`.
+The branch rule requires **CI** and **Tests (Python 3.15)** on an up-to-date
+branch. When authorized to merge, enable auto-merge for that specific PR
+using its reviewed head SHA.
 
 ```sh
-gh workflow run turnspan-release.yml --repo michaelgiraldo/chatkit-python \
-  --ref main -f sha=COMMIT_SHA
+gh pr merge PR_NUMBER --repo michaelgiraldo/chatkit-python \
+  --auto --merge --match-head-commit REVIEWED_HEAD_SHA
 ```
 
-The workflow builds one wheel from the verified commit and tests it on both
-Python versions. Checks include imports, app routes, attachments, browser
-tools, saved approvals and recovery after a restart. The consumer tests
-stop worker processes at different points around an approved external
-write. They check the [recovery decision](../guides/execution.md) against
-a separate record of what the synthetic destination received.
+[Verify Turnspan release](https://github.com/michaelgiraldo/chatkit-python/actions/workflows/turnspan-release.yml)
+starts after a successful push CI on `main`. A final version change relative
+to the merge commit’s first parent selects a release. The workflow checks
+the latest eligible CI run and requires the exact commit at the tip of
+`main`. A PR run cannot authorize a release.
 
-The verifier checks the declared dependency groups, renders exported
-widgets, records span events and simulates failures in storage, execution
-and HTTP delivery. Chromium verifies the error reference against the
-response header and app report. It also reloads a failed regeneration
-before checking that a successful retry replaces the previous answer.
-
-If the release tag already points to a different commit, prepare a new
-version and verify its merged commit.
+The read-only job builds one wheel, tests both Python versions, exercises
+Chromium, renders the proposed manual and uploads the wheel, generated
+notes and `turnspan-release.json`. The manifest records the commit, CI URL,
+wheel and notes digests, SDK versions and browser result. The write jobs
+download that artifact by ID and check the manifest digest separately.
 
 ## Publish the verified wheel
 
-Publish the bundle from the successful GitHub Actions verification run.
-Use its run ID in place of `RUN_ID`. Download the bundle into a fresh
-directory, then verify it against the same SHA. The manifest records the
-source commit, passing CI run, wheel digest and SDK versions used by
-each Python consumer.
+The draft job uploads the wheel and manifest and uses the generated notes
+as the release description. Review the draft’s tag, commit, hash-pinned
+command, migration link and two Python rows. Approve the
+`turnspan-publish` environment for this run when ready. The publication
+job compares the draft again before making it public. Keep `main` at the
+verified SHA until publication.
 
-```sh
-gh run download RUN_ID --repo michaelgiraldo/chatkit-python \
-  -n turnspan-release-COMMIT_SHA -D verified
-uv --no-config run --no-project --isolated --python 3.14 python scripts/check-release.py \
-  --bundle verified --expected-sha COMMIT_SHA
-```
-
-Use the manifest's `tag` in place of `vPACKAGE_VERSION`. If the tag already
-exists, confirm that it points to the verified commit. Attach the tested
-wheel and manifest, and use the generated release notes. Those notes include
-the hash-pinned install command and documentation links for the release.
-
-```sh
-gh release create vPACKAGE_VERSION verified/*.whl verified/turnspan-release.json \
-  --repo michaelgiraldo/chatkit-python --target COMMIT_SHA \
-  --notes-file verified/turnspan-release-notes.md --draft
-```
-
-Review the GitHub draft and publish it when ready.
+GitHub locks published tags and assets for new releases. If a published
+wheel needs correction, prepare a new version. GitHub keeps the historical
+Turnspan 19 release under the earlier policy.
 
 ## Update the stable install links
 
-After publication, the latest release link can lead to a newer wheel than
-the manual describes. Open a separate PR to advance the stable record.
-Use the manifest's package version
-(without the tag's leading `v`) in place of `PACKAGE_VERSION`.
+Publication builds the manual from the public tag. The builder checks the
+latest stable release, manifest, tag target, wheel bytes, package metadata
+and notes. It installs the public wheel in a clean Python environment and
+imports `Server`. It uses the tagged documentation and theme with the shared
+README introduction. It generates the install command, migration link and
+quickstart checkout in a temporary directory. No follow-up PR is needed.
+
+The Pages job deploys only after those checks. The live check compares the
+overview, quickstart, migration, changelog and API page to the rendered
+files. A failure here can leave a published wheel with an older manual.
+
+## Recover a failed run
+
+| Failure | Next action |
+| --- | --- |
+| CI or verification | Fix the cause and check the exact merged SHA again. Use `verify` for a read-only run. |
+| Draft upload interrupted | Rerun failed jobs in the same run. Matching assets are retained and only missing files are uploaded. |
+| Draft, tag, latest release or SHA disagrees | Stop and inspect the conflicting record. A stale draft needs explicit review. Never overwrite an asset. |
+| Approval pending | Review the existing draft. Keep the same verified artifact. |
+| Publication succeeded but Pages failed | Dispatch `docs` with the published SHA. The workflow requires it to still be latest. |
+| Only the live check failed | Retry the failed job after the new files have propagated. |
+
+Use a manual `release` dispatch for a corrected candidate on `main` whose
+version did not change again. This rebuilds and checks the candidate and
+still requires approval. Prefer the original run for a partial draft.
 
 ```sh
-make stable-install-write TURNSPAN_VERSION=PACKAGE_VERSION EXPECTED_SHA=COMMIT_SHA
-make stable-install-check EXPECTED_SHA=COMMIT_SHA
+gh workflow run turnspan-release.yml --repo michaelgiraldo/chatkit-python \
+  --ref main -f mode=docs -f sha=FULL_PUBLISHED_SHA
 ```
 
-Both commands check the public tag and wheel digest. Commit the updated
-`stable-release.toml`. Run `make stable-docs` to build the public manual
-into `build/stable-docs/`. The guides, examples, API reference and theme come
-from the pinned commit. Advancing the record brings in the artwork from that
-release automatically. The build shares the current README introduction,
-generates the install command from the stable record and adds the matching
-checkout instructions to the quickstart. Keep the shared introduction
-accurate for the published version.
+To rehearse locally, supply the latest published commit. Optionally set
+`RELEASE_BUNDLE` to the directory downloaded from its verification run.
+The command installs the public wheel in an isolated interpreter and
+checks live pages without publishing or deploying. When a bundle is supplied,
+it also compares the wheel, manifest and notes byte for byte.
 
-Follow the generated quickstart and install command. Check that the server
-reference matches the installed wheel and that the changelog links to the
-right migration. After the stable-record PR merges and its Pages deploy
-passes, confirm the public manual shows the same version and wheel hash.
+```sh
+make rehearse-release EXPECTED_SHA=FULL_PUBLISHED_SHA RELEASE_BUNDLE=verified
+```
+
+## Repository settings
+
+Keep required checks associated with GitHub Actions. Require a pull
+request with zero mandatory peer approvals for this solo-maintained fork.
+Enable auto-merge and immutable releases. Restrict `turnspan-publish` to
+`main` with the repository owner as required reviewer and allow the owner to
+review their own run. Keep Pages on GitHub Actions and restrict
+`github-pages` to `main`. Only the draft and publish jobs need repository
+write access. The deployment job uses Pages and identity token permissions.

@@ -109,3 +109,18 @@ def test_shared_intro_works_without_checkout_assets():
     assert "Turnspan" in intro and "ChatKit" in intro
     assert "![" not in intro and "<img" not in intro
     assert "docs/" not in intro
+
+
+@pytest.mark.parametrize("version", ["20.0.0", "20.1.2"])
+def test_modern_manual_uses_the_full_version_but_the_major_upgrade(
+    tmp_path, monkeypatch, version
+):
+    builder = import_module("scripts.build-stable-docs")
+    monkeypatch.setattr(builder, "ROOT", tmp_path)
+    source = _checkout(tmp_path)
+    (source / "docs/migrations/19-to-20.md").touch()
+    builder.prepare_pages(source, version)
+    edition = (source / "docs/_edition.md").read_text()
+    assert f"Turnspan {version} for ChatKit" in edition
+    assert f"`turnspan {version}`" in edition
+    assert "migrations/19-to-20.md" in edition

@@ -1,4 +1,4 @@
-"""Write with the published Turnspan 18 wheel and reopen with the candidate wheel."""
+"""Write with the previous release wheel and reopen with the candidate wheel."""
 
 import argparse
 import asyncio
@@ -223,12 +223,16 @@ def migration_args(description: str | None) -> argparse.Namespace:
     parser.add_argument("phase", choices=["write", "read"])
     parser.add_argument("database", type=Path)
     parser.add_argument("writer")
+    parser.add_argument("--distribution")
+    parser.add_argument("--sdk", nargs=2)
     args = parser.parse_args()
     if args.phase == "write":
-        assert version("openai-chatkit") == args.writer
-        sdk = distribution("openai-agents")
-        assert sdk.version == "0.28.0" and sdk.origin is None
-        assert version("openai") == "3.74.1"
+        assert args.distribution and version(args.distribution) == args.writer
+        assert args.sdk
+        for pin in args.sdk:
+            name, expected = pin.split("==")
+            sdk = distribution(name)
+            assert sdk.version == expected and sdk.origin is None
     return args
 
 
@@ -260,7 +264,7 @@ async def main() -> None:
             await resume(store, pending)
 
     with closing(sqlite3.connect(path)) as db:
-        expected = 3 if args.phase == "write" else 4
+        expected = 4
         assert db.execute("PRAGMA user_version").fetchone() == (expected,)
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
         assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]

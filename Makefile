@@ -1,4 +1,4 @@
-.PHONY: sync install format format-check lint pyright test dependency-check sdk-check sdk-min-check build wheel-check demo docs-check preview-docs stable-docs serve-docs check candidate-check release-check stable-install-check stable-install-write browser-install browser-check
+.PHONY: sync install format format-check lint pyright test dependency-check sdk-check sdk-min-check build wheel-check demo docs-check preview-docs candidate-docs stable-docs rehearse-release serve-docs check candidate-check api-check prepare-release release-readiness release-check browser-install browser-check
 
 # Pass the version explicitly because uv --no-config skips .python-version.
 TURNSPAN_PYTHON ?= $(shell cat .python-version)
@@ -67,8 +67,12 @@ preview-docs:
 	$(UV) run --no-project --isolated python scripts/build-stable-docs.py --preview
 	$(UV) run --no-project --isolated python scripts/check-docs-links.py --site build/preview-docs
 
+candidate-docs:
+	$(UV) run --no-project --isolated python scripts/build-stable-docs.py --bundle "$$RELEASE_BUNDLE" --expected-sha "$(shell git rev-parse HEAD)"
+	$(UV) run --no-project --isolated python scripts/check-docs-links.py --site build/candidate/stable-docs --stable
+
 stable-docs:
-	$(UV) run --no-project --isolated python scripts/build-stable-docs.py
+	$(UV) run --no-project --isolated python scripts/build-stable-docs.py --expected-sha "$$EXPECTED_SHA"
 	$(UV) run --no-project --isolated python scripts/check-docs-links.py --site build/stable-docs --stable
 
 serve-docs:
@@ -76,14 +80,20 @@ serve-docs:
 
 check: format-check lint pyright test docs-check
 
+prepare-release:
+	$(UV) run --no-project --isolated python -m scripts.prepare_release --version "$$TURNSPAN_VERSION"
+
+release-readiness:
+	$(UV) run --no-project --isolated python -m scripts.prepare_release --check $(if $(filter 1,$(IF_AHEAD)),--if-ahead)
+
+api-check:
+	$(UV) run --no-project --isolated python -m scripts.release_api
+
 candidate-check:
 	$(UV) run --no-project --isolated python scripts/check-release.py --working-tree
 
 release-check:
 	$(UV) run --no-project --isolated python scripts/check-release.py --sha "$(shell git rev-parse HEAD)" --browser $(if $(RELEASE_OUTPUT_DIR),--output-dir "$(RELEASE_OUTPUT_DIR)")
 
-stable-install-check:
-	$(UV) run --no-project --isolated python scripts/check-release.py --stable-install --expected-sha "$$EXPECTED_SHA"
-
-stable-install-write:
-	$(UV) run --no-project --isolated python scripts/check-release.py --write-stable-install --expected-sha "$$EXPECTED_SHA" $(if $(TURNSPAN_VERSION),--published-version "$(TURNSPAN_VERSION)")
+rehearse-release: stable-docs
+	$(UV) run --no-project --isolated python -m scripts.verify_public --expected-sha "$$EXPECTED_SHA" $(if $(RELEASE_BUNDLE),--bundle "$(RELEASE_BUNDLE)")

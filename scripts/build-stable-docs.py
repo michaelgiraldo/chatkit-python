@@ -1,6 +1,7 @@
 """Build the public manual from the verified release or preview committed HEAD."""
 
 import argparse
+import json
 import re
 import shutil
 import subprocess
@@ -10,7 +11,12 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-REPOSITORY = "https://github.com/michaelgiraldo/chatkit-python"
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+from scripts.release_bundle import check_bundle, published
+from scripts.release_core import GITHUB_REPO as REPOSITORY
+from scripts.release_core import install_command, label, major, package_name
+from scripts.verify_public import page_digests
 
 
 def prepare_pages(source: Path, version: str, *, preview: bool = False) -> None:
@@ -22,8 +28,8 @@ def prepare_pages(source: Path, version: str, *, preview: bool = False) -> None:
     # can still match the previous release until the release commit.
     site_name = "Turnspan preview"
     if not preview:
-        number = int(version.rsplit(".", 1)[1])
-        site_name = f"Turnspan {number} for ChatKit"
+        number = major(version)
+        site_name = f"Turnspan {label(version)} for ChatKit"
         migration = f"migrations/{number - 1}-to-{number}.md"
         if not (docs / migration).is_file():
             raise ValueError(f"Missing release migration {migration}.")
@@ -43,13 +49,13 @@ def prepare_pages(source: Path, version: str, *, preview: bool = False) -> None:
 
 <!-- --8<-- [start:upgrade] -->
 - [Upgrade from Turnspan {number - 1}]({migration})
-  Update an existing app to Turnspan {number}.
+  Update an existing app to Turnspan {label(version)}.
 <!-- --8<-- [end:upgrade] -->
 
 <!-- --8<-- [start:label] -->
 ### Verified wheel
 
-`openai-chatkit {version}`
+`{package_name(version)} {version}`
 <!-- --8<-- [end:label] -->
 
 <!-- --8<-- [start:command] -->
@@ -87,21 +93,31 @@ cd turnspan-demo
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--bundle",
+        type=Path,
+        help="Rehearse the stable layout against a local verified candidate",
+    )
+    mode.add_argument(
         "--preview", action="store_true", help="Render committed HEAD locally"
     )
+    parser.add_argument("--expected-sha", default="")
     args = parser.parse_args()
     record = None
     if args.preview:
         clone = ["--no-local", str(ROOT)]
         output = ROOT / "build" / "preview-docs"
+    elif args.bundle:
+        record = check_bundle(args.bundle, args.expected_sha)
+        clone = ["--no-local", str(ROOT)]
+        output = ROOT / "build" / "candidate" / "stable-docs"
     else:
-        record = tomllib.loads(
-            (ROOT / "stable-release.toml").read_text(encoding="utf-8")
-        )
+        with tempfile.TemporaryDirectory() as download:
+            record = published(Path(download), args.expected_sha)
         clone = ["--branch", f"v{record['version']}", REPOSITORY]
         output = ROOT / "build" / "stable-docs"
-    output.parent.mkdir(exist_ok=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         scratch = Path(directory)
         source = scratch / "release"
@@ -125,21 +141,15 @@ def main() -> None:
         project = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))
         version = project["project"]["version"]
         if record is not None:
-            if commit != record["commit"] or version != record["version"]:
-                raise ValueError(
-                    "The release source does not match stable-release.toml."
-                )
-            subprocess.run(
-                [
-                    sys.executable,
-                    str(ROOT / "scripts/check-release.py"),
-                    "--stable-install",
-                    "--expected-sha",
-                    commit,
-                    "--install-snippet",
-                    str(source / "stable-install.md"),
-                ],
-                check=True,
+            if (
+                commit != record["commit"]
+                or version != record["version"]
+                or project["project"]["name"] != package_name(version)
+            ):
+                raise ValueError("Release source does not match the verified manifest.")
+            command = install_command(version, record["sha256"])
+            (source / "stable-install.md").write_text(
+                f"<!-- --8<-- [start:command] -->\n```sh\n{command}\n```\n<!-- --8<-- [end:command] -->\n"
             )
         prepare_pages(source, version, preview=args.preview)
         subprocess.run(
@@ -166,6 +176,10 @@ def main() -> None:
         if output.exists():
             output.rename(scratch / "previous-site")
         (source / "site").rename(output)
+    if record:
+        (output.parent / "stable-release.json").write_text(
+            json.dumps({**record, "pages": page_digests(output, version)})
+        )
     print(f"Built the Turnspan {version} manual at {commit} in {output}.")
 
 

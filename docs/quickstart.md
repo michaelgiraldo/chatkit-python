@@ -9,9 +9,10 @@ command from the [corresponding GitHub release](https://github.com/michaelgirald
 
 ## Run your ChatKit server
 
-**Stop older demos and [back up existing databases](migrations/18-to-19.md#switch-writers-together)
-before starting Turnspan 19.** Opening a database upgrades it to SQLite
-schema 4. The scripted demo opens `chatkit-demo.db` on the first valid
+**[Use a fresh environment for Turnspan 20](migrations/19-to-20.md).**
+Stop older demos and back up existing databases. Turnspan 19 and 20 use
+SQLite schema 4. [Earlier files upgrade on open](migrations/18-to-19.md#switch-writers-together).
+The scripted demo opens `chatkit-demo.db` on the first valid
 request to `/chatkit`. The model demo opens `chatkit-model.db` at startup.
 
 With `uv` and `make` installed, run this command from the root of the checkout.
@@ -100,7 +101,7 @@ and the text `Hello, world!`. The deterministic model runs without an API key.
 Run `make browser-install` once to install Playwright's Chromium, then run
 `make browser-check` to build a wheel and exercise the official ChatKit
 component against that wheel on Python 3.14 and 3.15. These checks need
-network access to download the stable wheel and load the component.
+network access to download the migration wheel and load the component.
 
 ## Generate model responses
 

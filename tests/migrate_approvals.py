@@ -1,4 +1,4 @@
-"""Reopen guarded approvals written by Turnspan 18."""
+"""Reopen guarded approvals written by the previous release."""
 
 import asyncio
 import json

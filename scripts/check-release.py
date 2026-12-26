@@ -1,33 +1,43 @@
-"""Check Turnspan candidate installs, exact releases, and stable install links."""
+"""Check Turnspan candidate installs, exact releases, and bundles."""
 
 import argparse
-import hashlib
 import json
 import os
-import posixpath
 import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
-import tomllib
-from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote, urlsplit
 from urllib.request import urlopen
 from zipfile import ZipFile
 
-GITHUB_REPO = "https://github.com/michaelgiraldo/chatkit-python"
-CI_RUN_PATTERN = rf"{re.escape(GITHUB_REPO)}/actions/runs/[0-9]+"
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE_PYTHONS = ("3.14", "3.15")
-RELEASE_VERSION = r"[0-9]+\.[0-9]+\.[0-9]+\+turnspan\.[1-9][0-9]*"
-COMMIT_PATTERN = r"[0-9a-f]{40}"
-SHA256_PATTERN = r"[0-9a-f]{64}"
-MANIFEST_NAME = "turnspan-release.json"
-NOTES_NAME = "turnspan-release-notes.md"
-APP_EXTRAS = "fastapi,sqlite"
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.release_api import snapshot
+from scripts.release_bundle import check_bundle, public_tag_target
+from scripts.release_core import (
+    APP_EXTRAS,
+    CI_RUN_PATTERN,
+    COMMIT_PATTERN,
+    GITHUB_REPO,
+    MANIFEST_NAME,
+    NOTES_NAME,
+    RELEASE_PYTHONS,
+    Migration,
+    install_command,
+    package_name,
+    package_versions,
+    previous,
+    release_asset,
+    release_section,
+    sha256,
+    wheel_name,
+)
+
 CONSUMER_TESTS = (
     "tests/test_action_handoffs.py",
     "tests/test_admission_diagnostics.py",
@@ -83,22 +93,6 @@ CONSUMER_TESTS = (
 )
 
 
-@dataclass(frozen=True)
-class Migration:
-    """A published writer and a test that reads its data with the candidate."""
-
-    version: str
-    digest: str
-    dependencies: tuple[str, ...]
-
-
-# Verify recovery from the last stable build before changing the install link.
-PREVIOUS_RELEASE = Migration(
-    "1.6.6+turnspan.18",
-    "36fabbafb00d42f206de5d8173478a79b4cc652256b0e8315230b443d4ad5be8",
-    # Both consumers in the Turnspan 18 release manifest used this pair.
-    ("openai==3.74.1", "openai-agents==0.28.0"),
-)
 CONSUMER_CHECK = """
 import json
 import platform
@@ -117,7 +111,14 @@ expected_python, expected_version, expected_url, project_file, extras, migration
 python = platform.python_version()
 if not python.startswith(f"{expected_python}."):
     raise SystemExit(f"Expected Python {expected_python}, found {python}")
-package = distribution("openai-chatkit")
+package = distribution("turnspan")
+from importlib.metadata import PackageNotFoundError
+try:
+    distribution("openai-chatkit")
+except PackageNotFoundError:
+    pass
+else:
+    raise SystemExit("Use a clean environment without the old Turnspan wheel.")
 direct_url = json.loads(package.read_text("direct_url.json") or "{}")
 installed_url = direct_url.get("url") or ""
 same_source = installed_url == expected_url
@@ -173,30 +174,6 @@ raise SystemExit(pytest.main([
 """
 
 
-def release_section(source: Path, version: str, sha: str) -> str:
-    changelog = (source / "docs/release.md").read_text(encoding="utf-8")
-    number = version.rsplit(".", 1)[1]
-    heading = rf"^## Turnspan {number} \(`{re.escape(version)}`\)\n"
-    matches = list(re.finditer(heading, changelog, re.MULTILINE))
-    if len(matches) != 1:
-        raise ValueError(f"Expected one changelog section for {version}")
-    content = re.split(
-        r"^## ", changelog[matches[0].end() :], maxsplit=1, flags=re.MULTILINE
-    )[0].strip()
-    if not content:
-        raise ValueError(f"The changelog section for {version} is empty")
-
-    def pin_link(match: re.Match[str]) -> str:
-        link = urlsplit(match[1])
-        path = posixpath.normpath(posixpath.join("docs", link.path))
-        target = f"{GITHUB_REPO}/blob/{sha}/{quote(path, safe='/')}"
-        if link.fragment:
-            target += f"#{quote(link.fragment)}"
-        return f"]({target})"
-
-    return re.sub(r"\]\((?![\w+.-]+:|[/#])([^\s)]+)\)", pin_link, content)
-
-
 def check_consumer(
     source: Path,
     scratch: Path,
@@ -207,6 +184,7 @@ def check_consumer(
     python: str,
     browser: bool,
     writer: Path,
+    migration: Migration,
 ) -> dict[str, str]:
     url = wheel.as_uri()
     consumer = scratch / f"consumer-{python}"
@@ -230,7 +208,7 @@ def check_consumer(
         PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
     )
     dependencies = [
-        f"openai-chatkit[{extras}] @ {url}",
+        f"turnspan[{extras}] @ {url}",
         f"uvicorn=={locked['uvicorn']}",
         f"httpx2=={locked['httpx2']}",
         f"pytest=={locked['pytest']}",
@@ -255,8 +233,8 @@ def check_consumer(
     ]
     readers = []
     requirements = [
-        f"openai-chatkit[sqlite] @ {writer.as_uri()}",
-        *PREVIOUS_RELEASE.dependencies,
+        f"{package_name(migration.version)}[sqlite] @ {writer.as_uri()}",
+        *migration.dependencies[python],
     ]
     for module in (
         "tests.migrate_sqlite",
@@ -273,14 +251,18 @@ def check_consumer(
                 module,
                 "write",
                 database,
-                PREVIOUS_RELEASE.version,
+                migration.version,
+                "--distribution",
+                package_name(migration.version),
+                "--sdk",
+                *migration.dependencies[python],
             ],
             check=True,
             cwd=consumer,
             env=env,
             stdout=sys.stderr,
         )
-        readers.append((PREVIOUS_RELEASE.version, module, database))
+        readers.append((migration.version, module, database))
     result = subprocess.run(
         [
             *run_uv,
@@ -305,15 +287,6 @@ def check_consumer(
     if result.returncode:
         sys.exit(f"Consumer checks failed on Python {python}.")
     return json.loads((consumer / "consumer-versions.json").read_text(encoding="utf-8"))
-
-
-def wheel_name(version: str) -> str:
-    return f"openai_chatkit-{version}-py3-none-any.whl"
-
-
-def sha256(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def build_wheel(source: Path, build_dir: Path, version: str) -> Path:
@@ -360,168 +333,6 @@ def check_wheel_imports(source: Path, wheel: Path) -> None:
     )
 
 
-def release_asset(version: str, filename: str) -> str:
-    tag = quote(f"v{version}", safe="")
-    return f"{GITHUB_REPO}/releases/download/{tag}/{quote(filename, safe='')}"
-
-
-def public_tag_target(tag: str) -> str | None:
-    ref = f"refs/tags/{tag}"
-    peeled_ref = f"{ref}^{{}}"
-    result = subprocess.check_output(
-        ["git", "ls-remote", "--tags", GITHUB_REPO, ref, peeled_ref],
-        text=True,
-    )
-    refs = {}
-    for line in result.splitlines():
-        target, name = line.split("\t")
-        refs[name] = target
-    return refs.get(peeled_ref) or refs.get(ref)
-
-
-def manifest_record(manifest: object) -> dict[str, str]:
-    if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
-        raise ValueError("The bundle does not contain a supported release manifest.")
-    version, commit, wheel = (
-        manifest.get("version"),
-        manifest.get("commit"),
-        manifest.get("wheel"),
-    )
-    if not isinstance(version, str) or not re.fullmatch(RELEASE_VERSION, version):
-        raise ValueError("The manifest needs a Turnspan version.")
-    if not isinstance(commit, str) or not re.fullmatch(COMMIT_PATTERN, commit):
-        raise ValueError("The manifest needs a full lowercase commit SHA.")
-    if manifest.get("tag") != f"v{version}" or not isinstance(wheel, dict):
-        raise ValueError("The manifest needs the matching release tag and wheel.")
-    filename, digest = wheel.get("filename"), wheel.get("sha256")
-    if (
-        not isinstance(filename, str)
-        or filename != wheel_name(version)
-        or not isinstance(digest, str)
-        or not re.fullmatch(SHA256_PATTERN, digest)
-    ):
-        raise ValueError("The manifest needs the expected wheel filename and SHA-256.")
-    extra_names = manifest.get("extras")
-    if extra_names != APP_EXTRAS:
-        raise ValueError(f"The release manifest must specify {APP_EXTRAS}.")
-    return {
-        "extras": extra_names,
-        "version": version,
-        "commit": commit,
-        "wheel": filename,
-        "sha256": digest,
-    }
-
-
-def published_manifest(version: str) -> dict[str, str]:
-    with urlopen(release_asset(version, MANIFEST_NAME), timeout=20) as response:
-        manifest = json.load(response)
-    record = manifest_record(manifest)
-    ci_url = manifest.get("ci_url")
-    if (
-        record["version"] != version
-        or not isinstance(ci_url, str)
-        or not re.fullmatch(CI_RUN_PATTERN, ci_url)
-    ):
-        raise ValueError("The published manifest does not identify a verified release.")
-    return record
-
-
-def sync_stable_install(
-    root: Path,
-    expected_sha: str,
-    *,
-    published_version: str | None = None,
-    snippet_file: Path | None = None,
-) -> None:
-    stable_path = root / "stable-release.toml"
-    if published_version is None:
-        record = tomllib.loads(stable_path.read_text(encoding="utf-8"))
-    else:
-        if not re.fullmatch(RELEASE_VERSION, published_version):
-            raise ValueError("Pass the published Turnspan package version.")
-        record = published_manifest(published_version)
-    version, sha = record.get("version"), record.get("commit")
-    if not isinstance(version, str) or not re.fullmatch(RELEASE_VERSION, version):
-        raise ValueError("stable-release.toml needs a Turnspan package version.")
-    if not isinstance(sha, str) or not re.fullmatch(COMMIT_PATTERN, sha):
-        raise ValueError("stable-release.toml needs a full lowercase commit SHA.")
-    if expected_sha and sha != expected_sha:
-        raise ValueError(f"The stable record pins {sha}. Expected {expected_sha}.")
-
-    tag = f"v{version}"
-    target = public_tag_target(tag)
-    if target is None:
-        raise ValueError(f"The stable tag {tag} is missing from the public repository.")
-    if target != sha:
-        raise ValueError(
-            f"The public tag {tag} points to {target}. The record pins {sha}."
-        )
-
-    filename, digest = record.get("wheel"), record.get("sha256")
-    if (
-        not isinstance(filename, str)
-        or filename != wheel_name(version)
-        or not isinstance(digest, str)
-        or not re.fullmatch(SHA256_PATTERN, digest)
-        or record.get("extras") != APP_EXTRAS
-    ):
-        raise ValueError(
-            "The stable release needs its wheel filename, SHA-256 and install extras."
-        )
-    asset_url = release_asset(version, filename)
-    with urlopen(asset_url, timeout=30) as response:
-        if hashlib.file_digest(response, "sha256").hexdigest() != digest:
-            raise ValueError("The published wheel does not match its verified SHA-256.")
-    install_url = f"{asset_url}#sha256={digest}"
-    extras = APP_EXTRAS
-    release = version.rsplit(".", 1)[-1]
-    snippet = f"""
-[Turnspan {release}]({GITHUB_REPO}/releases/tag/{quote(tag, safe="")})
-provides `openai-chatkit {version}`. Install
-the verified wheel in your app's Python environment.
-
-<!-- --8<-- [start:command] -->
-```sh
-python -m pip install 'openai-chatkit[{extras}] @ {install_url}'
-```
-<!-- --8<-- [end:command] -->
-
-The names in brackets select optional integrations.
-`fastapi` helps your FastAPI app receive ChatKit requests and stream replies.
-`sqlite` adds the option to save conversations in a local database file.
-Add `templates` inside the brackets to load `.widget` designs exported from the
-[ChatKit Widget Builder](https://widgets.chatkit.studio/).
-
-"""
-    if snippet_file is not None:
-        snippet_file.write_text(snippet, encoding="utf-8")
-    if published_version is not None:
-        stable_path.write_text(
-            "# Update with make stable-install-write TURNSPAN_VERSION=VERSION.\n"
-            f'version = "{version}"\ncommit = "{sha}"\n'
-            f'wheel = "{filename}"\nsha256 = "{digest}"\nextras = "{extras}"\n',
-            encoding="utf-8",
-        )
-    print(f"Stable release {version} matches verified public tag {tag} at {sha}.")
-
-
-def package_versions(source: Path) -> tuple[str, dict[str, str]]:
-    project = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))[
-        "project"
-    ]
-    version = project["version"]
-    if project["name"] != "openai-chatkit" or not re.fullmatch(
-        RELEASE_VERSION, version
-    ):
-        raise ValueError("The source must declare an OpenAI ChatKit Turnspan version.")
-    lockfile = tomllib.loads((source / "uv.lock").read_text(encoding="utf-8"))
-    locked = {package["name"]: package["version"] for package in lockfile["package"]}
-    if locked.get("openai-chatkit") != version:
-        raise ValueError("Update uv.lock to match the source version.")
-    return version, locked
-
-
 def migration_wheel(scratch: Path, migration: Migration) -> Path:
     """Verify the published writer before installing it in either environment."""
     # Until the version bump, the candidate can have the writer's filename.
@@ -547,7 +358,8 @@ def check_supported_installs(
     *,
     browser: bool,
 ) -> list[dict[str, str]]:
-    writer = migration_wheel(scratch, PREVIOUS_RELEASE)
+    migration = previous(source)
+    writer = migration_wheel(scratch, migration)
     return [
         check_consumer(
             source,
@@ -558,6 +370,7 @@ def check_supported_installs(
             python=python,
             browser=browser,
             writer=writer,
+            migration=migration,
         )
         for python in RELEASE_PYTHONS
     ]
@@ -585,7 +398,7 @@ def check_working_tree(*, browser: bool, imports_only: bool) -> None:
             ROOT, scratch, wheel, version, locked, browser=browser
         )
     print(
-        f"Working tree wheel passed consumer checks for `openai-chatkit {version}`.\n"
+        f"Working tree wheel passed consumer checks for `{package_name(version)} {version}`.\n"
     )
     print(format_consumer_versions(consumer_versions))
 
@@ -630,6 +443,10 @@ def check_release(
             raise ValueError(f"Release tag {tag} points to {target}. Bump the version.")
 
         wheel = build_wheel(source, scratch / "dist", version)
+        if snapshot(wheel) != snapshot(source):
+            raise ValueError(
+                "Built wheel and checkout expose different public declarations."
+            )
         digest = sha256(wheel)
         check_wheel_imports(source, wheel)
         consumers = check_supported_installs(
@@ -656,7 +473,9 @@ def check_release(
                 raise ValueError("The copied wheel does not match the verified wheel.")
             (output_dir / NOTES_NAME).write_text(notes, encoding="utf-8")
             manifest = {
-                "schema_version": 1,
+                "schema_version": 2,
+                "distribution": "turnspan",
+                "notes_sha256": sha256(output_dir / NOTES_NAME),
                 "version": version,
                 "commit": sha,
                 "tag": tag,
@@ -686,7 +505,6 @@ def release_notes(
     extras: str,
 ) -> str:
     tag = f"v{version}"
-    wheel_url = release_asset(version, filename)
     docs = f"{GITHUB_REPO}/tree/{sha}/docs"
     verification = (
         f"[Passing CI run]({ci_url})"
@@ -700,7 +518,7 @@ def release_notes(
         if browser
         else ""
     )
-    return f"""Package `openai-chatkit {version}` · Tag `{tag}`
+    return f"""Package `{package_name(version)} {version}` · Tag `{tag}`
 
 Source commit [`{sha}`]({GITHUB_REPO}/commit/{sha}).
 
@@ -709,7 +527,7 @@ Source commit [`{sha}`]({GITHUB_REPO}/commit/{sha}).
 ## Install
 
 ```sh
-python -m pip install 'openai-chatkit[{extras}] @ {wheel_url}#sha256={digest}'
+{install_command(version, digest)}
 ```
 
 [Source archive]({GITHUB_REPO}/archive/{sha}.tar.gz) · [Documentation for this commit]({docs})
@@ -727,23 +545,6 @@ attachments and saved tool approvals. The tests simulated model responses.
 """
 
 
-def check_bundle(directory: Path, expected_sha: str) -> None:
-    manifest = json.loads((directory / MANIFEST_NAME).read_text(encoding="utf-8"))
-    record = manifest_record(manifest)
-    version, commit = record["version"], record["commit"]
-    if expected_sha and commit != expected_sha:
-        raise ValueError(f"The bundle is for {commit}. Expected {expected_sha}.")
-    wheel, digest = directory / record["wheel"], record["sha256"]
-    if list(directory.glob("*.whl")) != [wheel]:
-        raise ValueError("The bundle must contain only the advertised wheel.")
-    if sha256(wheel) != digest:
-        raise ValueError("The wheel does not match the manifest SHA-256.")
-    notes = (directory / NOTES_NAME).read_text(encoding="utf-8")
-    if any(value not in notes for value in (version, commit, digest)):
-        raise ValueError("The notes and manifest describe different releases.")
-    print(f"Verified bundle for Turnspan {version} at {commit}.")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -752,16 +553,6 @@ def main() -> None:
         "--working-tree", action="store_true", help="Verify a fresh local wheel"
     )
     mode.add_argument("--bundle", type=Path, help="Check a downloaded release bundle")
-    mode.add_argument(
-        "--stable-install",
-        action="store_true",
-        help="Verify the stable release record, public tag, and wheel",
-    )
-    mode.add_argument(
-        "--write-stable-install",
-        action="store_true",
-        help="Update the stable record from a verified published release",
-    )
     parser.add_argument(
         "--browser", action="store_true", help="Run Chromium against the wheel"
     )
@@ -773,14 +564,6 @@ def main() -> None:
         "--output-dir", type=Path, help="Save the wheel, notes, and manifest"
     )
     parser.add_argument(
-        "--install-snippet",
-        type=Path,
-        help="Write the verified install command to Markdown",
-    )
-    parser.add_argument(
-        "--published-version", help="Read the new stable version from its release"
-    )
-    parser.add_argument(
         "--expected-sha", default="", help="Expected full lowercase commit SHA"
     )
     args = parser.parse_args()
@@ -790,29 +573,13 @@ def main() -> None:
         parser.error("--browser requires --sha or --working-tree")
     if args.imports_only and (not args.working_tree or args.browser):
         parser.error("--imports-only requires --working-tree and excludes --browser")
-    if bool(args.published_version) != args.write_stable_install:
-        parser.error(
-            "--published-version and --write-stable-install must be used together"
-        )
-    if args.install_snippet and not args.stable_install:
-        parser.error("--install-snippet requires --stable-install")
     if args.expected_sha and (
-        not (args.bundle or args.stable_install or args.write_stable_install)
-        or not re.fullmatch(COMMIT_PATTERN, args.expected_sha)
+        not args.bundle or not re.fullmatch(COMMIT_PATTERN, args.expected_sha)
     ):
-        parser.error(
-            "--expected-sha requires a full lowercase commit SHA and a bundle or stable mode"
-        )
+        parser.error("--expected-sha requires a full lowercase commit SHA and --bundle")
 
     try:
-        if args.stable_install or args.write_stable_install:
-            sync_stable_install(
-                ROOT,
-                args.expected_sha,
-                published_version=args.published_version,
-                snippet_file=args.install_snippet,
-            )
-        elif args.bundle:
+        if args.bundle:
             check_bundle(args.bundle, args.expected_sha)
         elif args.working_tree:
             check_working_tree(browser=args.browser, imports_only=args.imports_only)

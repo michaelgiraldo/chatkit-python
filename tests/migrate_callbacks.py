@@ -1,4 +1,4 @@
-"""Resume waiting and accepted browser calls written by Turnspan 18."""
+"""Resume waiting and accepted browser calls written by the previous release."""
 
 import asyncio
 import json

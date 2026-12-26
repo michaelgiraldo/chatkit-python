@@ -11,8 +11,8 @@ body:
     id: turnspan-version
     attributes:
       label: Turnspan version or commit
-      description: For a wheel, include the full version with the `+turnspan.N` suffix.
-      placeholder: 1.6.6+turnspan.19
+      description: For a wheel, include the full package version from its release notes.
+      placeholder: 20.0.0
     validations:
       required: true
   - type: input

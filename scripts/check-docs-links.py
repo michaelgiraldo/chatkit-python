@@ -1,6 +1,7 @@
 """Check links and assets in the rendered manual and pages readers open on GitHub."""
 
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -13,16 +14,34 @@ from urllib.parse import unquote, urljoin, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 
 
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+from scripts.release_core import GITHUB_REPO, install_command, label, major
+
+
 class Page(HTMLParser):
     def __init__(self, content: str):
         super().__init__()
         self.anchors: set[str] = set()
         self.links: set[str] = set()
         self.assets: set[str] = set()
+        self.code: list[str] = []
+        self.in_code = False
         self.feed(content)
         self.close()
 
+    def handle_data(self, data: str) -> None:
+        if self.in_code:
+            self.code.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "code":
+            self.in_code = False
+            self.code.append("\n")
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "code":
+            self.in_code = True
         for name, value in attrs:
             if not value:
                 continue
@@ -94,17 +113,31 @@ def check_links(site: Path, *, stable: bool) -> list[str]:
         return [f"No rendered index.html in {site}."]
     errors: set[str] = set()
     if stable:
-        with (ROOT / "stable-release.toml").open("rb") as manifest:
-            record = tomllib.load(manifest)
-        number = record["version"].rsplit(".", 1)[1]
-        index = site / "index.html"
-        if f"turnspan-{number}-for-chatkit" not in pages[index].anchors:
+        record = json.loads((site.parent / "stable-release.json").read_text())
+        version = record["version"]
+        number = label(version)
+        series = major(version)
+        home = pages[site / "index.html"]
+        if f"turnspan-{number.replace('.', '')}-for-chatkit" not in home.anchors:
             errors.add(
                 f"index.html: missing the public Turnspan {number} manual heading."
             )
-        if f"#sha256={record['sha256']}" not in index.read_text(encoding="utf-8"):
+        if f"migrations/{series - 1}-to-{series}/" not in home.links:
+            errors.add("index.html: missing migration link.")
+        if (
+            install_command(version, record["sha256"])
+            not in "".join(home.code).splitlines()
+        ):
             errors.add(
-                "index.html: install command does not pin the published wheel digest."
+                "index.html: install command does not pin the published wheel and digest."
+            )
+        demo = pages.get(site / "quickstart" / "index.html")
+        clone = (
+            f"git clone --branch v{version} --depth 1 {GITHUB_REPO}.git turnspan-demo"
+        )
+        if not demo or clone not in "".join(demo.code).splitlines():
+            errors.add(
+                "quickstart/index.html: demo checkout differs from the release tag."
             )
 
     def check_site_link(source: str, base: str, href: str) -> None:

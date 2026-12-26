@@ -10,6 +10,8 @@ check_install() {
 }
 check_install '' - <<'PY'
 from importlib.util import find_spec
+from importlib.metadata import distribution
+assert distribution("turnspan").metadata["Name"] == "turnspan"
 from agents import Agent
 from turnspan import Server
 from turnspan.agents import AgentContext
