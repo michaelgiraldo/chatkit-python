@@ -171,6 +171,7 @@ async def deliver_turn_events[TContext](
                         (
                             ErrorEvent,
                             ThreadCreatedEvent,
+                            ThreadItemAddedEvent,
                             ThreadUpdatedEvent,
                             ThreadItemDoneEvent,
                             ThreadItemRemovedEvent,

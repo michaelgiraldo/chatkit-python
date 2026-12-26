@@ -869,6 +869,9 @@ async def test_interrupted_guardrail_retraction_settles_the_batch(tmp_path: Path
         async def delete_thread_items(
             self, thread_id, item_ids, context, *, turn_id=None
         ):
+            # Block retraction only. Tool dispatch now takes a write lock
+            # before the guardrail runs, so locking earlier blocks that check.
+            peer.execute("BEGIN IMMEDIATE")
             started.set()
             await super().delete_thread_items(
                 thread_id, item_ids, context, turn_id=turn_id
@@ -879,7 +882,6 @@ async def test_interrupted_guardrail_retraction_settles_the_batch(tmp_path: Path
     assert stream.thread_id and stream.turn_id
     async with asyncio.timeout(5), stream:
         with closing(sqlite3.connect(path)) as peer:
-            peer.execute("BEGIN IMMEDIATE")
             read = asyncio.create_task(anext(stream))
             try:
                 await started.wait()

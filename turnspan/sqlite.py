@@ -837,6 +837,12 @@ class SQLiteThreadStore[TContext: UserContext](
             scope = (thread_id, context.user_id, turn_id)
             self._require_running_turn(conn, *scope)
             self._finish_turn_in_transaction(conn, scope, TurnOutcome.FAILED)
+            # Unlike normal settlement, retirement also revokes delivery.
+            conn.execute(
+                """UPDATE thread_turns SET is_current=0
+                WHERE thread_id=? AND user_id=? AND id=?""",
+                scope,
+            )
             return _sqlite_execution.status(conn, scope)
 
     @_on_worker

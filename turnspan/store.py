@@ -354,7 +354,8 @@ class ThreadStore[TContext = Any](ABC):
     ) -> ExecutionStatus:
         """Fail only this caller's current running attempt and preserve its receipts.
 
-        Release staged writes and pending inputs in the same transaction.
+        Revoke delivery ownership, release staged writes and cancel pending
+        callbacks in the same transaction.
         Reject a changed owner or a settled attempt with ConflictError.
         """
         ...

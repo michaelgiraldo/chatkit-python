@@ -242,3 +242,31 @@ async def test_shared_agent_keeps_each_callers_authority(tmp_path: Path):
         await run(second)
         resume.set()
     assert started == ["mark"]
+
+
+@pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
+async def test_interrupted_attempt_cannot_publish_late_output(
+    tmp_path: Path, delivery: Literal["streaming", "reviewed_text"]
+):
+    path = tmp_path / "interrupted.db"
+    reports = []
+    peer = Server(Agent(name="Recovery"), store=SQLiteThreadStore[RequestContext](path))
+
+    async def late_answer(_):
+        assert stream.thread_id and stream.turn_id
+        await peer.interrupt_execution(stream.thread_id, stream.turn_id, OWNER)
+        return ModelStep(output=[assistant_message("obsolete")])
+
+    server = Server(
+        Agent(name="First", model=ScriptedModel([ModelStep(responder=late_answer)])),
+        store=SQLiteThreadStore[RequestContext](path),
+        delivery=delivery,
+        on_diagnostic=reports.append,
+        run_config=RunConfig(tracing_disabled=True, output_guardrails=[allow_text]),
+    )
+    opened = await server.execute(CreateThread(input=message("Start")), OWNER)
+    assert isinstance(opened, StreamingResult)
+    stream: StreamingResult = opened
+    events = await run(stream, TurnState.FAILED)
+    assert "obsolete" not in str(events)
+    assert not reports and not any(isinstance(e, ErrorEvent) for e in events)
