@@ -130,13 +130,19 @@ gh workflow run turnspan-release.yml --repo michaelgiraldo/chatkit-python \
 
 The workflow builds one wheel from the verified commit and tests it on both
 Python versions. Checks include imports, app routes, attachments, browser
-tools, saved approvals and recovery after a restart. The test
-consumer checks all declared dependency groups, renders exported widgets,
-records span events and simulates failures in storage, agent execution and HTTP delivery. The
-public install command enables FastAPI and SQLite. The Chromium tests
-also match the error reference shown to a visitor with the response header
-and application report. If the release tag already points to a different
-commit, prepare a new version and verify its merged commit.
+tools, saved approvals and recovery after a restart. The consumer tests
+stop worker processes at different points around an approved external
+write. They check the [recovery decision](../guides/execution.md) against
+a separate record of what the synthetic destination received.
+
+The verifier checks the declared dependency groups, renders exported
+widgets, records span events and simulates failures in storage, execution
+and HTTP delivery. Chromium verifies the error reference against the
+response header and app report. It also reloads a failed regeneration
+before checking that a successful retry replaces the previous answer.
+
+If the release tag already points to a different commit, prepare a new
+version and verify its merged commit.
 
 ## Publish the verified wheel
 

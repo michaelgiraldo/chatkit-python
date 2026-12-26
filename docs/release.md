@@ -9,10 +9,31 @@ publishes to PyPI.
 ## Unreleased
 
 Read the [upgrade guide from Turnspan 18](migrations/18-to-19.md) before
-switching workers. The Python minimum stays at 3.14 and the SQLite schema
-stays at 3. Custom stores and existing review records need attention.
+switching workers. Python 3.14 remains the minimum. Stop old writers and
+back up SQLite before opening the database with **schema 4**. Custom
+stores and widget handlers that run an agent need changes.
 
-### Agent runs and recovery
+### Execution and recovery
+
+- Check ownership before model and local tool calls through the
+  [Agents SDK run hooks](guides/prepare-your-app-for-production.md).
+  Submitting an older form cannot replace a newer pending approval,
+  form or browser call.
+- Inspect [execution status](guides/execution.md) across restarts. Retire
+  a failed worker’s attempt with `Server.interrupt_execution`. Track external
+  writes with `AgentContext.run_effect` and record verified outcomes with
+  `Server.resolve_effect`. Turnspan never automatically replays these writes.
+- [Deduplicate Python sends](guides/respond-to-user-message.md#prevent-duplicate-sends-from-python)
+  with `operation_key`. Reusing a key for the same command returns a receipt.
+- Keep the original transcript and private model history until a
+  [retry](concepts/model-memory.md#retry-a-message) succeeds. Publish both
+  together on completion.
+- [Return `RunAgent`](concepts/actions.md#hand-off-to-the-agent) from an
+  async widget handler. Yielding it from a generator is no longer supported.
+- Follow one execution through multiple requests with `execution_id` and
+  `revision` in [diagnostic schema 2](api/turnspan/diagnostics.md).
+
+### Agents SDK and run policy
 
 - Require [Agents SDK 0.30.0](https://github.com/openai/openai-agents-python/releases/tag/v0.30.0)
   and [OpenAI Python 3.76.1](https://github.com/openai/openai-python/releases/tag/v3.76.1).
@@ -30,7 +51,7 @@ stays at 3. Custom stores and existing review records need attention.
 ### Thread writes and request limits
 
 - Locked and closed threads stay readable. Block new work, edits, deletes
-  and destructive retries. Custom stores must check status inside writes
+  and retries. Custom stores must check status inside writes
   and accept [`require_active`](guides/custom-store.md#enforce-thread-status)
   on `patch_thread`.
 - Limit [FastAPI request bodies](api/turnspan/fastapi.md) to 34 MB and
