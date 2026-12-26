@@ -12,7 +12,7 @@ def test_writer_is_verified_separately_from_the_candidate(tmp_path, monkeypatch,
     release = import_module("scripts.check-release")
     published = b"published writer"
     writer = release.Migration(
-        release.PREVIOUS_RELEASE.version, sha256(published).hexdigest(), ()
+        "20.0.0", sha256(published).hexdigest(), {}
     )
     candidate = tmp_path / release.wheel_name(writer.version)
     candidate.write_bytes(b"candidate")

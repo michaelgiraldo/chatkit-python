@@ -6,6 +6,7 @@ app retains. Use a disposable account and synthetic messages for these checks.
 | Check | Evidence to collect |
 | --- | --- |
 | [Installed build](pin-the-fork.md#verify-what-serves-live-traffic) | The serving revision uses the intended wheel and source commit. |
+| [Wheel migration](../migrations/19-to-20.md) | Replace the Turnspan 19 dependency and verify the new environment before switching workers. |
 | [Store migration](../migrations/18-to-19.md#switch-writers-together) | Rehearse the schema 4 upgrade on a copy. [Verify pending approvals, callbacks and retry history](../migrations/18-to-19.md#rehearse-a-restart) after restart. |
 | [Access control](#security-and-authentication) | The owner can reopen a thread. Another visitor cannot read it or use its attachments. |
 | [Streaming](#check-thread-history-with-a-signed-visitor-session) | Stop a reply, reopen the partial result and send a follow-up. |

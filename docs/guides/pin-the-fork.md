@@ -2,15 +2,16 @@
 
 # Install Turnspan in an app
 
-Turnspan uses the distribution name `openai-chatkit` and the Python import
-`turnspan`. A package name alone can resolve to the upstream build on PyPI.
+From 20.0.0 onward the distribution and Python import are both `turnspan`.
+Install from GitHub. A bare name does not identify a verified wheel.
+[Moving from the old distribution?](../migrations/19-to-20.md)
 Use the verified wheel URL and SHA-256 from the release notes.
 The release manifest identifies the source commit that produced the wheel.
 For development checkouts, pin the full source commit.
 
 ## Choose install extras
 
-The brackets in `openai-chatkit[fastapi,sqlite]` list optional dependencies
+The brackets in `turnspan[fastapi,sqlite]` list optional dependencies
 that Python installs alongside Turnspan. Each extra supplies a different
 part of the app.
 
@@ -21,7 +22,7 @@ part of the app.
 | `opentelemetry` | You want to [add Turnspan events to your app's recording span](../api/turnspan/observability.md#attach-events-to-an-existing-span). Plain text and JSON logging work with the base package. |
 | `templates` | You load exported `.widget` files and fill in their layout with your app’s data. You can also [build cards and forms directly in Python](build-interactive-responses-with-widgets.md#build-widgets-in-python) using the base package. |
 
-Choose `openai-chatkit[fastapi,sqlite]` for a FastAPI app with a local
+Choose `turnspan[fastapi,sqlite]` for a FastAPI app with a local
 conversation database. The base package includes the OpenAI Agents SDK and
 OpenAI Python SDK. Add `templates` within the same brackets to load widget
 templates.
@@ -31,7 +32,7 @@ templates.
 ## Pin Turnspan as a dependency
 
 Choose a version from the [published releases](https://github.com/michaelgiraldo/chatkit-python/releases).
-In your app's `pyproject.toml`, keep `openai-chatkit` in the
+In your app's `pyproject.toml`, keep `turnspan` in the
 `dependencies` list. If you specify an exact version there, use the
 version declared by the chosen release. Copy the wheel URL from its release
 notes up to the `#sha256` fragment. The `tool.uv.sources` URL uses the address
@@ -39,7 +40,7 @@ without the fragment.
 
 ```toml
 [tool.uv.sources]
-openai-chatkit = { url = "VERIFIED_WHEEL_URL" }
+turnspan = { url = "VERIFIED_WHEEL_URL" }
 ```
 
 For a development build, use the full
@@ -48,7 +49,7 @@ that archive.
 
 ```toml
 [tool.uv.sources]
-openai-chatkit = { url = "https://github.com/michaelgiraldo/chatkit-python/archive/COMMIT_SHA.tar.gz" }
+turnspan = { url = "https://github.com/michaelgiraldo/chatkit-python/archive/COMMIT_SHA.tar.gz" }
 ```
 
 Refresh the lock and install it with the Python version your app runs.
@@ -66,7 +67,8 @@ manifest before committing the lockfile. Commit both
 your build so it installs the reviewed dependency graph.
 
 Before changing the pin on an existing app, follow the migration for the
-version you are adopting. See [Upgrade from Turnspan 18](../migrations/18-to-19.md),
+version you are adopting. See [Upgrade from Turnspan 19](../migrations/19-to-20.md),
+[Upgrade from Turnspan 18](../migrations/18-to-19.md),
 [Migrate from 17 to 18](../migrations/17-to-18.md), or look up an
 [earlier release](../release.md).
 
@@ -85,8 +87,10 @@ candidate's minimum versions.
 turnspan_checkout=/absolute/path/to/turnspan
 candidate_env="$(mktemp -d)/venv"
 UV_PROJECT_ENVIRONMENT="$candidate_env" uv sync --locked
+# Remove the old Turnspan distribution before overlaying the candidate.
+uv pip uninstall --python "$candidate_env/bin/python" openai-chatkit
 uv pip install --python "$candidate_env/bin/python" \
-  --reinstall-package openai-chatkit --editable "${turnspan_checkout}[fastapi,sqlite]"
+  --reinstall-package turnspan --editable "${turnspan_checkout}[fastapi,sqlite]"
 "$candidate_env/bin/python" -c 'import turnspan; print(turnspan.__file__)'
 "$candidate_env/bin/python" -m pytest
 ```
@@ -99,7 +103,7 @@ a mismatch because the temporary environment uses the candidate. Investigate
 missing packages or incompatible runtime dependencies reported by the check.
 
 The candidate can replace packages in the temporary environment. Check
-the [resolved SDK versions](../migrations/18-to-19.md#update-the-environment)
+the [resolved SDK versions](../migrations/19-to-20.md#check-the-new-environment)
 with the temporary environment's Python. Before adopting a release, update
 the version and source pin, regenerate the lockfile, and run `uv sync --locked`
 again.
@@ -107,10 +111,9 @@ again.
 ## Verify the installed build
 
 For a direct GitHub install, use the Python interpreter that runs your app.
-Replace `EXPECTED_VERSION` with the full version, including the fork suffix.
+Replace `EXPECTED_VERSION` with the full version, such as `20.0.0`.
 Replace `EXPECTED_SOURCE_URL` with the pinned HTTPS archive or wheel URL
-before its hash fragment. Copy the URL exactly, including `%2B` in a release
-URL. This checks installed metadata. Verify the wheel digest separately
+before its hash fragment. Copy the URL exactly, preserving URL encoding. This checks installed metadata. Verify the wheel digest separately
 against `uv.lock` and the release manifest.
 
 For a wheel installed from disk, verify the local file's SHA-256 against
@@ -124,9 +127,9 @@ import json
 from importlib.metadata import distribution
 
 expected = "EXPECTED_SOURCE_URL"
-package = distribution("openai-chatkit")
+package = distribution("turnspan")
 if package.version != "EXPECTED_VERSION":
-    raise SystemExit(f"Unexpected openai-chatkit version {package.version}.")
+    raise SystemExit(f"Unexpected turnspan version {package.version}.")
 
 metadata = package.read_text("direct_url.json")
 if metadata is None:
@@ -136,7 +139,7 @@ installed = json.loads(metadata)["url"]
 if installed != expected:
     raise SystemExit("The installed source URL differs from the expected URL.")
 
-print(f"openai-chatkit {package.version} matches the expected source URL.")
+print(f"turnspan {package.version} matches the expected source URL.")
 PY
 ```
 

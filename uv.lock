@@ -817,106 +817,6 @@ wheels = [
 ]
 
 [[package]]
-name = "openai-chatkit"
-version = "1.6.6+turnspan.19"
-source = { editable = "." }
-dependencies = [
-    { name = "openai" },
-    { name = "openai-agents" },
-    { name = "pydantic" },
-]
-
-[package.optional-dependencies]
-fastapi = [
-    { name = "anyio" },
-    { name = "fastapi" },
-    { name = "starlette" },
-]
-opentelemetry = [
-    { name = "opentelemetry-api" },
-]
-sqlite = [
-    { name = "anyio" },
-]
-templates = [
-    { name = "jinja2" },
-    { name = "jsonschema" },
-    { name = "referencing" },
-]
-
-[package.dev-dependencies]
-browser = [
-    { name = "httpx2" },
-    { name = "playwright" },
-    { name = "uvicorn" },
-]
-demo = [
-    { name = "httpx2" },
-    { name = "uvicorn" },
-]
-dev = [
-    { name = "anyio" },
-    { name = "httpx2" },
-    { name = "packaging" },
-    { name = "pyright" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "ruff" },
-    { name = "starlette" },
-    { name = "uvicorn" },
-]
-docs = [
-    { name = "mkdocstrings-python" },
-    { name = "zensical" },
-]
-lint = [
-    { name = "ruff" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "anyio", marker = "extra == 'fastapi'", specifier = ">=4.16.0,<5" },
-    { name = "anyio", marker = "extra == 'sqlite'", specifier = ">=4.16.0,<5" },
-    { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.168.5,<1" },
-    { name = "jinja2", marker = "extra == 'templates'", specifier = ">=3.1.6,<4" },
-    { name = "jsonschema", marker = "extra == 'templates'", specifier = ">=4.26.0,<5" },
-    { name = "openai", specifier = ">=3.76.1,<4" },
-    { name = "openai-agents", specifier = ">=0.30.0,<0.31" },
-    { name = "opentelemetry-api", marker = "extra == 'opentelemetry'", specifier = ">=1.46.2,<2" },
-    { name = "pydantic", specifier = ">=2.14.4,<3" },
-    { name = "referencing", marker = "extra == 'templates'", specifier = ">=0.37.0,<1" },
-    { name = "starlette", marker = "extra == 'fastapi'", specifier = ">=1.11.2,<2" },
-]
-provides-extras = ["fastapi", "opentelemetry", "sqlite", "templates"]
-
-[package.metadata.requires-dev]
-browser = [
-    { name = "httpx2", specifier = ">=2.18.2,<3" },
-    { name = "playwright", specifier = "==1.66.1" },
-    { name = "uvicorn", specifier = ">=0.58.0,<1" },
-]
-demo = [
-    { name = "httpx2", specifier = ">=2.18.2,<3" },
-    { name = "uvicorn", specifier = ">=0.58.0,<1" },
-]
-dev = [
-    { name = "anyio", specifier = ">=4.16.0,<5" },
-    { name = "httpx2", specifier = ">=2.18.2,<3" },
-    { name = "packaging", specifier = ">=26.4" },
-    { name = "pyright", specifier = ">=1.1.414,<2" },
-    { name = "pytest", specifier = ">=9.2.0,<10" },
-    { name = "pytest-asyncio", specifier = ">=1.5.0,<2" },
-    { name = "ruff", specifier = "==0.17.8" },
-    { name = "starlette", specifier = ">=1.11.2,<2" },
-    { name = "uvicorn", specifier = ">=0.58.0,<1" },
-]
-docs = [
-    { name = "mkdocstrings-python", specifier = ">=2.0.12,<3" },
-    { name = "zensical", specifier = ">=0.1.8,<0.2" },
-]
-lint = [{ name = "ruff", specifier = "==0.17.8" }]
-
-[[package]]
 name = "opentelemetry-api"
 version = "1.46.2"
 source = { registry = "https://pypi.org/simple" }
@@ -1459,6 +1359,106 @@ sdist = { url = "https://files.pythonhosted.org/packages/ee/9f/c5201d42a484c061e
 wheels = [
     { url = "https://files.pythonhosted.org/packages/51/e9/3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9/truststore-0.10.5-py3-none-any.whl", hash = "sha256:9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c", size = 19017, upload-time = "2026-10-12T22:27:30.377Z" },
 ]
+
+[[package]]
+name = "turnspan"
+version = "20.0.0"
+source = { editable = "." }
+dependencies = [
+    { name = "openai" },
+    { name = "openai-agents" },
+    { name = "pydantic" },
+]
+
+[package.optional-dependencies]
+fastapi = [
+    { name = "anyio" },
+    { name = "fastapi" },
+    { name = "starlette" },
+]
+opentelemetry = [
+    { name = "opentelemetry-api" },
+]
+sqlite = [
+    { name = "anyio" },
+]
+templates = [
+    { name = "jinja2" },
+    { name = "jsonschema" },
+    { name = "referencing" },
+]
+
+[package.dev-dependencies]
+browser = [
+    { name = "httpx2" },
+    { name = "playwright" },
+    { name = "uvicorn" },
+]
+demo = [
+    { name = "httpx2" },
+    { name = "uvicorn" },
+]
+dev = [
+    { name = "anyio" },
+    { name = "httpx2" },
+    { name = "packaging" },
+    { name = "pyright" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "ruff" },
+    { name = "starlette" },
+    { name = "uvicorn" },
+]
+docs = [
+    { name = "mkdocstrings-python" },
+    { name = "zensical" },
+]
+lint = [
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "anyio", marker = "extra == 'fastapi'", specifier = ">=4.16.0,<5" },
+    { name = "anyio", marker = "extra == 'sqlite'", specifier = ">=4.16.0,<5" },
+    { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.168.5,<1" },
+    { name = "jinja2", marker = "extra == 'templates'", specifier = ">=3.1.6,<4" },
+    { name = "jsonschema", marker = "extra == 'templates'", specifier = ">=4.26.0,<5" },
+    { name = "openai", specifier = ">=3.76.1,<4" },
+    { name = "openai-agents", specifier = ">=0.30.0,<0.31" },
+    { name = "opentelemetry-api", marker = "extra == 'opentelemetry'", specifier = ">=1.46.2,<2" },
+    { name = "pydantic", specifier = ">=2.14.4,<3" },
+    { name = "referencing", marker = "extra == 'templates'", specifier = ">=0.37.0,<1" },
+    { name = "starlette", marker = "extra == 'fastapi'", specifier = ">=1.11.2,<2" },
+]
+provides-extras = ["fastapi", "opentelemetry", "sqlite", "templates"]
+
+[package.metadata.requires-dev]
+browser = [
+    { name = "httpx2", specifier = ">=2.18.2,<3" },
+    { name = "playwright", specifier = "==1.66.1" },
+    { name = "uvicorn", specifier = ">=0.58.0,<1" },
+]
+demo = [
+    { name = "httpx2", specifier = ">=2.18.2,<3" },
+    { name = "uvicorn", specifier = ">=0.58.0,<1" },
+]
+dev = [
+    { name = "anyio", specifier = ">=4.16.0,<5" },
+    { name = "httpx2", specifier = ">=2.18.2,<3" },
+    { name = "packaging", specifier = ">=26.4" },
+    { name = "pyright", specifier = ">=1.1.414,<2" },
+    { name = "pytest", specifier = ">=9.2.0,<10" },
+    { name = "pytest-asyncio", specifier = ">=1.5.0,<2" },
+    { name = "ruff", specifier = "==0.17.8" },
+    { name = "starlette", specifier = ">=1.11.2,<2" },
+    { name = "uvicorn", specifier = ">=0.58.0,<1" },
+]
+docs = [
+    { name = "mkdocstrings-python", specifier = ">=2.0.12,<3" },
+    { name = "zensical", specifier = ">=0.1.8,<0.2" },
+]
+lint = [{ name = "ruff", specifier = "==0.17.8" }]
 
 [[package]]
 name = "typing-extensions"
