@@ -11,12 +11,13 @@ Pass a database file path. The store opens a new connection for each
 operation, so `:memory:` and an empty path would lose the schema between
 operations. The constructor rejects both. Use a temporary file for tests.
 
-The constructor migrates the schema when it opens an older database.
-[Rehearse the upgrade](../../migrations/15-to-16.md#upgrade-a-sqlite-database)
+The constructor upgrades older databases to schema 4 when it opens them.
+[Rehearse the upgrade](../../migrations/18-to-19.md#rehearse-a-restart)
 before switching writers. Item pages and retries follow the order the store
 accepted items, even when their creation timestamps differ.
 
-Thread deletion removes the transcript and private model history. Plan
+Thread deletion removes the transcript, private model history, execution
+receipts and operation keys. Plan
 [attachment cleanup](../../guides/upload-files.md#enforce-attachment-access-control)
 separately for the attachment records and the files themselves.
 

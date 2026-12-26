@@ -168,8 +168,9 @@ cannot substitute for it. A missing, disabled or ambiguous registration
 raises `ApprovalError` before formatting summaries, accepting a new approval
 or starting its stream. The diagnostic stage is `verify_checkpoint`.
 
-- If the turn is `WAITING`, restore the original tool and request the
-  summaries again. No new decision was recorded.
+- If the [current wait](execution.md#choose-the-next-step) is `APPROVAL`,
+  restore the original tool and request the summaries again. An older
+  `WAITING` record may already have a successor.
 - If the successor is `ACCEPTED`, restore the tool and call
   `continue_approval` with the same successor ID. Check the saved state
   first if another worker could have started it.

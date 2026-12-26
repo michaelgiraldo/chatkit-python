@@ -7,9 +7,11 @@ and how long to retain them in your app.
 
 ## Write JSON logs
 
-The plain failure message includes the request reference. For searchable
-fields, configure a dedicated handler once at application startup. Set the
-logger level to `INFO` to include request completions.
+The plain failure message includes the request reference. After the
+attempt starts, use `execution_id` to follow the goal across requests and
+`revision` to find the [attempt](../../guides/execution.md#find-the-right-attempt).
+For searchable fields, configure a dedicated handler once at application
+startup. Set the logger level to `INFO` to include request completions.
 
 ```python
 import logging

@@ -124,7 +124,9 @@ run hosted tools within a model request. A child launched with
 provider retries can also run independently of these checks. Protect
 external changes at the destination. Verify authority as close as possible
 to the write, deduplicate repeated operations and check the outcome of an
-interrupted request before retrying it.
+interrupted request before retrying it. Use [`AgentContext.run_effect`](execution.md#track-external-writes)
+to track an action through a worker restart. Test recovery against a
+destination that accepts the supplied idempotency key.
 
 ### Authenticate your ChatKit endpoint
 

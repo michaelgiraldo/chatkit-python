@@ -180,8 +180,8 @@ Submit each user message through the server. A live Agents SDK
 users, so it rejects a shared queue at construction. It also takes a shallow
 copy of the run configuration. Set the options before creating the server.
 
-Turnspan can resume a tool approval. A provider pausing inference at a
-reasoning deadline needs a different worker and a durable resume policy.
+Turnspan can resume a tool approval. Resuming inference after a provider
+deadline would require a separate policy for time and spending limits.
 Leave persistent reasoning off. Turnspan rejects that model setting. If a
 provider still returns a checkpoint, the turn fails at `validate_policy`
 without committing a final reply or advancing model history. Streaming
@@ -195,7 +195,7 @@ of a turn that started running. A visitor can disconnect after seeing only
 part of an answer. A pending form, browser tool or [tool approval](tool-approvals.md)
 can produce `TurnOutcome.WAITING`. Cancelling a running turn normally
 produces `CANCELLED`. A reply that was already committed can still yield
-`COMPLETED`. Use `turn.id` to identify the turn and
+`COMPLETED`. Use `turn.id` to identify the [attempt](execution.md#find-the-right-attempt) and
 [`current_request_id()`](../api/turnspan/diagnostics.md) for the request.
 
 If a storage failure prevents the turn from settling, Turnspan cannot confirm

@@ -27,6 +27,10 @@ Use `on_diagnostic` for individual failures and `on_request_finished` for the
 final request outcome. The [logging and tracing guide](observability.md)
 shows how to write JSON logs or attach events to an OpenTelemetry span.
 
+After a disconnect or restart, read [`Server.execution_status`](execution.md).
+Use the [recovery guide](../../guides/execution.md) to distinguish a pending
+input from an uncertain tool result.
+
 ## Storage and models
 
 - [`SQLiteThreadStore`](sqlite.md) provides

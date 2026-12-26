@@ -24,6 +24,13 @@ Use an [operation key](../../guides/respond-to-user-message.md#prevent-duplicate
 to deduplicate Python sends. A result with `replayed=True` is a read-only
 receipt. Its `final_state` describes the original turn at lookup time.
 
+## Inspect and recover work
+
+Read `Server.execution_status` for the authenticated caller. Restrict
+`Server.interrupt_execution` and `Server.resolve_effect` to authorized
+recovery code. The [recovery guide](../../guides/execution.md) explains
+how to verify a lost worker and record external results.
+
 ## Approvals
 
 Authorize the reviewer in your application. Call `Server.pending_reviews`

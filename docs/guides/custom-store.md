@@ -13,6 +13,7 @@ below from [`turnspan.errors`](../api/turnspan/errors.md).
 
 | To support | Add to the base store |
 | --- | --- |
+| [Deduplicated Python sends](respond-to-user-message.md#prevent-duplicate-sends-from-python) | `load_operation` and a binding check inside `begin_turn` |
 | [Forms and retries](#claim-forms-and-retry-messages) | `claim_pending_item` for forms, `load_retry_target` and `begin_retry` for retries |
 | [File uploads](#bind-attachments-to-messages) | `AttachmentRecordStore` |
 | [Browser tools](#implement-the-client-tool-lifecycle) | `ClientToolThreadStore` |
@@ -83,10 +84,17 @@ owns the thread. This tells an open stream to stop. Use its base class
 `ConflictError` for other conflicts, such as a second attempt to start
 the current turn. A late `finish_turn` returns the saved disposition.
 
-Implement `require_running_turn(thread_id, turn_id, context)` with one
-caller-scoped read of the current turn ID and state. Raise
-`TurnSupersededError` unless both the ID matches and the state is
-`RUNNING`. This stops new work even if the current turn already settled.
+Return the [execution identity](execution.md#find-the-right-attempt) from
+`start_turn` in the exclusive start transaction. A new execution uses its
+first turn ID and revision zero. When claiming the current wait, save the
+same execution ID and increment the revision once. An older form submitted
+after a different execution finishes starts a new execution.
+
+Implement `require_running_turn(thread_id, turn_id, context, *, starting_tool=False)`.
+Read the current turn ID and state in the caller’s scope. Raise
+`TurnSupersededError` unless the ID matches and the state is `RUNNING`.
+For `starting_tool=True`, count the dispatch authorization in that same
+transaction. This count cannot prove an external action succeeded.
 Keep `require_current_turn` for delivery of a committed reply. The same
 turn can still send its last event after it finishes.
 
@@ -116,6 +124,20 @@ check for other pending inputs under the same lock. If the last one is gone,
 cancel the waiting turn and discard its retry candidate in that transaction.
 A direct form claim without a successor completes the waiting turn when it
 answers the final input. Leave running turns to their producers.
+
+## Preserve evidence across restarts
+
+Read `execution_status` in one snapshot. Report the wait reason only for
+a current waiting attempt. Include all effect receipts for that execution.
+For `interrupt_execution`, check the current running owner, fail it and
+revoke ownership in a single transaction. Preserve the receipts.
+
+In `reserve_effect`, check the running owner and insert a unique reservation
+per caller, thread and action key with an opaque ID and `UNKNOWN` outcome.
+In `resolve_effect`, match the caller, thread, original attempt and effect
+ID. Allow identical confirmations and reject conflicting ones, even after
+ownership changes. Delete the records with their thread.
+[Recovery example](execution.md#track-external-writes)
 
 ## Claim forms and retry messages
 

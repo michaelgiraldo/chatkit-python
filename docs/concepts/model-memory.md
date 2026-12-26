@@ -65,7 +65,11 @@ browser tool. The store keeps these requests available across restarts.
   repeating an operation with external consequences.
 
 An accepted retry still supersedes the previous turn and cancels its pending
-browser call. A failed retry cannot reactivate that call. When an SDK handoff
+browser call. A failed retry cannot reactivate that call or restore the
+previous turn’s authority to resume an approval. [External action receipts](../guides/execution.md#track-external-writes)
+survive the branch change.
+
+When an SDK handoff
 filter rewrites prior context, Turnspan starts replay from the rewritten
 history. Retrying a message from before that handoff restores the earlier context.
 

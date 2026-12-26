@@ -37,7 +37,8 @@ The same `TimeoutError` permits several outcomes.
 | What you verify | Safe next step |
 | --- | --- |
 | The store reports `COMPLETED` and the reply is visible | Reload the thread. The reply is already saved. |
-| The turn is `WAITING` | Resume the pending [approval](tool-approvals.md), form or browser tool through the app. |
+| The [current attempt](execution.md#choose-the-next-step) is `WAITING` and reports `ANSWER` | Resume its [approval](tool-approvals.md), form or browser tool through the app. |
+| A worker disappeared while `RUNNING` | [Verify its status and check external receipts](execution.md#retire-a-lost-worker). |
 | The turn failed and the booking service has a receipt | Recover the booking result using that receipt. Repeating the tool could create a second booking. |
 | A write cannot be confirmed | Check the database and the external system before sending another request. |
 | Your app proves the action is safe to repeat | Offer a retry through your application. |
