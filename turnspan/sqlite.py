@@ -716,6 +716,15 @@ class SQLiteThreadStore[TContext: UserContext](
             self._require_current_turn(conn, thread_id, context.user_id, turn_id)
 
     @_on_worker
+    def require_running_turn(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> None:
+        with closing(self._create_connection()) as conn:
+            state = self._require_current_turn(conn, thread_id, context.user_id, turn_id)
+            if state is not TurnState.RUNNING:
+                raise TurnSupersededError("The turn cannot start more work")
+
+    @_on_worker
     def load_turn_state(
         self, thread_id: str, turn_id: str, context: TContext
     ) -> TurnState:

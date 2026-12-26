@@ -84,7 +84,7 @@ class ThreadInactiveError(ConflictError):
 
 
 class TurnSupersededError(ConflictError):
-    """Another turn owns the thread, or the thread no longer exists."""
+    """This turn lost ownership or no longer has authority to execute."""
 
     reason = FailureCode.SUPERSEDED
 

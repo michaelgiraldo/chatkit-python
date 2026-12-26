@@ -414,6 +414,8 @@ async def _check_model_memory[TContext](
         and await peer.load_item(thread_id, reply.id, context) == reply,
         "Publishing a final model reply must also settle its turn",
     )
+    with _expect_superseded("require_running_turn after completion"):
+        await peer.require_running_turn(thread_id, reader, new_context())
     completed = await peer.load_thread_items(
         thread_id, None, 2, "asc", new_context(), include_hidden=False
     )
@@ -511,13 +513,20 @@ async def check_thread_store[TContext](
             peer, thread.id, new_context, "start_turn", LockedStatus()
         ):
             await store.start_turn(thread.id, older_turn, older_context)
+        with _expect_superseded("require_running_turn before start"):
+            await store.require_running_turn(thread.id, older_turn, older_context)
         await store.start_turn(thread.id, older_turn, older_context)
         await store.require_current_turn(thread.id, older_turn, older_context)
+        await peer.require_running_turn(thread.id, older_turn, new_context())
+        with _expect_superseded("require_running_turn for another user"):
+            await peer.require_running_turn(thread.id, older_turn, fresh(other_context))
         newer_context = new_context()
         await peer.begin_turn(thread.id, newer_turn, newer_context)
         await peer.require_current_turn(thread.id, newer_turn, newer_context)
         with _expect_superseded("require_current_turn"):
             await store.require_current_turn(thread.id, older_turn, older_context)
+        with _expect_superseded("require_running_turn after replacement"):
+            await store.require_running_turn(thread.id, older_turn, older_context)
         with _expect_superseded("patch_thread"):
             await store.patch_thread(
                 thread.id, {"title": "Stale title"}, older_context, turn_id=older_turn

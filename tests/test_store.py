@@ -339,7 +339,8 @@ async def test_core_store_check_requires_admitted_messages(tmp_path: Path):
 
 
 @pytest.mark.parametrize(
-    "operation", ["require_current_turn", "patch_thread", "start_turn"]
+    "operation",
+    ["require_current_turn", "require_running_turn", "patch_thread", "start_turn"],
 )
 async def test_core_store_check_requires_precise_ownership_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str

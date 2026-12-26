@@ -83,6 +83,13 @@ owns the thread. This tells an open stream to stop. Use its base class
 `ConflictError` for other conflicts, such as a second attempt to start
 the current turn. A late `finish_turn` returns the saved disposition.
 
+Implement `require_running_turn(thread_id, turn_id, context)` with one
+caller-scoped read of the current turn ID and state. Raise
+`TurnSupersededError` unless both the ID matches and the state is
+`RUNNING`. This stops new work even if the current turn already settled.
+Keep `require_current_turn` for delivery of a committed reply. The same
+turn can still send its last event after it finishes.
+
 Implement `commit_model_reply` as one write transaction. Check the running
 owner, insert the final assistant item, and commit the native model exchange.
 With `finish_turn=True`, settle the turn in that same transaction. A widget

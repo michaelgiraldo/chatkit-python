@@ -292,6 +292,17 @@ class ThreadStore[TContext = Any](ABC):
         pass
 
     @abstractmethod
+    async def require_running_turn(
+        self, thread_id: str, turn_id: str, context: TContext
+    ) -> None:
+        """Check current ownership and running state in one caller-scoped read.
+
+        Raise `TurnSupersededError` unless this turn is authorized to start
+        more work. A current but settled turn may still deliver its last event.
+        """
+        pass
+
+    @abstractmethod
     async def load_turn_state(
         self, thread_id: str, turn_id: str, context: TContext
     ) -> TurnState:
