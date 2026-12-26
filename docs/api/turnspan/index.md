@@ -12,7 +12,7 @@ signatures alongside these module guides.
 | Starting point | Entry point |
 | --- | --- |
 | A FastAPI route with a raw HTTP request | Call [`process_request`](fastapi.md#request-handlers). It parses the request, returns JSON or a stream, and closes the stream on disconnect. Install the `fastapi` extra. |
-| A FastAPI route that checks the requested action before dispatch | Call [`parse_request`](protocol.md), apply your policy, then pass the parsed request to [`process_operation`](fastapi.md#request-handlers). |
+| A FastAPI route that checks the requested action before dispatch | Call [`read_request`](fastapi.md#request-handlers) to enforce the body limit, apply your policy, then pass the parsed request to `process_operation`. |
 | A custom transport delivering ChatKit requests | Pass a parsed [browser request](requests.md) to [`Server.process`](server.md#operations). Use [`turnspan.protocol`](protocol.md) to encode replies and events. |
 | Python code calling the server directly | Pass a typed [operation](operations.md) and the request context to [`Server.execute`](server.md#operations). |
 

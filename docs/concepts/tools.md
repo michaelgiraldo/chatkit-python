@@ -20,6 +20,8 @@ tool can also send progress or widgets to the browser.
 
 If a tool requires human authorization, [pause for tool approval](../guides/tool-approvals.md)
 before execution. Reviewing the final answer cannot undo an external action.
+For tools that change data, [track the write](../guides/execution.md#track-external-writes)
+so a lost reply does not lead to a second booking or payment.
 
 ## Client tools
 

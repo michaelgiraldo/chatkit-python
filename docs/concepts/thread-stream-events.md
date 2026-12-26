@@ -73,16 +73,19 @@ while the transport is sending an event, between reads from the ChatKit stream.
 own it with `async with result` and encode each event with
 `turnspan.protocol.encode_sse`. Closing an active stream stops its producer
 and, while the turn is still running and current, attempts to save nonempty
-partial assistant text. Closing during a client tool handoff cancels the
+partial assistant text. A cancelled [retry](model-memory.md#retry-a-message)
+discards its provisional output and preserves the previous answer. Closing during a client tool handoff cancels the
 pending call unless the server already accepted its result. A completed
 handoff leaves the call pending for the browser.
 [Client tool lifecycle](../guides/update-client-during-response.md#know-when-a-callback-can-complete)
 
 If the transport reads from the stream in a separate task, cancel and await
 that task before closing the stream. After the iterator ends or closes,
-`result.final_state` gives the state returned by the store. It is `None` until
-finalization and can stay `None` if no turn was accepted, its record was
-deleted, or the store could not confirm the outcome. Check the saved state
+`result.final_state` gives the state returned by the store. A
+[duplicate Python send](../guides/respond-to-user-message.md#prevent-duplicate-sends-from-python)
+reports the state at lookup and emits no events. For a new stream the state
+is `None` until finalization. It can stay `None` if no turn was accepted,
+the record was deleted or the store could not confirm the outcome. Check the saved state
 before retrying an operation that may already have taken effect. An item
 completion event can arrive before the turn settles.
 

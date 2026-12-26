@@ -6,7 +6,7 @@ app retains. Use a disposable account and synthetic messages for these checks.
 | Check | Evidence to collect |
 | --- | --- |
 | [Installed build](pin-the-fork.md#verify-what-serves-live-traffic) | The serving revision uses the intended wheel and source commit. |
-| Store migration | Rehearse the [SQLite upgrade](../migrations/15-to-16.md#upgrade-a-sqlite-database), [worker cutover](../migrations/16-to-17.md#plan-the-worker-upgrade) and [restart checks](../migrations/18-to-19.md#rehearse-a-restart) that apply to your starting version. |
+| [Store migration](../migrations/18-to-19.md#switch-writers-together) | Rehearse the schema 4 upgrade on a copy. [Verify pending approvals, callbacks and retry history](../migrations/18-to-19.md#rehearse-a-restart) after restart. |
 | [Access control](#security-and-authentication) | The owner can reopen a thread. Another visitor cannot read it or use its attachments. |
 | [Streaming](#check-thread-history-with-a-signed-visitor-session) | Stop a reply, reopen the partial result and send a follow-up. |
 | [Monitoring](#monitor-logs-and-errors) | A failed request can be traced to its saved outcome without logging content. |
@@ -85,6 +85,10 @@ logger. Match the header to `turnspan_request_id` on Python log records or
 [application observer](troubleshoot.md#connect-an-application-observer)
 can also enqueue these events. Keep exceptions, tracebacks and raw requests
 out of telemetry. Audit the app server and provider tracing separately.
+
+Use `execution_id` and `revision` to [follow a goal across requests](execution.md#find-the-right-attempt).
+A request that only reads a receipt can lack both fields. Keep `request_id`
+for individual requests, including those rejected before an attempt starts.
 
 Count requests with `request.finished`. Group by operation, outcome and
 delivery. Count `operation.failed` separately by stage and code. A single

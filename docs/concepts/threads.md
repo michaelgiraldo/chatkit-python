@@ -107,9 +107,10 @@ Actions are configured client-side using the [threadItemActions option](https://
 [`InputConverter`](../api/turnspan/agent_input.md) converts the current user
 message or submitted form into native agent input. Supply a factory to the
 server to resolve tagged entities or verified attachments using the caller’s
-permissions. A retry converts the selected message again before replacing
-later replies. For subsequent turns, Turnspan reads prior native exchanges
-from [model memory](model-memory.md).
+permissions. A [retry](model-memory.md#retry-a-message) converts the
+selected message again. The previous answer and later messages survive a
+failed retry. A successful retry replaces both the later transcript and
+its private model exchanges.
 
 ## Related guides
 

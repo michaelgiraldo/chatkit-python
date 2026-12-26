@@ -32,12 +32,13 @@ authenticated owner, thread and turn.
 
 Capture `turn.thread.id` and `turn.id` in
 [`on_turn_finished`](respond-to-user-message.md#observe-the-turn-outcome).
-Forms and browser tools can also leave a turn waiting. Confirm that the
-pending work is a tool approval before displaying a review.
+Forms and browser tools can also leave a turn waiting. Read
+[`server.execution_status`](execution.md#choose-the-next-step) and check
+for `NextStep.ANSWER` and `WaitReason.APPROVAL` before displaying a review.
 
-If a write times out, Turnspan tries to read the saved state. A confirmed
-`WAITING` turn with a checkpoint can resume even if the acknowledgment was
-lost. Verify the state before repeating any action.
+If a write times out, Turnspan tries to read the saved state. A current
+approval with a checkpoint can resume even if the acknowledgment was lost.
+A historical `WAITING` record can already have a successor.
 
 ## Show safe summaries
 

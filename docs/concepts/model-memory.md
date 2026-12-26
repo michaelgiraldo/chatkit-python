@@ -150,8 +150,9 @@ partial streamed text from a cancelled turn. On the next request, the agent
 continues from the last committed exchange. Cancellation adds no model
 instruction.
 
-A tool can change external state before the database records a reply. Give
-such tools their own idempotency and reconciliation strategy.
+A tool can change external state before the database records a reply.
+[Track external writes](../guides/execution.md#track-external-writes) so
+you can verify the result before repeating the action.
 
 ## Storage and upgrades
 
@@ -162,6 +163,7 @@ history with a successful reply, and restore the original predecessor on retry.
 Run the [thread store checks](../guides/custom-store.md#check-your-apps-store)
 against a disposable database to exercise the private-history contract.
 
-For existing databases, [rehearse the SQLite upgrade](../migrations/15-to-16.md#upgrade-a-sqlite-database)
-before switching writers. If you are coming from Turnspan 14 or earlier,
-also review [how private history starts](../migrations/14-to-15.md#migrate-existing-threads).
+[Rehearse the schema 4 upgrade](../migrations/18-to-19.md#rehearse-a-restart)
+before switching writers. For databases from Turnspan 15 or earlier, also
+[check the transcript order](../migrations/15-to-16.md#upgrade-a-sqlite-database).
+For Turnspan 14 or earlier, review [how private history starts](../migrations/14-to-15.md#migrate-existing-threads).

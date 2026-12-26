@@ -6,7 +6,7 @@
 
 <!-- --8<-- [start:upgrade] -->
 - [Upgrade from Turnspan 18](migrations/18-to-19.md)
-  Check your store, saved approvals, request limits and widget templates.
+  Migrate SQLite, widget actions and custom stores.
 <!-- --8<-- [end:upgrade] -->
 
 <!-- --8<-- [start:label] -->

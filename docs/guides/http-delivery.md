@@ -7,7 +7,7 @@ already initialized `server` with those objects.
 | What the route needs | What to call |
 | --- | --- |
 | Authenticate, then let Turnspan read the body and send the response | [`process_request`](#authenticate-your-chatkit-endpoint) |
-| Inspect a command or limit the body before dispatch | [`parse_request` and `process_operation`](#apply-app-request-policy-before-processing) |
+| Inspect a command or limit the body before dispatch | [`read_request` and `process_operation`](#apply-app-request-policy-before-processing) |
 | Control the HTTP response and stream lifetime | [`Server.process`](#own-custom-http-delivery) |
 | Run a typed Python operation directly | [`Server.execute`](../api/turnspan/server.md#operations) |
 

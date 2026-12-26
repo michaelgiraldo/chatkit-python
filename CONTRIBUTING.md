@@ -88,8 +88,8 @@ to verify the exact commit and advance the published manual. Use
 ## Find the code and a regression test
 
 Trace an incoming message from [request parsing](turnspan/protocol.py)
-through [dispatch](turnspan/server.py) to [turn execution](turnspan/_turn_execution.py)
-and [event delivery](turnspan/_turn_events.py).
+through [dispatch](turnspan/server.py), [admission](turnspan/_admission.py),
+[turn execution](turnspan/_turn_execution.py) and [event delivery](turnspan/_turn_events.py).
 
 ### Requests and diagnostics
 
@@ -103,6 +103,18 @@ and [event delivery](turnspan/_turn_events.py).
 - **A failure report masks the original outcome.**
   Check [reporting](turnspan/logger.py) and [recovery](turnspan/_recovery.py).
   Test [reporting isolation](tests/test_reporting_isolation.py) and [recovery policy](tests/test_recovery_policy.py).
+
+### Execution and recovery
+
+- **A repeated send starts another turn.**
+  Check [operation keys](turnspan/_admission.py) and [SQLite receipts](turnspan/_sqlite_execution.py).
+  Test [duplicate sends](tests/test_operation_keys.py).
+- **A tool starts after another worker took over.**
+  Check [run hooks](turnspan/_run_policy.py) and [execution status](turnspan/execution.py).
+  Test [ownership](tests/test_execution_ownership.py) and [stale forms](tests/test_execution.py).
+- **A worker stops during an external write.**
+  Follow [the recovery guide](docs/guides/execution.md) and run the
+  [process exit tests](tests/test_effect_recovery.py) with synthetic tools.
 
 ### Streaming and replies
 
@@ -131,8 +143,9 @@ and [event delivery](turnspan/_turn_events.py).
   [parallel streams](tests/test_provider_streams.py) and [request counts](tests/test_replay_diagnostics.py)
   with synthetic inputs. Test your own adapter separately.
 - **A retry selects the wrong message or loses later replies.**
-  Check the [store contract](turnspan/store.py) and [SQLite](turnspan/sqlite.py).
-  Test [retry admission](tests/test_retry_admission.py) and [ordering](tests/test_turn_order.py).
+  Check the [store contract](turnspan/store.py) and [SQLite retry transactions](turnspan/_sqlite_retry.py).
+  Test [admission](tests/test_retry_admission.py), [publication](tests/test_retry_publication.py)
+  and [ordering](tests/test_turn_order.py).
 
 ### Storage, approvals and actions
 
@@ -145,6 +158,9 @@ and [event delivery](turnspan/_turn_events.py).
 - **A file cannot be attached or deleted.**
   Check [attachment services](turnspan/attachments.py) and the [server](turnspan/server.py).
   Test [capabilities](tests/test_attachment_capabilities.py) and [media](tests/test_server_media.py).
+- **A widget fails to start or resume an agent.**
+  Check the [handler contract](docs/concepts/actions.md#hand-off-to-the-agent)
+  and [handoff regressions](tests/test_action_handoffs.py).
 - **A widget edit or browser callback repeats.**
   Check [actions](turnspan/actions.py) and [browser tools](turnspan/_client_tools.py).
   Test [widget revisions](tests/test_widget_revisions.py) and [actions](tests/test_server_actions.py).
