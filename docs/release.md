@@ -6,6 +6,52 @@ The distribution is `openai-chatkit`. Turnspan publishes fork builds with a
 `+turnspan.N` suffix on GitHub. The [upstream project](https://github.com/openai/chatkit-python)
 publishes to PyPI.
 
+## Unreleased
+
+Read the [upgrade guide from Turnspan 18](migrations/18-to-19.md) before
+switching workers. The Python minimum stays at 3.14 and the SQLite schema
+stays at 3. Custom stores and existing review records need attention.
+
+### Agent runs and recovery
+
+- Require [Agents SDK 0.30.0](https://github.com/openai/openai-agents-python/releases/tag/v0.30.0)
+  and [OpenAI Python 3.76.1](https://github.com/openai/openai-python/releases/tag/v3.76.1).
+  The SDK now [filters the whole interrupted turn](https://github.com/openai/openai-agents-python/pull/6883)
+  when handing off after approval or rejection.
+- Keep each message on its own [admission path](guides/respond-to-user-message.md#keep-input-and-pauses-tied-to-a-turn).
+  Turnspan rejects shared SDK input queues and persistent reasoning. A
+  provider pause cannot complete the turn or advance model history.
+- Refuse reviews without a saved input policy binding and version 1 browser
+  callback routes. Finish older interactions before replacing workers.
+- Set a [rate limit retry budget](guides/troubleshoot.md#decide-whether-to-repeat-an-action)
+  per run. Completion events include model responses and input and output
+  token counts observed during this request, including after a restart.
+
+### Thread writes and request limits
+
+- Locked and closed threads stay readable. Block new work, edits, deletes
+  and destructive retries. Custom stores must check status inside writes
+  and accept [`require_active`](guides/custom-store.md#enforce-thread-status)
+  on `patch_thread`.
+- Limit [FastAPI request bodies](api/turnspan/fastapi.md) to 34 MB and
+  decoded audio to 25 MB. Require nonnegative upload sizes. Return at
+  most 100 records per page and use the cursor to continue.
+- Load trusted widget source in an immutable Jinja sandbox. Validate
+  input against the [export's JSON Schema](api/turnspan/templates.md)
+  when present. Precompiled templates are no longer accepted.
+
+### Dependencies and checks
+
+- Update FastAPI to 0.168.5, Starlette to 1.11.2, HTTPX2 and HTTPCore2
+  to 2.18.2, MCP and MCP Types to 2.4.1, SSE Starlette to 4.0.2 and
+  rpds-py to 2026.12.2. The templates extra now declares `jsonschema` and
+  `referencing` directly.
+- Build the manual with Zensical 0.1.8 and mkdocstrings-python 2.0.12.
+  Preview the checkout's migration even before bumping the version.
+- Check the wheel's published requirements and extras. Rehearse the
+  [upgrade from Turnspan 18](maintainers/releasing.md#verify-sqlite-upgrades)
+  with the published wheel and the SDK versions its consumers installed.
+
 ## Turnspan 18 (`1.6.6+turnspan.18`)
 
 Turnspan 18 installs the [Agents SDK](https://github.com/openai/openai-agents-python/releases/tag/v0.28.0)
@@ -63,7 +109,7 @@ Compare it with the saved checkpoint in the transaction that records a new decis
 Use Python 3.14 or later. Install in a fresh environment with Git and
 access to GitHub. Turnspan 17 pins [Agents SDK commit `459fa52`](https://github.com/openai/openai-agents-python/commit/459fa525129d34dbfebe025669888b609bea59de).
 An in-place pip upgrade can retain the older PyPI build because both report
-`0.27.0`. [Verify the installed commit](guides/pin-the-fork.md#verify-the-turnspan-17-sdk)
+`0.27.0`. [Verify the installed commit](migrations/16-to-17.md#verify-the-turnspan-17-sdk)
 before resuming work.
 
 ### Tool approvals

@@ -80,7 +80,7 @@ a model instruction.
 
 Use `RunConfig.call_model_input_filter` to change what the model sees on
 one request. For example, a filter can shorten a structured tool result
-to a summary. With Agents SDK 0.28.0, the original result stays in local
+to a summary. The original result stays in local
 history and can appear in a later unfiltered request. If the app must
 never store a field, remove it before the tool returns its result.
 

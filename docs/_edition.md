@@ -5,8 +5,8 @@
 <!-- --8<-- [end:cover] -->
 
 <!-- --8<-- [start:upgrade] -->
-- [Upgrade from Turnspan 17](migrations/17-to-18.md)
-  Replace the Agents SDK Git pin with the published package.
+- [Upgrade from Turnspan 18](migrations/18-to-19.md)
+  Check your store, saved approvals, request limits and widget templates.
 <!-- --8<-- [end:upgrade] -->
 
 <!-- --8<-- [start:label] -->
