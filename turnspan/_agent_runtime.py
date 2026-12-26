@@ -300,6 +300,8 @@ class _AgentRuntime[TContext]:
             while True:
                 with failure_stage(Stage.RUN_AGENT):
                     event = await anext(events, None)
+                    if context._effect_failure is not None:
+                        raise context._effect_failure
                 if event is None:
                     break
                 # Queued tool events can trail the final answer. Release an

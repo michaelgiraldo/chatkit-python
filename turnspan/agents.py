@@ -26,8 +26,9 @@ from pydantic import (
     SkipValidation,
 )
 
-from ._request import storage_stage
+from ._request import failure_stage, share_identity, storage_stage
 from .diagnostics import Stage
+from .errors import StorageError
 from .events import (
     ClientEffectEvent,
     ProgressUpdateEvent,
@@ -78,6 +79,7 @@ class AgentContext[TContext](BaseModel):
     request_context: TContext
     resume_from: WorkflowItem | None = Field(exclude=True, repr=False)
     _turn_id: str | None = None
+    _effect_failure: StorageError | None = None
     _workflow_item: WorkflowItem | None = None
     _resumed_workflow_id: str | None = None
     _client_tool_request: _ClientToolRequest | None = None
@@ -125,15 +127,30 @@ class AgentContext[TContext](BaseModel):
         """
         if self._turn_id is None:
             raise RuntimeError("An external action needs a running server turn.")
+        if self._effect_failure is not None:
+            raise self._effect_failure
         scope = (self.thread.id, self._turn_id)
-        with storage_stage(Stage.RESERVE_EFFECT):
-            receipt = await self.store.reserve_effect(*scope, key, self.request_context)
-        result = await apply(receipt.effect_id)
-        with storage_stage(Stage.RESOLVE_EFFECT):
-            await self.store.resolve_effect(
-                *scope, receipt.effect_id, self.request_context, applied=True
-            )
-        return result
+        try:
+            with storage_stage(Stage.RESERVE_EFFECT):
+                receipt = await self.store.reserve_effect(
+                    *scope, key, self.request_context
+                )
+            with failure_stage(Stage.AGENT_TOOL):
+                result = await apply(receipt.effect_id)
+            with storage_stage(Stage.RESOLVE_EFFECT):
+                await self.store.resolve_effect(
+                    *scope, receipt.effect_id, self.request_context, applied=True
+                )
+            return result
+        except Exception as error:
+            # A tool formatter may translate exceptions into a normal result.
+            # Retain only a safe marker and the original diagnostic identity.
+            if self._effect_failure is None:
+                self._effect_failure = StorageError(
+                    "Verify the action before retrying."
+                )
+                share_identity(error, self._effect_failure)
+            raise self._effect_failure from None
 
     def request_client_tool(
         self,

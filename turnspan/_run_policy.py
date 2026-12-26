@@ -147,6 +147,16 @@ class ExecutionHooks[TContext](RunHooks[AgentContext[TContext]]):
     ) -> None:
         await self.require_running(starting_tool=True)
 
+    async def on_tool_end(
+        self,
+        context: RunContextWrapper[AgentContext[TContext]],
+        agent: Agent,
+        tool: Tool,
+        result: object,
+    ) -> None:
+        if error := context.context._effect_failure:
+            raise DispatchDenied(error)
+
     async def on_llm_end(
         self, context: RunContextWrapper, agent: Agent, response: ModelResponse
     ) -> None:
@@ -164,6 +174,8 @@ class ExecutionHooks[TContext](RunHooks[AgentContext[TContext]]):
         system_prompt: str | None,
         input_items: list[TResponseInputItem],
     ) -> None:
+        if error := context.context._effect_failure:
+            raise DispatchDenied(error)
         await self.require_running()
         # A custom handoff chooses its target at runtime. Check it before its
         # first model request, even on a thread with no provider parent yet.

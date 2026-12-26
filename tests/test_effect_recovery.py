@@ -13,11 +13,13 @@ from agents.testing import ScriptedModel, assistant_message, function_call
 
 from tests._types import RequestContext
 from tests.test_approval_handoffs import pause
-from tests.test_native_history import OWNER, allow_text, run
+from tests.test_native_history import OWNER, allow_text, message, run
 from turnspan.agents import AgentContext
+from turnspan.diagnostics import Stage
 from turnspan.errors import ConflictError, NotFoundError
 from turnspan.execution import EffectOutcome, NextStep
-from turnspan.server import Server
+from turnspan.operations import CreateThread
+from turnspan.server import Server, StreamingResult
 from turnspan.sqlite import SQLiteThreadStore
 from turnspan.turns import TurnOutcome, TurnState
 
@@ -209,6 +211,70 @@ async def test_effect_scope_and_reservation_race(tmp_path: Path):
     await store.delete_thread(thread, OWNER)
     with pytest.raises(NotFoundError):
         await server.execution_status(thread, turn, OWNER)
+
+
+@pytest.mark.parametrize("stop", [True, False])
+@pytest.mark.parametrize(
+    ("fault", "stage"),
+    [
+        ("reserve", Stage.RESERVE_EFFECT),
+        ("apply", Stage.AGENT_TOOL),
+        ("resolve", Stage.RESOLVE_EFFECT),
+    ],
+)
+async def test_sdk_default_formatter_cannot_hide_uncertain_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+    stage: Stage,
+    stop: bool,
+):
+    store = SQLiteThreadStore[RequestContext](tmp_path / "failure.db")
+    reports = []
+    applied = []
+
+    async def fail(*args, **kwargs):
+        raise OSError("private store detail")
+
+    if fault != "apply":
+        monkeypatch.setattr(store, fault + "_effect", fail)
+
+    @function_tool
+    async def mark(ctx: RunContextWrapper[AgentContext[RequestContext]]) -> str:
+        async def write(effect_id: str):
+            applied.append(effect_id)
+            if fault == "apply":
+                raise TimeoutError("private outcome")
+            return "done"
+
+        return await ctx.context.run_effect("sample", write)
+
+    model = ScriptedModel([
+        [function_call("mark", {}, call_id="test")],
+        [assistant_message("misleading")],
+    ])
+    server = Server(
+        Agent(
+            name="Example",
+            model=model,
+            tools=[mark],
+            tool_use_behavior="stop_on_first_tool" if stop else "run_llm_again",
+        ),
+        store=store,
+        run_config=RunConfig(tracing_disabled=True),
+        on_diagnostic=reports.append,
+    )
+    result = await server.execute(CreateThread(input=message("Do it")), OWNER)
+    assert isinstance(result, StreamingResult) and result.thread_id and result.turn_id
+    events = await run(result, TurnState.FAILED)
+    assert len(model.calls) == 1 and len(applied) == int(fault != "reserve")
+    assert [r.stage for r in reports] == [stage]
+    assert "private" not in str(events) + str(reports)
+    status = await server.execution_status(result.thread_id, result.turn_id, OWNER)
+    assert status.next_step is NextStep.VERIFY
+    assert [r.outcome for r in status.effects] == (
+        [EffectOutcome.UNKNOWN] if applied else []
+    )
 
 
 if __name__ == "__main__":
