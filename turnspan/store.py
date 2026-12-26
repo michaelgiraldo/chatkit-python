@@ -421,8 +421,8 @@ class ThreadStore[TContext = Any](ABC):
     ) -> str | None:
         """Atomically complete the pending form if it still matches `expected`.
 
-        Record which turn issued a form. If a different turn is ACCEPTED or
-        RUNNING, reject the claim in the same transaction and leave the form
+        Record which turn issued a form. If a different turn is ACCEPTED,
+        RUNNING or WAITING, reject the claim in the same transaction and leave the form
         pending. A form with no recorded owner can be claimed when the thread
         is idle. Save the original `submission` and accept the supplied
         `next_turn_id` in the same transaction. Return that ID on success.

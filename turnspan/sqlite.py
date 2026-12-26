@@ -1383,8 +1383,8 @@ class SQLiteThreadStore[TContext: UserContext](
         if isinstance(expected, StructuredInputItem):
             active = conn.execute(
                 """SELECT id FROM thread_turns WHERE thread_id = ? AND user_id = ?
-                AND is_current = 1 AND state IN (?, ?)""",
-                (*scope, TurnState.ACCEPTED, TurnState.RUNNING),
+                AND is_current = 1 AND state IN (?, ?, ?)""",
+                (*scope, TurnState.ACCEPTED, TurnState.RUNNING, TurnState.WAITING),
             ).fetchone()
             if active is not None and active[0] != stored.form_turn_id:
                 raise ConflictError("A newer reply is active on this thread")

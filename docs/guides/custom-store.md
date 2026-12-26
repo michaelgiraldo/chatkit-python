@@ -106,8 +106,9 @@ be opened again if a delivery attempt closes before the turn starts.
 ## Claim forms and retry messages
 
 If a visitor submits an older form from a second tab while a newer reply is
-starting or running, the FastAPI adapter returns HTTP 409. The newer reply
-continues and the form stays pending. To implement this behavior, save the
+starting, running or waiting for an approval, form or browser tool result,
+the FastAPI adapter returns HTTP 409. Preserve both the newer work and
+the original pending form. To implement this behavior, save the
 issuing turn ID with the form. Compare it with the active turn inside the
 transaction that claims the form. A form issued by the active turn can be
 answered immediately. Once the newer reply finishes, an older pending form

@@ -260,7 +260,17 @@ async def _check_structured_input[TContext](
     active_turn = str(uuid4())
     active_context = new_context()
     await store.begin_turn(thread.id, active_turn, active_context)
-    for active_state in (TurnState.ACCEPTED, TurnState.RUNNING):
+    newer = form.model_copy(
+        update={"id": store.generate_item_id("task", thread, active_context)}
+    )
+    for active_state in (TurnState.ACCEPTED, TurnState.RUNNING, TurnState.WAITING):
+        if active_state == TurnState.WAITING:
+            await store.add_thread_item(
+                thread.id, newer, active_context, turn_id=active_turn
+            )
+            await store.finish_turn(
+                thread.id, active_turn, TurnOutcome.COMPLETED, active_context
+            )
         if active_state == TurnState.RUNNING:
             await store.start_turn(thread.id, active_turn, active_context)
         try:
@@ -275,9 +285,12 @@ async def _check_structured_input[TContext](
             and await peer.load_item(thread.id, form.id, new_context()) == form,
             "A rejected form claim must preserve the active turn and pending form",
         )
-    await store.finish_turn(
-        thread.id, active_turn, TurnOutcome.COMPLETED, active_context
-    )
+    # Resolve newer work before attempting an older form.
+    resumed = str(uuid4())
+    await store.begin_turn(thread.id, resumed, new_context())
+    await store.start_turn(thread.id, resumed, new_context())
+    await store.delete_thread_item(thread.id, newer.id, new_context(), turn_id=resumed)
+    await store.finish_turn(thread.id, resumed, TurnOutcome.COMPLETED, new_context())
     async with _expect_inactive(
         store, thread.id, new_context, "claim_pending_item", ClosedStatus()
     ):
