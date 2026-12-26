@@ -82,6 +82,51 @@ Use the [protocol encoders](../api/turnspan/protocol.md) to preserve the
 in both streamed events and saved items. [Close the stream](../concepts/thread-stream-events.md#closing-a-stream)
 on exit.
 
+### Prevent duplicate sends from Python
+
+When an app might resubmit a command after a timeout, generate an opaque key
+such as `uuid4().hex` once and save it with the command. Pass
+`operation_key=key` to `Server.execute` for `CreateThread`, `AddUserMessage`
+or `StreamWidgetAction`. Reuse it only for a retry of that exact command.
+A deliberate second send gets a fresh key, even if the text is identical.
+ChatKit's browser protocol is unchanged. Unkeyed sends each start a turn.
+
+```python
+from turnspan.server import StreamingResult
+
+
+async def send(server, command, context, key, deliver):
+    result = await server.execute(command, context, operation_key=key)
+    assert isinstance(result, StreamingResult)
+    async with result:
+        if result.replayed:
+            # Reload the original turn. Only its first stream may run it.
+            assert result.thread_id and result.turn_id
+            return await server.execution_status(
+                result.thread_id, result.turn_id, context
+            )
+        async for event in result:
+            await deliver(event)
+```
+
+A duplicate returns the original thread and turn IDs and a snapshot in
+`final_state`. It emits no events and never takes ownership. Closing a receipt
+leaves the original stream alone. A receipt can describe work that failed,
+was abandoned or still needs verification. Check the saved outcome before
+taking further action. Each delivery has its own diagnostic `request_id`.
+
+Keys are nonblank strings of up to 256 characters. Use JSON-compatible inputs.
+Changing the operation, target thread or payload under the same key raises
+`ConflictError`. SQLite stores digests scoped to the authenticated user and
+removes the binding when the thread is deleted. A repeated creation request
+after deletion can create a fresh thread.
+
+A custom store supporting keys must implement `load_operation` and check the
+same binding inside `begin_turn` before any write. Save the binding with
+admission in one transaction. Concurrent callers can both reach preparation
+before either commits. Keep preparation hooks safe to repeat and protect
+external tool effects with their own operation identifiers.
+
 ### Use the packaged SQLite store
 
 Install the `sqlite` extra to use `SQLiteThreadStore` as in the example
