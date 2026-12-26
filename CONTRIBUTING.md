@@ -28,7 +28,7 @@ Bug reports, documentation fixes, examples and code changes are welcome.
 
 Use the code, tests and [manual](docs/index.md) in the same checkout. The
 [public manual](https://michaelgiraldo.github.io/chatkit-python/) follows
-[the stable release record](stable-release.toml) and can lag behind `main`.
+[the latest verified release](https://github.com/michaelgiraldo/chatkit-python/releases/latest) and can lag behind `main`.
 
 ## Run the checks
 

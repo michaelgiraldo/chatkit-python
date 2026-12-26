@@ -1,4 +1,4 @@
-.PHONY: sync install format format-check lint pyright test dependency-check sdk-check sdk-min-check build wheel-check demo docs-check preview-docs stable-docs serve-docs check candidate-check release-check stable-install-check stable-install-write browser-install browser-check
+.PHONY: sync install format format-check lint pyright test dependency-check sdk-check sdk-min-check build wheel-check demo docs-check preview-docs stable-docs rehearse-release serve-docs check candidate-check release-check browser-install browser-check
 
 # Pass the version explicitly because uv --no-config skips .python-version.
 TURNSPAN_PYTHON ?= $(shell cat .python-version)
@@ -68,7 +68,7 @@ preview-docs:
 	$(UV) run --no-project --isolated python scripts/check-docs-links.py --site build/preview-docs
 
 stable-docs:
-	$(UV) run --no-project --isolated python scripts/build-stable-docs.py
+	$(UV) run --no-project --isolated python scripts/build-stable-docs.py --expected-sha "$$EXPECTED_SHA"
 	$(UV) run --no-project --isolated python scripts/check-docs-links.py --site build/stable-docs --stable
 
 serve-docs:
@@ -82,8 +82,5 @@ candidate-check:
 release-check:
 	$(UV) run --no-project --isolated python scripts/check-release.py --sha "$(shell git rev-parse HEAD)" --browser $(if $(RELEASE_OUTPUT_DIR),--output-dir "$(RELEASE_OUTPUT_DIR)")
 
-stable-install-check:
-	$(UV) run --no-project --isolated python scripts/check-release.py --stable-install --expected-sha "$$EXPECTED_SHA"
-
-stable-install-write:
-	$(UV) run --no-project --isolated python scripts/check-release.py --write-stable-install --expected-sha "$$EXPECTED_SHA" $(if $(TURNSPAN_VERSION),--published-version "$(TURNSPAN_VERSION)")
+rehearse-release: stable-docs
+	$(UV) run --no-project --isolated python -m scripts.verify_public --expected-sha "$$EXPECTED_SHA" $(if $(RELEASE_BUNDLE),--bundle "$(RELEASE_BUNDLE)")

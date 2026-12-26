@@ -6,14 +6,14 @@ from io import BytesIO
 
 import pytest
 
+from scripts.release_core import manifest_record
+
 
 @pytest.mark.parametrize("valid", [True, False])
 def test_writer_is_verified_separately_from_the_candidate(tmp_path, monkeypatch, valid):
     release = import_module("scripts.check-release")
     published = b"published writer"
-    writer = release.Migration(
-        "20.0.0", sha256(published).hexdigest(), {}
-    )
+    writer = release.Migration("20.0.0", sha256(published).hexdigest(), {})
     candidate = tmp_path / release.wheel_name(writer.version)
     candidate.write_bytes(b"candidate")
     monkeypatch.setattr(
@@ -47,20 +47,7 @@ def test_install_record_requires_current_extras(extras):
     if extras:
         manifest["extras"] = extras
     if extras == "fastapi,sqlite":
-        assert release.manifest_record(manifest)["extras"] == extras
+        assert manifest_record(manifest)["extras"] == extras
     else:
         with pytest.raises(ValueError, match="extras|fastapi"):
-            release.manifest_record(manifest)
-
-
-def test_archive_only_record_cannot_replace_the_verified_install(tmp_path, monkeypatch):
-    release = import_module("scripts.check-release")
-    sha = "a" * 40
-    monkeypatch.setattr(release, "public_tag_target", lambda tag: sha)
-    (tmp_path / "stable-release.toml").write_text(
-        f'version = "1.6.6+turnspan.18"\ncommit = "{sha}"\n'
-    )
-    snippet = tmp_path / "install.md"
-    with pytest.raises(ValueError, match="wheel filename"):
-        release.sync_stable_install(tmp_path, sha, snippet_file=snippet)
-    assert not snippet.exists()
+            manifest_record(manifest)

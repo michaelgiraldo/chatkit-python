@@ -1,0 +1,155 @@
+"""Exercise the read-only public verification boundary without network or credentials."""
+
+import json
+from io import BytesIO
+from pathlib import Path
+from zipfile import ZipFile
+
+import pytest
+
+from scripts import release_bundle as verify
+from scripts.release_core import (
+    GITHUB_REPO,
+    MANIFEST_NAME,
+    NOTES_NAME,
+    install_command,
+    sha256,
+    wheel_name,
+)
+
+SHA = "b" * 40
+
+
+def make_bundle(
+    directory: Path, version: str = "20.0.0", *, metadata: str | None = None
+) -> dict:
+    directory.mkdir(exist_ok=True)
+    wheel = directory / wheel_name(version)
+    with ZipFile(wheel, "w") as archive:
+        archive.writestr(
+            f"turnspan-{version}.dist-info/METADATA",
+            f"Name: turnspan\nVersion: {metadata or version}\n\n",
+        )
+    digest = sha256(wheel)
+    ci = f"{GITHUB_REPO}/actions/runs/123"
+    notes = directory / NOTES_NAME
+    notes.write_text(f"{version} {SHA} {ci}\n{install_command(version, digest)}\n")
+    manifest = dict(
+        schema_version=2,
+        version=version,
+        tag=f"v{version}",
+        distribution="turnspan",
+        commit=SHA,
+        ci_url=ci,
+        notes_sha256=sha256(notes),
+        wheel=dict(filename=wheel.name, sha256=digest),
+        extras="fastapi,sqlite",
+        browser=True,
+        consumers=[
+            {"python": f"3.{minor}.1", "openai": "3.76.1", "openai-agents": "0.30.0"}
+            for minor in (14, 15)
+        ],
+    )
+    (directory / MANIFEST_NAME).write_text(json.dumps(manifest))
+    return manifest
+
+
+def github_release(directory: Path, *, draft: bool = False) -> dict:
+    return dict(
+        id=123,
+        tag_name="v20.0.0",
+        name="Turnspan 20.0.0",
+        target_commitish=SHA,
+        draft=draft,
+        prerelease=False,
+        immutable=not draft,
+        body=(directory / NOTES_NAME).read_text().replace("\n", "\r\n"),
+        assets=[
+            dict(name=p.name, state="uploaded", digest="sha256:" + sha256(p))
+            for p in directory.iterdir()
+            if p.name != NOTES_NAME
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "wheel",
+        "metadata",
+        "sha",
+        "extra",
+        "notes",
+        "ci_url",
+        "browser",
+        "consumers",
+        "tag",
+        "schema_version",
+        "distribution",
+    ],
+)
+def test_reject_unverified_bundle(tmp_path, problem):
+    data = make_bundle(tmp_path, metadata="20.0.1" if problem == "metadata" else None)
+    if problem in data:
+        data[problem] = None
+        (tmp_path / MANIFEST_NAME).write_text(json.dumps(data))
+    elif problem == "extra":
+        (tmp_path / "extra.whl").touch()
+    elif problem == "notes":
+        (tmp_path / NOTES_NAME).write_text("changed")
+    with pytest.raises(ValueError):
+        verify.check_bundle(
+            tmp_path, "c" * 40 if problem == "sha" else SHA, hosted=True
+        )
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "",
+        "immutable",
+        "draft",
+        "prerelease",
+        "tag",
+        "moved",
+        "digest",
+        "bytes",
+        "notes",
+        "assets",
+    ],
+)
+def test_only_the_complete_stable_release_can_supply_the_manual(
+    tmp_path, monkeypatch, problem
+):
+    source = tmp_path / "bundle"
+    make_bundle(source)
+    release = github_release(source)
+    if problem in ("draft", "prerelease", "immutable"):
+        release[problem] = not release[problem]
+    elif problem == "tag":
+        release["tag_name"] = "v20.0.0rc1"
+    elif problem == "digest":
+        release["assets"][0]["digest"] = "sha256:" + "0" * 64
+    elif problem == "assets":
+        release["assets"] = []
+    elif problem == "notes":
+        release["body"] += "changed"
+    elif problem == "bytes":
+        (source / wheel_name("20.0.0")).write_bytes(b"substitution")
+
+    def fetch(url, timeout):
+        if url.endswith("/latest"):
+            return BytesIO(json.dumps(release).encode())
+        return BytesIO((source / Path(url).name).read_bytes())
+
+    monkeypatch.setattr(verify, "urlopen", fetch)
+    monkeypatch.setattr(
+        verify, "public_tag_target", lambda tag: "0" * 40 if problem == "moved" else SHA
+    )
+    destination = tmp_path / "download"
+    destination.mkdir()
+    if problem:
+        with pytest.raises(ValueError):
+            verify.published(destination, SHA)
+    else:
+        assert verify.published(destination, SHA)["version"] == "20.0.0"

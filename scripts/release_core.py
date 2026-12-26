@@ -57,9 +57,13 @@ def release_asset(version: str, filename: str) -> str:
     return f"{GITHUB_REPO}/releases/download/{tag}/{quote(filename, safe='')}"
 
 
-def install_command(version: str, digest: str) -> str:
+def requirement(version: str, digest: str) -> str:
     url = release_asset(version, wheel_name(version))
-    return f"python -m pip install '{package_name(version)}[{APP_EXTRAS}] @ {url}#sha256={digest}'"
+    return f"{package_name(version)}[{APP_EXTRAS}] @ {url}#sha256={digest}"
+
+
+def install_command(version: str, digest: str) -> str:
+    return f"python -m pip install '{requirement(version, digest)}'"
 
 
 def manifest_record(manifest: object) -> dict[str, str]:

@@ -1,6 +1,7 @@
 """Check links and assets in the rendered manual and pages readers open on GitHub."""
 
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -11,6 +12,11 @@ from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+from scripts.release_core import label, major
 
 
 class Page(HTMLParser):
@@ -94,15 +100,18 @@ def check_links(site: Path, *, stable: bool) -> list[str]:
         return [f"No rendered index.html in {site}."]
     errors: set[str] = set()
     if stable:
-        with (ROOT / "stable-release.toml").open("rb") as manifest:
-            record = tomllib.load(manifest)
-        number = record["version"].rsplit(".", 1)[1]
+        record = json.loads((site.parent / "stable-release.json").read_text())
+        number = label(record["version"]).replace(".", "")
+        series = major(record["version"])
         index = site / "index.html"
         if f"turnspan-{number}-for-chatkit" not in pages[index].anchors:
             errors.add(
                 f"index.html: missing the public Turnspan {number} manual heading."
             )
-        if f"#sha256={record['sha256']}" not in index.read_text(encoding="utf-8"):
+        content = index.read_text(encoding="utf-8")
+        if f"migrations/{series - 1}-to-{series}/" not in content:
+            errors.add("index.html: missing migration link.")
+        if f"#sha256={record['sha256']}" not in content:
             errors.add(
                 "index.html: install command does not pin the published wheel digest."
             )
