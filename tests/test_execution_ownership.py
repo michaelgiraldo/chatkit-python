@@ -147,13 +147,13 @@ async def test_resumed_tool_checks_the_successor_after_approval(
     check = worker.store.require_running_turn
     checks = []
 
-    async def race(thread_id, turn_id, context):
+    async def race(thread_id, turn_id, context, **kwargs):
         checks.append(turn_id)
         if len(checks) == block_at:
             # First check authorizes the restored run. The next check
             # must authorize the pending local tool before it can execute.
             await interrupt(path, stream, "replace")
-        await check(thread_id, turn_id, context)
+        await check(thread_id, turn_id, context, **kwargs)
 
     monkeypatch.setattr(worker.store, "require_running_turn", race)
     await run(stream, TurnState.SUPERSEDED)
@@ -177,12 +177,12 @@ async def test_dispatch_fails_closed_on_unavailable_store(
     check = store.require_running_turn
     checks = 0
 
-    async def fail(*args):
+    async def fail(*args, **kwargs):
         nonlocal checks
         checks += 1
         if checks == failing_check:
             raise CustomStreamError("private store error", allow_retry=True)
-        await check(*args)
+        await check(*args, **kwargs)
 
     monkeypatch.setattr(store, "require_running_turn", fail)
     model = ScriptedModel([[function_call("mark", {}, call_id="one")]])

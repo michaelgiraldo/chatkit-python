@@ -36,7 +36,7 @@ from turnspan.errors import (
     NotFoundError,
     TurnSupersededError,
 )
-from turnspan.execution import ExecutionStatus, WaitReason
+from turnspan.execution import EffectOutcome, EffectReceipt, ExecutionStatus, WaitReason
 from turnspan.logger import log_failure
 from turnspan.memory import ModelHistory
 from turnspan.models import (
@@ -734,14 +734,76 @@ class SQLiteThreadStore[TContext: UserContext](
 
     @_on_worker
     def require_running_turn(
-        self, thread_id: str, turn_id: str, context: TContext
+        self,
+        thread_id: str,
+        turn_id: str,
+        context: TContext,
+        *,
+        starting_tool: bool = False,
     ) -> None:
-        with closing(self._create_connection()) as conn:
-            state = self._require_current_turn(
-                conn, thread_id, context.user_id, turn_id
-            )
-            if state is not TurnState.RUNNING:
+        with closing(self._create_connection()) as conn, conn:
+            scope = (thread_id, context.user_id, turn_id)
+            if starting_tool:
+                conn.execute("BEGIN IMMEDIATE")
+            if self._require_current_turn(conn, *scope) is not TurnState.RUNNING:
                 raise TurnSupersededError("The turn cannot start more work")
+            if starting_tool:
+                conn.execute(
+                    """UPDATE execution_attempts SET local_tool_starts=local_tool_starts+1
+                    WHERE thread_id=? AND user_id=? AND turn_id=?""",
+                    scope,
+                )
+
+    @_on_worker
+    def reserve_effect(
+        self, thread_id: str, turn_id: str, key: str, context: TContext
+    ) -> EffectReceipt:
+        if not isinstance(key, str) or not key.strip() or len(key) > 256:
+            raise ValueError("Provide a nonblank effect key of up to 256 characters.")
+        digest = sha256(key.encode()).hexdigest()
+        effect_id = uuid4().hex
+        with closing(self._create_connection()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            scope = (thread_id, context.user_id, turn_id)
+            self._require_running_turn(conn, *scope)
+            inserted = conn.execute(
+                """INSERT INTO execution_effects
+                (thread_id,user_id,turn_id,key_digest,effect_id,outcome)
+                VALUES(?,?,?,?,?,'unknown')
+                ON CONFLICT(thread_id,user_id,key_digest) DO NOTHING""",
+                (*scope, digest, effect_id),
+            )
+            if not inserted.rowcount:
+                raise ConflictError(
+                    "This operation is already reserved. Verify its outcome."
+                )
+            return EffectReceipt(effect_id, turn_id, EffectOutcome.UNKNOWN)
+
+    @_on_worker
+    def resolve_effect(
+        self,
+        thread_id: str,
+        turn_id: str,
+        effect_id: str,
+        context: TContext,
+        *,
+        applied: bool,
+    ) -> EffectReceipt:
+        if type(applied) is not bool:
+            raise ValueError("A confirmed outcome requires a boolean.")
+        outcome = EffectOutcome.APPLIED if applied else EffectOutcome.NOT_APPLIED
+        with closing(self._create_connection()) as conn, conn:
+            updated = conn.execute(
+                """UPDATE execution_effects SET outcome=?
+                WHERE thread_id=? AND user_id=? AND turn_id=? AND effect_id=?
+                AND outcome IN ('unknown', ?)""",
+                (outcome, thread_id, context.user_id, turn_id, effect_id, outcome),
+            )
+            if not updated.rowcount:
+                raise ConflictError(
+                    "The reservation is unavailable or already has another outcome."
+                )
+            return EffectReceipt(effect_id, turn_id, outcome)
 
     @_on_worker
     def execution_status(

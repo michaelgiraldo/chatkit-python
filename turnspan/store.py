@@ -11,7 +11,7 @@ from .errors import (
     ThreadInactiveError,
     UnsupportedOperationError,
 )
-from .execution import ExecutionStatus
+from .execution import EffectReceipt, ExecutionStatus
 from .memory import ModelHistory
 from .models import (
     AssistantMessageItem,
@@ -291,14 +291,49 @@ class ThreadStore[TContext = Any](ABC):
 
     @abstractmethod
     async def require_running_turn(
-        self, thread_id: str, turn_id: str, context: TContext
+        self,
+        thread_id: str,
+        turn_id: str,
+        context: TContext,
+        *,
+        starting_tool: bool = False,
     ) -> None:
-        """Check current ownership and running state in one caller-scoped read.
+        """Check scoped ownership and running state. If starting_tool is true,
+        atomically count a local tool dispatch authorization on that attempt.
+        The counter cannot prove that the tool began or performed an action.
 
         Raise `TurnSupersededError` unless this turn is authorized to start
         more work. A current but settled turn may still deliver its last event.
         """
         pass
+
+    @abstractmethod
+    async def reserve_effect(
+        self, thread_id: str, turn_id: str, key: str, context: TContext
+    ) -> EffectReceipt:
+        """Before dispatch, require a running owner and reserve a caller/thread key.
+
+        Atomically record an UNKNOWN outcome and a fresh opaque effect ID.
+        Reject key reuse even after interruption, replacement or completion.
+        """
+        ...
+
+    @abstractmethod
+    async def resolve_effect(
+        self,
+        thread_id: str,
+        turn_id: str,
+        effect_id: str,
+        context: TContext,
+        *,
+        applied: bool,
+    ) -> EffectReceipt:
+        """Record verified evidence for one reservation, even after ownership loss.
+
+        Identical confirmation is idempotent. Conflicting evidence must fail.
+        Never release the key or start work here.
+        """
+        ...
 
     @abstractmethod
     async def execution_status(

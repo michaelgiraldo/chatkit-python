@@ -4,7 +4,7 @@ import sqlite3
 from datetime import datetime
 
 from .errors import NotFoundError
-from .execution import ExecutionStatus, WaitReason
+from .execution import EffectOutcome, EffectReceipt, ExecutionStatus, WaitReason
 from .turns import TurnState
 
 type Scope = tuple[str, str, str]
@@ -21,6 +21,17 @@ def create_schema(conn: sqlite3.Connection) -> None:
             FOREIGN KEY(thread_id, user_id, turn_id)
                 REFERENCES thread_turns(thread_id, user_id, id) ON DELETE CASCADE
         )""")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS execution_effects (
+            thread_id TEXT NOT NULL, user_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+            key_digest TEXT NOT NULL, effect_id TEXT NOT NULL UNIQUE,
+            outcome TEXT NOT NULL CHECK (outcome IN ('unknown','applied','not_applied')),
+            PRIMARY KEY(thread_id, user_id, key_digest),
+            FOREIGN KEY(thread_id, user_id, turn_id)
+                REFERENCES execution_attempts(thread_id, user_id, turn_id) ON DELETE CASCADE
+        )""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS effects_by_attempt
+        ON execution_effects(thread_id, user_id, turn_id)""")
     # Older stores lack reliable lineage for all forms. Treat each old turn
     # as its own root instead of inferring parents from transcript order.
     conn.execute("""
@@ -87,4 +98,14 @@ def status(conn: sqlite3.Connection, scope: Scope) -> ExecutionStatus:
         else None,
         started_at=datetime.fromisoformat(started) if started else None,
         local_tool_starts=count,
+        effects=tuple(
+            EffectReceipt(effect_id, attempt_id, EffectOutcome(outcome))
+            for effect_id, attempt_id, outcome in conn.execute(
+                """SELECT e.effect_id,e.turn_id,e.outcome FROM execution_effects e
+                JOIN execution_attempts a USING(thread_id,user_id,turn_id)
+                WHERE a.thread_id=? AND a.user_id=? AND a.execution_id=?
+                ORDER BY a.revision, e.rowid""",
+                (*scope[:2], execution),
+            )
+        ),
     )

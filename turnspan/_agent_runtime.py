@@ -216,6 +216,7 @@ class _AgentRuntime[TContext]:
             request_context=turn.context,
             resume_from=None,
         )
+        context._turn_id = turn.id
         context._client_tools_allowed = delivery == "streaming"
         context._client_tool_continuation = self.client_tool_continuation
         approval_inputs = ApprovalInputs.capture(self.agent, self.run_config)

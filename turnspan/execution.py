@@ -7,6 +7,23 @@ from enum import StrEnum
 from .turns import TurnState
 
 
+class EffectOutcome(StrEnum):
+    """Evidence about one external write, independent of reply delivery."""
+
+    UNKNOWN = "unknown"
+    APPLIED = "applied"
+    NOT_APPLIED = "not_applied"
+
+
+@dataclass(frozen=True, slots=True)
+class EffectReceipt:
+    """Opaque destination key and the attempt that reserved it."""
+
+    effect_id: str
+    turn_id: str
+    outcome: EffectOutcome
+
+
 class WaitReason(StrEnum):
     """The input a current wait can accept."""
 
@@ -42,18 +59,21 @@ class ExecutionStatus:
     wait: WaitReason | None
     started_at: datetime | None
     local_tool_starts: int
+    effects: tuple[EffectReceipt, ...]
 
     @property
     def next_step(self) -> NextStep:
         """Never infer permission to repeat an action from a missing reply."""
         if self.state in (TurnState.FAILED, TurnState.CANCELLED, TurnState.SUPERSEDED):
             return NextStep.VERIFY
+        if self.state is TurnState.RUNNING and self.current:
+            return NextStep.OBSERVE
+        if any(effect.outcome is EffectOutcome.UNKNOWN for effect in self.effects):
+            return NextStep.VERIFY
         if not self.current:
             return NextStep.RELOAD
         if self.state is TurnState.ACCEPTED:
             return NextStep.OPEN
-        if self.state is TurnState.RUNNING:
-            return NextStep.OBSERVE
         if self.wait is not None:
             return NextStep.ANSWER
         return NextStep.RELOAD

@@ -72,7 +72,7 @@ from .events import (
     ThreadStreamEvent,
     ThreadUpdatedEvent,
 )
-from .execution import ExecutionStatus
+from .execution import EffectReceipt, ExecutionStatus
 from .logger import finish_request, log, log_failure
 from .models import (
     AssistantMessageItem,
@@ -490,6 +490,22 @@ class Server[TContext = Any]:
         """Inspect one attempt, including after restart or supersession."""
         with _report_operation_errors(Stage.RECONCILE_TURN, turn_id=turn_id):
             return await self.store.execution_status(thread_id, turn_id, context)
+
+    @scoped(Operation.RESOLVE_EFFECT)
+    async def resolve_effect(
+        self,
+        thread_id: str,
+        turn_id: str,
+        effect_id: str,
+        context: TContext,
+        *,
+        applied: bool,
+    ) -> EffectReceipt:
+        """Record an independently verified destination result. Never repeat the action."""
+        with _report_operation_errors(Stage.RESOLVE_EFFECT, turn_id=turn_id):
+            return await self.store.resolve_effect(
+                thread_id, turn_id, effect_id, context, applied=applied
+            )
 
     @scoped(Operation.INTERRUPT_EXECUTION)
     async def interrupt_execution(

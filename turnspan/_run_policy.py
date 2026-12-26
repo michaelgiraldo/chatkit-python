@@ -128,11 +128,14 @@ class ExecutionHooks[TContext](RunHooks[AgentContext[TContext]]):
     turn_id: str
     request_context: TContext
 
-    async def require_running(self) -> None:
+    async def require_running(self, *, starting_tool: bool = False) -> None:
         try:
             with storage_stage(Stage.CHECK_TURN_OWNERSHIP):
                 await self.store.require_running_turn(
-                    self.thread_id, self.turn_id, self.request_context
+                    self.thread_id,
+                    self.turn_id,
+                    self.request_context,
+                    starting_tool=starting_tool,
                 )
         except Exception as error:
             # SDK 0.30 wraps raw tool-hook errors in UserError, including their
@@ -142,7 +145,7 @@ class ExecutionHooks[TContext](RunHooks[AgentContext[TContext]]):
     async def on_tool_start(
         self, context: RunContextWrapper, agent: Agent, tool: Tool
     ) -> None:
-        await self.require_running()
+        await self.require_running(starting_tool=True)
 
     async def on_llm_end(
         self, context: RunContextWrapper, agent: Agent, response: ModelResponse

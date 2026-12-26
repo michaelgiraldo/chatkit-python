@@ -1,7 +1,7 @@
 """Context and output formatters available to an application’s Agents SDK tools."""
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -77,6 +77,7 @@ class AgentContext[TContext](BaseModel):
     store: Annotated[ThreadStore[TContext], SkipValidation]
     request_context: TContext
     resume_from: WorkflowItem | None = Field(exclude=True, repr=False)
+    _turn_id: str | None = None
     _workflow_item: WorkflowItem | None = None
     _resumed_workflow_id: str | None = None
     _client_tool_request: _ClientToolRequest | None = None
@@ -114,6 +115,25 @@ class AgentContext[TContext](BaseModel):
             return self.store.generate_item_id(
                 type, thread or self.thread, self.request_context
             )
+
+    async def run_effect[T](self, key: str, apply: Callable[[str], Awaitable[T]]) -> T:
+        """Reserve a logical action once and pass its ID to a cooperating destination.
+
+        Choose a stable application key for this action within the thread. Return
+        from apply only on confirmed success. A timeout, cancellation or exception
+        leaves an unknown receipt for reconciliation. No automatic replay.
+        """
+        if self._turn_id is None:
+            raise RuntimeError("An external action needs a running server turn.")
+        scope = (self.thread.id, self._turn_id)
+        with storage_stage(Stage.RESERVE_EFFECT):
+            receipt = await self.store.reserve_effect(*scope, key, self.request_context)
+        result = await apply(receipt.effect_id)
+        with storage_stage(Stage.RESOLVE_EFFECT):
+            await self.store.resolve_effect(
+                *scope, receipt.effect_id, self.request_context, applied=True
+            )
+        return result
 
     def request_client_tool(
         self,
