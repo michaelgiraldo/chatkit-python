@@ -509,7 +509,7 @@ async def test_browser_reopens_thread_and_continues_from_first_page_cursor():
                     "thread_id": thread.id,
                     "after": first["after"],
                     "order": "asc",
-                    "limit": 100,
+                    "limit": 9999,
                 },
             },
         )
@@ -978,7 +978,7 @@ def test_visitor_text_requires_explicit_opt_in(monkeypatch, error, public):
     assert response.headers["x-request-id"]
 
 
-@pytest.mark.parametrize("limit", [0, 101, 2**64])
+@pytest.mark.parametrize("limit", [0, -1, True])
 @pytest.mark.parametrize("operation", ["threads.list", "items.list"])
 def test_page_size_rejected_before_storage(
     client: TestClient, operation: str, limit: int
@@ -1031,3 +1031,31 @@ async def test_request_limit_checks_actual_chunks_and_preserves_diagnostics(
         assert response.status_code == expected
         assert outcomes[-1].request_id == response.headers["X-Request-ID"]
         assert outcomes[-1].http_status == expected
+
+
+async def test_chatkit_history_limit_returns_a_bounded_page_and_next_cursor():
+    with make_server() as server:
+        for number in range(105):
+            await seed_thread(
+                server.store, make_thread(f"thread-{number}"), DEFAULT_CONTEXT
+            )
+        with make_client(server) as web:
+
+            def page(after=None):
+                response = web.post(
+                    "/chatkit",
+                    json={
+                        "type": "threads.list",
+                        "params": {"order": "desc", "limit": 9999, "after": after},
+                    },
+                )
+                assert response.status_code == 200
+                return response.json()
+
+            first = page()
+            assert first["has_more"] and len(first["data"]) == 100
+            second = page(first["after"])
+            assert not second["has_more"] and len(second["data"]) == 5
+            assert {thread["id"] for thread in first["data"] + second["data"]} == {
+                f"thread-{n}" for n in range(105)
+            }

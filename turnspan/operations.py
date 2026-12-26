@@ -3,13 +3,17 @@
 import base64
 from typing import Annotated, Any, Literal, TypeIs
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from . import actions, models
 from .errors import InvalidOperationError
 
 _MAX_AUDIO_BYTES = 25_000_000
-type _PageSize = Annotated[int, Field(ge=1, le=100, strict=True)]
+# ChatKit requests up to 9,999 records. Return a bounded page with a
+# continuation cursor instead of rejecting the history operation.
+type _PageSize = Annotated[
+    int, Field(ge=1, strict=True), AfterValidator(lambda n: min(n, 100))
+]
 
 
 class ReadThread(BaseModel):

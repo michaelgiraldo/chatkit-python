@@ -8,9 +8,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import HTMLResponse
 from starlette.types import Lifespan
 
-from turnspan.errors import InvalidRequestError
-from turnspan.fastapi import invalid_request_response, process_operation
-from turnspan.protocol import parse_request
+from turnspan.fastapi import process_request
 from turnspan.server import Server
 
 _DEMO_PAGE = Path(__file__).with_name("quickstart.html")
@@ -44,10 +42,6 @@ def create_example_app[TContext](
     @app.post("/chatkit")
     async def chatkit(request: Request) -> Response:
         context = get_context(request)
-        try:
-            operation = parse_request(await request.body())
-        except InvalidRequestError as error:
-            return invalid_request_response(error)
-        return await process_operation(get_server(request), operation, context)
+        return await process_request(get_server(request), request, context)
 
     return app
