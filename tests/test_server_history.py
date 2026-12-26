@@ -1183,9 +1183,10 @@ async def test_page_limits_at_storage_boundaries(items):
                 return ItemsListParams(thread_id=thread.id, limit=limit)
             return ThreadListParams(limit=limit)
 
-        with pytest.raises(ValidationError):
-            page(-1)
-        for limit in (None, 0, 1, 2**63 - 1, 2**63):
+        for invalid in (-1, 0, 101, 2**63 - 1, 2**63):
+            with pytest.raises(ValidationError):
+                page(invalid)
+        for limit in (None, 1, 100):
             listing = await server.execute(page(limit), DEFAULT_CONTEXT)
             assert isinstance(listing, Page)
             assert len(listing.data) == (0 if items else 1)

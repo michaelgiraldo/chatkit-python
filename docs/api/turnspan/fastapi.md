@@ -10,6 +10,11 @@ operations go to [`Server.execute`](server.md#operations).
 The adapter returns JSON or a streamed response and closes the stream on
 disconnect.
 
+`process_request` counts actual body bytes as it reads. It returns HTTP 413
+above 34,000,000 bytes, including the JSON envelope. Set a smaller limit at
+your proxy when appropriate. With `process_operation` the app reads the
+body and must enforce its own limit before parsing.
+
 Responses include a server-generated `X-Request-ID` header. Malformed JSON
 returns HTTP 400. Inaccessible resources, conflicts and invalid operations
 return HTTP 404, 409 and 422 respectively. Unexpected operation failures

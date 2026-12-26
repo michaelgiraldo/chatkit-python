@@ -1,10 +1,15 @@
 """Typed commands and payloads for the ChatKit conversation server."""
 
+import base64
 from typing import Annotated, Any, Literal, TypeIs
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import actions, models
+from .errors import InvalidOperationError
+
+_MAX_AUDIO_BYTES = 25_000_000
+type _PageSize = Annotated[int, Field(ge=1, le=100, strict=True)]
 
 
 class ReadThread(BaseModel):
@@ -22,7 +27,7 @@ class CreateThread(BaseModel):
 class ListThreads(BaseModel):
     """Pagination parameters for listing threads."""
 
-    limit: int | None = Field(default=None, ge=0)
+    limit: _PageSize | None = None
     order: Literal["asc", "desc"] = "desc"
     after: str | None = None
 
@@ -109,25 +114,41 @@ class PrepareAttachmentUpload(BaseModel):
     """Metadata needed to initialize an attachment."""
 
     name: str
-    size: int
+    size: int = Field(ge=0, strict=True)
     mime_type: str
 
 
 class TranscribeAudio(BaseModel):
     """Parameters for speech transcription."""
 
-    audio_base64: str
+    audio_base64: str = Field(
+        min_length=4, max_length=4 * ((_MAX_AUDIO_BYTES + 2) // 3)
+    )
     """Base64-encoded audio bytes."""
 
     mime_type: str
     """Raw MIME type for the audio payload, e.g. "audio/webm;codecs=opus"."""
+
+    def _decode_audio(self) -> bytes:
+        try:
+            decoded = base64.b64decode(self.audio_base64, validate=True)
+        except ValueError as error:
+            raise InvalidOperationError.public(
+                "Audio must be Base64 encoded."
+            ) from error
+        # The final four characters can represent one, two or three bytes.
+        if len(decoded) > _MAX_AUDIO_BYTES:
+            raise InvalidOperationError.public(
+                "Audio exceeds the transcription size limit."
+            )
+        return decoded
 
 
 class ListThreadItems(BaseModel):
     """Pagination parameters for listing thread items."""
 
     thread_id: str
-    limit: int | None = Field(default=None, ge=0)
+    limit: _PageSize | None = None
     order: Literal["asc", "desc"] = "desc"
     after: str | None = None
 

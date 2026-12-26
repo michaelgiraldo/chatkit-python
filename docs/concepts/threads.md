@@ -22,6 +22,8 @@ Each thread item records one part of a conversation. Examples include
 
 Turnspan streams visible items as they are produced and reads saved items
 from the store in pages. Both paths exclude private context items. Pages
+use a default of 20 items. Request an integer from 1 through 100 for
+`threads.list` or `items.list`, then follow the returned cursor. Pages
 and retries follow the order in which the store accepted items. A message
 with an earlier timestamp may appear later if its input checks took longer.
 

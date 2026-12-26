@@ -83,6 +83,11 @@ The recording format depends on the browser. The raw MIME type is available as
 Use the OpenAI [file transcription API](https://developers.openai.com/api/docs/guides/speech-to-text)
 with `gpt-transcribe` for the completed browser recording.
 
+Turnspan accepts up to 25,000,000 decoded audio bytes per transcription.
+It checks the encoded length before decoding and the actual byte count
+before calling your handler. Apply the provider's format rules and any
+smaller limits in the handler. [OpenAI speech to text](https://developers.openai.com/api/docs/guides/speech-to-text)
+
 ```python
 from openai import AsyncOpenAI
 

@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Coroutine
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from typing import Any
 
 from anyio import CancelScope
@@ -274,6 +274,24 @@ def invalid_request_response(error: InvalidRequestError) -> JSONResponse:
     return JSONResponse({"detail": detail}, status_code=422, headers=headers)
 
 
+# Room for 25 MB of Base64-encoded audio and its JSON envelope.
+_MAX_REQUEST_BYTES = 34_000_000
+
+
+class _RequestTooLarge(Exception):
+    pass
+
+
+async def _read_operation(request: Request) -> ChatKitReq:
+    body = bytearray()
+    async with aclosing(request.stream()) as chunks:
+        async for chunk in chunks:
+            if len(body) + len(chunk) > _MAX_REQUEST_BYTES:
+                raise _RequestTooLarge
+            body.extend(chunk)
+    return parse_request(body)
+
+
 async def process_request[TContext](
     server: Server[TContext],
     request: Request,
@@ -281,7 +299,7 @@ async def process_request[TContext](
 ) -> Response:
     """Process a ChatKit endpoint request with context supplied by the app.
 
-    Return 400 for malformed JSON, 404 for a missing resource, 409 for a
+    Return 413 above 34 MB, 400 for malformed JSON, 404 for a missing resource, 409 for a
     thread-state conflict, and 422 for an invalid or unsupported request.
     Return a redacted 500 for unexpected operation failures before streaming.
     Close the event stream on disconnect.
@@ -315,9 +333,13 @@ async def _http_request[TContext](
         try:
             try:
                 operation = (
-                    parse_request(await request.body())
+                    await _read_operation(request)
                     if isinstance(request, Request)
                     else request
+                )
+            except _RequestTooLarge:
+                response = JSONResponse(
+                    {"detail": "ChatKit request too large."}, status_code=413
                 )
             except InvalidRequestError as error:
                 response = invalid_request_response(error)

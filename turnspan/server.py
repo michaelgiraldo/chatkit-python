@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -722,12 +721,7 @@ class Server[TContext = Any]:
                     raise UnsupportedOperationError.public(
                         "Transcription is unavailable."
                     )
-                try:
-                    audio_bytes = base64.b64decode(request.audio_base64, validate=True)
-                except ValueError as error:
-                    raise InvalidOperationError.public(
-                        "Audio must be Base64 encoded."
-                    ) from error
+                audio_bytes = await asyncio.to_thread(request._decode_audio)
                 with failure_stage(Stage.TRANSCRIBE_AUDIO):
                     return await self._transcriber(
                         AudioInput(data=audio_bytes, mime_type=request.mime_type),

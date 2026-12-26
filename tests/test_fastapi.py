@@ -509,7 +509,7 @@ async def test_browser_reopens_thread_and_continues_from_first_page_cursor():
                     "thread_id": thread.id,
                     "after": first["after"],
                     "order": "asc",
-                    "limit": 9999,
+                    "limit": 100,
                 },
             },
         )
@@ -976,3 +976,58 @@ def test_visitor_text_requires_explicit_opt_in(monkeypatch, error, public):
     assert "private" not in response.text
     assert ("Choose another file." in response.text) is public
     assert response.headers["x-request-id"]
+
+
+@pytest.mark.parametrize("limit", [0, 101, 2**64])
+@pytest.mark.parametrize("operation", ["threads.list", "items.list"])
+def test_page_size_rejected_before_storage(
+    client: TestClient, operation: str, limit: int
+):
+    response = client.post(
+        "/chatkit",
+        json={"type": operation, "params": {"thread_id": "unknown", "limit": limit}},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["location"][-1] == "limit"
+
+
+def test_negative_attachment_size_never_reaches_app(client: TestClient):
+    response = client.post(
+        "/chatkit",
+        json={
+            "type": "attachments.create",
+            "params": {"size": -1, "name": "a", "mime_type": "image/png"},
+        },
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["location"][-1] == "size"
+
+
+@pytest.mark.parametrize(("extra", "expected"), [(b"", 200), (b" ", 413)])
+async def test_request_limit_checks_actual_chunks_and_preserves_diagnostics(
+    monkeypatch,
+    extra: bytes,
+    expected: int,
+):
+    import turnspan.fastapi as adapter
+
+    outcomes = []
+    payload = b'{"type":"threads.list","params":{"limit":100}}'
+    monkeypatch.setattr(adapter, "_MAX_REQUEST_BYTES", len(payload))
+    with make_server() as server:
+        server._on_request_finished = outcomes.append
+        chunks = iter([payload[:12], payload[12:] + extra])
+
+        async def read():
+            if (chunk := next(chunks, None)) is not None:
+                return {"type": "http.request", "body": chunk, "more_body": True}
+            assert not extra, "stop consuming the stream at the limit"
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        request = Request(
+            {"type": "http", "headers": [(b"content-length", b"1")]}, receive=read
+        )
+        response = await process_request(server, request, DEFAULT_CONTEXT)
+        assert response.status_code == expected
+        assert outcomes[-1].request_id == response.headers["X-Request-ID"]
+        assert outcomes[-1].http_status == expected
