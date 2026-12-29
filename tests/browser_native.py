@@ -24,6 +24,7 @@ from playwright.async_api import Page, async_playwright, expect  # pyright: igno
 
 from docs.examples.demo_app import DemoContext, create_example_app
 from docs.examples.loopback_server import serve_loopback
+from tests.helpers.browser import send_message, start_message
 from turnspan.agents import AgentContext
 from turnspan.diagnostics import Diagnostic
 from turnspan.server import Server
@@ -106,11 +107,6 @@ async def check_browser(database: Path, page: Page) -> None:
 
     chat = page.frame_locator('iframe[name="chatkit"]')
 
-    async def send(text: str, frame=chat):
-        composer = frame.get_by_role("textbox", name="Message the AI")
-        await composer.fill(text)
-        await composer.press("Enter")
-
     original = ScriptedModel([
         [function_call("choose_color", {}, call_id="call_color")],
         [assistant_message("Selection saved.")],
@@ -128,7 +124,7 @@ async def check_browser(database: Path, page: Page) -> None:
                 == "threads.add_client_tool_output"
             )
         ) as response:
-            await send("Select a color")
+            await send_message(page, "Select a color")
         saved = await response.value
         assert saved.ok
         await saved.finished()
@@ -136,9 +132,9 @@ async def check_browser(database: Path, page: Page) -> None:
         assert callback is not None
         assert callback["params"]["result"]["output"] == {"color": "cobalt"}
         await expect(chat.get_by_text("Selection saved.", exact=True)).to_be_visible()
-        await send("Summarize it")
+        await send_message(page, "Summarize it")
         await expect(chat.get_by_text("Original summary.", exact=True)).to_be_visible()
-        await send("Discard this question")
+        await send_message(page, "Discard this question")
         await expect(
             chat.get_by_text("Discard this answer.", exact=True)
         ).to_be_visible()
@@ -207,7 +203,7 @@ async def check_browser(database: Path, page: Page) -> None:
         # The original browser tool may have emitted a waiting notification.
         while not waiting.empty():
             waiting.get_nowait()
-        await send("Publish after review")
+        await send_message(page, "Publish after review")
         approved_thread, parent = await asyncio.wait_for(waiting.get(), timeout=15)
         assert approved_thread == thread_id
         assert not executions
@@ -264,7 +260,7 @@ async def check_browser(database: Path, page: Page) -> None:
                 await expect(
                     other.get_by_text("Approved and published.", exact=True)
                 ).to_be_visible()
-                await send("Start the slow reply")
+                await start_message(page, "Start the slow reply")
                 await asyncio.wait_for(slow_started.wait(), timeout=15)
                 with closing(sqlite3.connect(database)) as db:
                     (old_turn,) = db.execute(
@@ -272,7 +268,7 @@ async def check_browser(database: Path, page: Page) -> None:
                         AND is_current = 1 AND state = 'running'""",
                         (thread_id,),
                     ).fetchone()
-                await send("Use the newer reply", other)
+                await send_message(peer, "Use the newer reply")
                 await expect(
                     other.get_by_text("Newer reply.", exact=True)
                 ).to_be_visible()
@@ -293,7 +289,7 @@ async def check_browser(database: Path, page: Page) -> None:
                 ).to_have_count(0)
 
                 # Delete with a pending review as well as a completed approval receipt.
-                await send("Request another approval", other)
+                await send_message(peer, "Request another approval")
                 pending_thread, _ = await asyncio.wait_for(waiting.get(), timeout=15)
                 assert pending_thread == thread_id and executions == ["published"]
                 native = json.dumps(peer_model.calls[-1].input)
@@ -379,8 +375,6 @@ async def check_browser_error(database: Path, page: Page) -> None:
     async with serve_loopback(app) as url:
         await page.goto(url)
         frame = page.frame_locator('iframe[name="chatkit"]')
-        composer = frame.get_by_role("textbox", name="Message the AI")
-        await composer.fill("Show the recovery instruction")
         async with page.expect_response(
             lambda response: (
                 response.url == f"{url}/chatkit"
@@ -389,7 +383,7 @@ async def check_browser_error(database: Path, page: Page) -> None:
                 == "threads.create"
             )
         ) as pending:
-            await composer.press("Enter")
+            await start_message(page, "Show the recovery instruction")
         response = await pending.value
         await response.finished()
         (report,) = reports
