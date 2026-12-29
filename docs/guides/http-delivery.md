@@ -33,7 +33,7 @@ def get_current_user_id(request: Request) -> str:
 
 
 app = FastAPI()
-UserId = Annotated[str, Depends(get_current_user_id)]
+type UserId = Annotated[str, Depends(get_current_user_id)]
 
 
 @app.post("/chatkit", openapi_extra=chatkit_openapi())
