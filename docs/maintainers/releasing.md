@@ -62,6 +62,13 @@ Inspect the generated notes, install command and migration in
 `build/candidate/stable-docs/`. The URL names a future asset. Only a
 published release supplies the public manual.
 
+In browser checks, use `send_message` from `tests/helpers/browser.py` for
+consecutive messages. ChatKit can render the reply while the input still
+ignores Enter. The helper listens for `chatkit.response.end` before
+submitting and waits for that event before returning. Use `start_message`
+when the check needs an active stream, such as stopping or superseding a
+turn.
+
 ### Review the Python API
 
 The checker reads source declarations from the previous verified wheel

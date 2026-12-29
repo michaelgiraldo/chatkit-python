@@ -9,6 +9,7 @@ from playwright.async_api import async_playwright, expect  # pyright: ignore[rep
 
 from docs.examples.loopback_server import serve_loopback
 from docs.examples.quickstart import create_app
+from tests.helpers.browser import expect_chatkit_event, send_message, start_message
 
 
 async def check_browser() -> None:
@@ -26,42 +27,13 @@ async def _check_browser(database: Path) -> None:
             page = await browser.new_page()
             await page.goto(url)
             chat = page.frame_locator('iframe[name="chatkit"]')
-            composer = chat.get_by_role("textbox", name="Message the AI")
 
-            async def record_client_events() -> None:
-                await page.locator("openai-chatkit").evaluate(
-                    """(chatkit) => {
-                        window.turnspanClientEvents = [];
-                        for (const name of ["response.end", "history.open", "history.close"]) {
-                            chatkit.addEventListener(`chatkit.${name}`, () => {
-                                window.turnspanClientEvents.push(name);
-                            });
-                        }
-                    }"""
-                )
-
-            async def wait_for_event(event: str, count: int = 1) -> None:
-                await page.wait_for_function(
-                    """({event, count}) =>
-                        window.turnspanClientEvents.filter((name) => name === event).length >= count
-                    """,
-                    arg={"event": event, "count": count},
-                )
-
-            async def send(text: str) -> None:
-                await composer.fill(text)
-                await composer.press("Enter")
-
-            await record_client_events()
-            await send("hello")
+            await send_message(page, "hello")
             reply = chat.get_by_text("Hello, world!", exact=True)
             await expect(reply).to_be_visible()
-            await wait_for_event("response.end")
 
-            await send("widget")
-            await wait_for_event("response.end", count=2)
-            await send("widget")
-            await wait_for_event("response.end", count=3)
+            await send_message(page, "widget")
+            await send_message(page, "widget")
             save_buttons = chat.get_by_role("button", name="Save demo state")
             await expect(save_buttons).to_have_count(2)
             async with page.expect_response(
@@ -83,7 +55,7 @@ async def _check_browser(database: Path) -> None:
             expected_cards = ["Save demo state", "Widget state saved."]
             await expect(cards).to_have_text(expected_cards)
 
-            await send("slow")
+            await start_message(page, "slow")
             partial_reply = chat.get_by_text(re.compile(r"^The demo is streaming\."))
             await expect(partial_reply).to_be_visible()
             stop = chat.get_by_role("button", name="Stop response")
@@ -91,20 +63,19 @@ async def _check_browser(database: Path) -> None:
             await expect(stop).to_be_hidden()
 
             await page.reload()
-            await record_client_events()
-            await chat.get_by_role("button", name="Conversation history").click()
-            await wait_for_event("history.open")
-            await chat.get_by_role("button", name="New thread", exact=True).click()
-            await wait_for_event("history.close")
+            async with expect_chatkit_event(page, "history.open"):
+                await chat.get_by_role("button", name="Conversation history").click()
+            async with expect_chatkit_event(page, "history.close"):
+                await chat.get_by_role("button", name="New thread", exact=True).click()
             await expect(cards).to_have_text(expected_cards)
             await expect(partial_reply).to_be_visible()
             await expect(partial_reply).not_to_contain_text("Step 12.")
 
-            await send("hello again")
+            await send_message(page, "hello again")
             await expect(reply).to_have_count(2)
-            await send("remember")
+            await send_message(page, "remember")
             await expect(chat.get_by_text("Saved.", exact=True)).to_be_visible()
-            await send("recall")
+            await send_message(page, "recall")
             await expect(
                 chat.get_by_text("The code is PINE-42.", exact=True)
             ).to_be_visible()
