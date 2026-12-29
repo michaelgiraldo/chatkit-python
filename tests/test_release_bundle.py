@@ -1,9 +1,11 @@
 """Exercise the read-only public verification boundary without network or credentials."""
 
 import json
+from email.message import Message
 from hashlib import sha256 as hash_bytes
 from io import BytesIO
 from pathlib import Path
+from urllib.error import HTTPError
 from zipfile import ZipFile
 
 import pytest
@@ -119,8 +121,9 @@ def test_reject_unverified_bundle(tmp_path, problem):
         "assets",
     ],
 )
+@pytest.mark.parametrize("limited", [None, 403, 429])
 def test_only_the_complete_stable_release_can_supply_the_manual(
-    tmp_path, monkeypatch, problem
+    tmp_path, monkeypatch, problem, limited
 ):
     source = tmp_path / "bundle"
     make_bundle(source)
@@ -140,10 +143,19 @@ def test_only_the_complete_stable_release_can_supply_the_manual(
 
     def fetch(url, timeout):
         if url.endswith("/latest"):
+            if limited:
+                headers = Message()
+                headers["X-RateLimit-Remaining"] = "0"
+                raise HTTPError(url, limited, "Quota exhausted", headers, None)
             return BytesIO(json.dumps(release).encode())
         return BytesIO((source / Path(url).name).read_bytes())
 
+    def metadata(path):
+        assert limited and path == "releases/latest"
+        return release
+
     monkeypatch.setattr(verify, "urlopen", fetch)
+    monkeypatch.setattr(verify, "api", metadata)
     monkeypatch.setattr(
         verify, "public_tag_target", lambda tag: "0" * 40 if problem == "moved" else SHA
     )
@@ -154,6 +166,43 @@ def test_only_the_complete_stable_release_can_supply_the_manual(
             verify.published(destination, SHA)
     else:
         assert verify.published(destination, SHA)["version"] == "20.0.0"
+
+
+@pytest.mark.parametrize(
+    ("status", "remaining"), [(403, "7"), (403, None), (404, "0"), (503, "0")]
+)
+def test_other_http_failures_do_not_trigger_authenticated_reads(
+    tmp_path, monkeypatch, status, remaining
+):
+    def denied(url, timeout):
+        headers = Message()
+        if remaining is not None:
+            headers["X-RateLimit-Remaining"] = remaining
+        raise HTTPError(url, status, "Unavailable", headers, None)
+
+    monkeypatch.setattr(verify, "urlopen", denied)
+    monkeypatch.setattr(
+        verify, "api", lambda path: pytest.fail("Unexpected CLI lookup")
+    )
+    with pytest.raises(HTTPError) as caught:
+        verify.published(tmp_path, SHA)
+    with caught.value:
+        assert caught.value.code == status
+
+
+def test_exhausted_quota_without_cli_explains_the_recovery(tmp_path, monkeypatch):
+    def limited(url, timeout):
+        headers = Message()
+        headers["X-RateLimit-Remaining"] = "0"
+        raise HTTPError(url, 403, "Quota exhausted", headers, None)
+
+    def missing(path):
+        raise FileNotFoundError("gh")
+
+    monkeypatch.setattr(verify, "urlopen", limited)
+    monkeypatch.setattr(verify, "api", missing)
+    with pytest.raises(ValueError, match="Sign in with gh or wait"):
+        verify.published(tmp_path, SHA)
 
 
 @pytest.mark.parametrize("propagates", [True, False])

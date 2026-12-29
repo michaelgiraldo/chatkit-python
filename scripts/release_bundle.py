@@ -6,6 +6,7 @@ import subprocess
 from email.parser import BytesParser
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
 from urllib.request import urlopen
 from zipfile import ZipFile
 
@@ -23,6 +24,7 @@ from scripts.release_core import (
     sdk_matrix,
     sha256,
 )
+from scripts.release_gate import api
 
 
 def public_tag_target(tag: str) -> str | None:
@@ -99,10 +101,26 @@ def asset_digests(release: dict[str, Any]) -> dict[str, str]:
 
 def published(directory: Path, expected_sha: str = "") -> dict[str, str]:
     """Resolve latest once, then pin every download to its tag and check its bytes."""
-    with urlopen(
-        f"https://api.github.com/repos/{REPO}/releases/latest", timeout=30
-    ) as response:
-        release = json.load(response)
+    try:
+        with urlopen(
+            f"https://api.github.com/repos/{REPO}/releases/latest", timeout=30
+        ) as response:
+            release = json.load(response)
+    except HTTPError as error:
+        if (
+            error.code not in (403, 429)
+            or error.headers.get("X-RateLimit-Remaining") != "0"
+        ):
+            raise
+        error.close()
+        # Only the metadata lookup uses the CLI. Keep downloads public and
+        # subject both paths to the same immutable release and digest checks.
+        try:
+            release = api("releases/latest")
+        except (OSError, subprocess.CalledProcessError) as unavailable:
+            raise ValueError(
+                "GitHub's public API quota is exhausted. Sign in with gh or wait for the quota to reset."
+            ) from unavailable
     tag = release["tag_name"]
     version = tag.removeprefix("v")
     if (

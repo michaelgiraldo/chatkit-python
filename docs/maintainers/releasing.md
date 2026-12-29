@@ -76,6 +76,14 @@ flagged. Review behavior, generated fields, error handling, database
 formats and the browser protocol separately. A wording match alone cannot
 establish that a migration is correct.
 
+### GitHub rate limits
+
+Release checks read public metadata from GitHub. If GitHub reports that
+the anonymous API quota is exhausted, the checker retries the latest
+release lookup through the GitHub CLI. Sign in with `gh auth login` or wait
+for the quota to reset. The wheel and manifest must still be publicly
+downloadable and match the verified tag and digests.
+
 ### Review dependency changes
 
 Review [new upstream changes](upstream.md#review-new-upstream-changes).
