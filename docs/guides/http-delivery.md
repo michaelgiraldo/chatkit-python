@@ -23,7 +23,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 
-from turnspan.fastapi import process_request
+from turnspan.fastapi import chatkit_openapi, process_request
 
 
 def get_current_user_id(request: Request) -> str:
@@ -36,7 +36,7 @@ app = FastAPI()
 UserId = Annotated[str, Depends(get_current_user_id)]
 
 
-@app.post("/chatkit")
+@app.post("/chatkit", openapi_extra=chatkit_openapi())
 async def chatkit_endpoint(request: Request, user_id: UserId) -> Response:
     return await process_request(server, request, RequestContext(user_id=user_id))
 ```
@@ -51,6 +51,24 @@ Use [`on_request_finished`](../api/turnspan/diagnostics.md#interpret-completion)
 to track delivery. An immediate response is recorded when prepared. Streaming
 requests finish after the adapter sends or closes the stream. A disconnect
 can happen after the reply was saved.
+
+## Describe the endpoint in OpenAPI
+
+A ChatKit endpoint takes a raw `Request` so the adapter can limit the body
+as it arrives. FastAPI cannot infer the operation or the response format
+from that signature. Add `openapi_extra=chatkit_openapi()` to the POST
+route to document the request envelope, operation names, status codes
+and `X-Request-ID`. Add authentication and app-specific errors on the route.
+
+In the [local demo](../quickstart.md), open `/docs` and inspect `POST /chatkit`.
+The `threads.list` example returns a JSON page. A `threads.create` request
+returns `text/event-stream`. After a stream starts, watch for an error event
+even if the HTTP status is 200. The schema groups operations by response
+format. Turnspan still validates each operation's parameters at runtime.
+
+The adapter sends `Cache-Control: no-store` on replies and errors. For a
+stream it also sends `X-Accel-Buffering: no` to request immediate delivery
+from proxies that honor it. Check time to first event through your own proxy.
 
 ## Apply app request policy before processing
 

@@ -1,12 +1,14 @@
 [project]
 name = "turnspan"
-version = "20.0.0"
+version = "20.1.0"
 description = "A Python server for apps built with OpenAI ChatKit."
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
   "pydantic>=2.14.4,<3",
   "openai>=3.76.1,<4",
+  # Release cancelled stream connections back to the SDK pool.
+  "httpx2>=2.18.4,<3",
   "openai-agents>=0.30.0,<0.31",
 ]
 
@@ -17,15 +19,15 @@ Releases = "https://github.com/michaelgiraldo/chatkit-python/releases"
 
 [project.optional-dependencies]
 fastapi = [
-  "anyio>=4.16.0,<5",
-  "fastapi>=0.168.5,<1",
+  "anyio>=4.17.0,<5",
+  "fastapi>=0.170.3,<1",
   "starlette>=1.11.2,<2",
 ]
 opentelemetry = [
   "opentelemetry-api>=1.46.2,<2",
 ]
 sqlite = [
-  "anyio>=4.16.0,<5",
+  "anyio>=4.17.0,<5",
 ]
 templates = [
   "jinja2>=3.1.6,<4",
@@ -41,7 +43,7 @@ build-backend = "setuptools.build_meta"
 dev = [
   { include-group = "lint" },
   { include-group = "demo" },
-  "anyio>=4.16.0,<5",
+  "anyio>=4.17.0,<5",
   "packaging>=26.4",
   "pytest>=9.2.0,<10",
   "pytest-asyncio>=1.5.0,<2",
@@ -49,7 +51,6 @@ dev = [
   "pyright>=1.1.414,<2",
 ]
 demo = [
-  "httpx2>=2.18.2,<3",
   "uvicorn>=0.58.0,<1",
 ]
 browser = [

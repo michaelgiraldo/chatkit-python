@@ -66,6 +66,10 @@ The [shared app factory](examples/demo_app.py) parses requests at `/chatkit`
 and passes each request and its user context to
 `turnspan.fastapi.process_operation`. The adapter handles disconnects and
 returns HTTP errors for invalid requests, missing resources, and conflicts.
+Inspect the [operation names and response formats](guides/http-delivery.md#describe-the-endpoint-in-openapi)
+at `/docs`. A `HEAD /` probe checks the demo page without opening a store.
+Use `POST` for `/chatkit`.
+
 [Server integration guide](guides/respond-to-user-message.md)
 
 ## Store chat data

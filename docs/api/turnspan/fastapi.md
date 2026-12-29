@@ -18,7 +18,11 @@ to a lower one. The reader raises an HTTP exception on overflow. A custom
 transport that calls [`parse_request`](protocol.md) directly must bound the
 body before parsing.
 
-Responses include a server-generated `X-Request-ID` header. Malformed JSON
+Use [`chatkit_openapi()`](../../guides/http-delivery.md#describe-the-endpoint-in-openapi)
+as the route's `openapi_extra` to describe JSON replies and event streams.
+
+Adapter responses carry `Cache-Control: no-store` and a server-generated
+`X-Request-ID` header. Malformed JSON
 returns HTTP 400. Inaccessible resources, conflicts and invalid operations
 return HTTP 404, 409 and 422 respectively. Unexpected operation failures
 before streaming return a generic HTTP 500 with a reference. Application

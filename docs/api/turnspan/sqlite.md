@@ -16,6 +16,11 @@ The constructor upgrades older databases to schema 4 when it opens them.
 before switching writers. Item pages and retries follow the order the store
 accepted items, even when their creation timestamps differ.
 
+If a request is cancelled during a database write, the store waits for the
+worker's result. A newly accepted turn can be marked abandoned. Cancelling
+a [duplicate send](../../guides/respond-to-user-message.md#prevent-duplicate-sends-from-python)
+leaves the original turn active. Use the same operation key to check the result.
+
 Thread deletion removes the transcript, private model history, execution
 receipts and operation keys. Plan
 [attachment cleanup](../../guides/upload-files.md#enforce-attachment-access-control)

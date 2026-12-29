@@ -185,6 +185,8 @@ def test_process_request_streams_and_returns_json(client: TestClient):
     )
     assert streamed.status_code == 200
     assert streamed.headers["content-type"].startswith("text/event-stream")
+    assert streamed.headers["cache-control"] == "no-store"
+    assert streamed.headers["x-accel-buffering"] == "no"
     first_event = decode_event(streamed.content.splitlines()[0])
     assert isinstance(first_event, ThreadCreatedEvent)
 
@@ -198,6 +200,8 @@ def test_process_request_streams_and_returns_json(client: TestClient):
     assert loaded.status_code == 200
     assert loaded.headers["content-type"] == "application/json"
     assert loaded.json()["id"] == first_event.thread.id
+    assert loaded.headers["cache-control"] == "no-store"
+    assert "x-accel-buffering" not in loaded.headers
 
 
 def test_process_request_rejects_malformed_json(client: TestClient):
@@ -326,7 +330,7 @@ def test_app_can_use_chatkit_streaming_response_with_direct_server_processing():
             result = await server.process(operation, DEFAULT_CONTEXT)
             if isinstance(result, StreamingResult):
                 response = ChatKitStreamingResponse(result)
-                response.headers["cache-control"] = "no-store"
+                response.headers["cache-control"] = "private, no-store"
                 return response
             return Response(
                 content=encode_message(result), media_type="application/json"
@@ -347,7 +351,7 @@ def test_app_can_use_chatkit_streaming_response_with_direct_server_processing():
                 },
             )
             assert streamed.status_code == 200
-            assert streamed.headers["cache-control"] == "no-store"
+            assert streamed.headers["cache-control"] == "private, no-store"
             event = decode_event(streamed.content.splitlines()[0])
             assert isinstance(event, ThreadCreatedEvent)
 
@@ -364,12 +368,19 @@ def test_app_can_use_chatkit_streaming_response_with_direct_server_processing():
 
             invalid = client.post("/chatkit", content="{")
             assert invalid.status_code == 400
-            assert "cache-control" not in invalid.headers
+            assert invalid.headers["cache-control"] == "no-store"
 
 
-def test_sse_frame_decoder_keeps_data_prefix_inside_event_text():
-    event = ProgressUpdateEvent(text="Received data: example")
-    assert decode_event(encode_sse(event)) == event
+@pytest.mark.parametrize(
+    "text",
+    ["Received data: example", "one\r\nid: 2\n\nevent: end\x00", "new\u2028line"],
+)
+def test_sse_frame_keeps_multiline_text_in_one_data_field(text: str):
+    event = ProgressUpdateEvent(text=text)
+    frame = encode_sse(event)
+    assert frame.count(b"\n") == 2
+    assert b"\r" not in frame
+    assert decode_event(frame) == event
 
 
 def test_process_request_reports_invalid_fields_without_echoing_values(

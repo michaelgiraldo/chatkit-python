@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Coroutine
 from contextlib import aclosing, asynccontextmanager
-from typing import Any
+from typing import Any, get_args
 
 from anyio import CancelScope
 from starlette.exceptions import HTTPException
@@ -26,8 +26,83 @@ from .errors import (
 from .events import ErrorEvent, ThreadStreamEvent
 from .logger import finish_request, log_failure
 from .protocol import encode_message, encode_sse, parse_request
-from .requests import ChatKitReq
+from .requests import ChatKitReq, NonStreamingReq, StreamingReq
 from .server import Server, StreamingResult
+
+
+def chatkit_openapi() -> dict[str, Any]:
+    """Describe the ChatKit envelope and both reply formats for FastAPI's openapi_extra.
+
+    This is route documentation. The adapter still reads the bounded body and
+    validates operation-specific parameters after authentication.
+    """
+    operations = [
+        {
+            "title": title,
+            "type": "string",
+            "enum": sorted(
+                model.model_fields["type"].default for model in get_args(group)
+            ),
+        }
+        for title, group in (
+            ("Event stream", StreamingReq),
+            ("JSON reply", NonStreamingReq),
+        )
+    ]
+    request = {
+        "type": "object",
+        "required": ["type", "params"],
+        "properties": {
+            "type": {"oneOf": operations},
+            "params": {
+                "type": "object",
+                "description": "Parameters for the selected operation.",
+            },
+            "metadata": {"type": "object"},
+        },
+    }
+
+    def reply(description: str, *, success: bool = False) -> dict[str, Any]:
+        schema: dict[str, Any] = {"type": "object"}
+        if not success:
+            schema["required"] = ["detail"]
+            schema["properties"] = {"detail": {"type": ["string", "array"]}}
+        content = {"application/json": {"schema": schema}}
+        if success:
+            content["text/event-stream"] = {"schema": {"type": "string"}}
+        return {
+            "description": description,
+            "headers": {"X-Request-ID": {"schema": {"type": "string"}}},
+            "content": content,
+        }
+
+    return {
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": request,
+                    "example": {"type": "threads.list", "params": {}},
+                }
+            },
+        },
+        "responses": {
+            "200": reply(
+                "JSON reply or a stream of ChatKit events. Check the stream for errors after it starts.",
+                success=True,
+            ),
+            "400": reply("Malformed JSON."),
+            "404": reply("Resource unavailable."),
+            "409": reply("Conversation state changed."),
+            "413": reply("Request exceeds the body limit."),
+            "422": reply("Invalid or unsupported operation."),
+            "500": reply("Operation failed before streaming."),
+        },
+    }
+
+
+def _response_headers(request_id: str) -> dict[str, str]:
+    return {"X-Request-ID": request_id, "Cache-Control": "no-store"}
 
 
 def _unconfirmed_response(report: Diagnostic) -> JSONResponse:
@@ -76,7 +151,7 @@ class ChatKitStreamingResponse(StreamingResponse):
         super().__init__(
             self._frames,
             media_type="text/event-stream",
-            headers={"X-Request-ID": result.request_id},
+            headers={**_response_headers(result.request_id), "X-Accel-Buffering": "no"},
         )
 
     async def stream_events(
@@ -235,7 +310,7 @@ async def _encode_sse_frames(
 def invalid_request_response(error: InvalidRequestError) -> JSONResponse:
     """Render parse errors without disclosing submitted values."""
     scope = current_request() or RequestScope()
-    headers = {"X-Request-ID": scope.request_id}
+    headers = _response_headers(scope.request_id)
     errors = error.validation_error.errors(
         include_input=False, include_context=False, include_url=False
     )
@@ -281,7 +356,12 @@ _MAX_REQUEST_BYTES = 34_000_000
 
 class _RequestTooLarge(HTTPException):
     def __init__(self) -> None:
-        super().__init__(413, "ChatKit request too large.")
+        scope = current_request() or RequestScope()
+        super().__init__(
+            413,
+            "ChatKit request too large.",
+            headers=_response_headers(scope.request_id),
+        )
 
 
 async def read_request(request: Request, *, max_bytes: int | None = None) -> ChatKitReq:
@@ -366,7 +446,7 @@ async def _http_request[TContext](
         except asyncio.CancelledError:
             finish_request(scope, Delivery.CANCELLED)
             raise
-        response.headers["X-Request-ID"] = scope.request_id
+        response.headers.update(_response_headers(scope.request_id))
         if not isinstance(response, StreamingResponse):
             status = response.status_code
             finish_request(

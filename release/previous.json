@@ -1,12 +1,14 @@
 {
-  "schema_version": 1,
-  "version": "1.6.6+turnspan.19",
-  "commit": "02af01548d306bb27623ed681a7d31252b553d07",
-  "tag": "v1.6.6+turnspan.19",
-  "ci_url": "https://github.com/michaelgiraldo/chatkit-python/actions/runs/51897915295",
+  "schema_version": 2,
+  "distribution": "turnspan",
+  "notes_sha256": "a4ea9709d208f5286fe41b569d290d0f3bb47fcdbe0965b9766607074b5f00b1",
+  "version": "20.0.0",
+  "commit": "ddc838829c01161a402422dab3b8ad61b975de38",
+  "tag": "v20.0.0",
+  "ci_url": "https://github.com/michaelgiraldo/chatkit-python/actions/runs/51909361464",
   "wheel": {
-    "filename": "openai_chatkit-1.6.6+turnspan.19-py3-none-any.whl",
-    "sha256": "51801ac514847ad614ab6901cf1409c74b1ca89d6211508266fe11d8acbc24f0"
+    "filename": "turnspan-20.0.0-py3-none-any.whl",
+    "sha256": "8c4ef61ec20e994874af0d034d8f2c7cdf36d17ea2a8e8e2f55d1482e8cb2c17"
   },
   "consumers": [
     {

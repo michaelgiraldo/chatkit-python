@@ -204,13 +204,14 @@ def check_consumer(
         OPENAI_API_KEY="turnspan-release-test-unusable",
         OPENAI_BASE_URL="http://127.0.0.1:9",
         OPENAI_AGENTS_DISABLE_TRACING="1",
-        PYTHONDONTWRITEBYTECODE="1",
+        # Restart tests import the installed SDK in fresh processes. Reuse
+        # bytecode only inside this interpreter's disposable consumer check.
+        PYTHONPYCACHEPREFIX=str(consumer / "bytecode"),
         PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
     )
     dependencies = [
         f"turnspan[{extras}] @ {url}",
         f"uvicorn=={locked['uvicorn']}",
-        f"httpx2=={locked['httpx2']}",
         f"pytest=={locked['pytest']}",
         f"pytest-asyncio=={locked['pytest-asyncio']}",
     ]
