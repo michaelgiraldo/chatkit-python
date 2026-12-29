@@ -121,7 +121,7 @@ def test_reject_unverified_bundle(tmp_path, problem):
         "assets",
     ],
 )
-@pytest.mark.parametrize("limited", [None, 403, 429])
+@pytest.mark.parametrize("limited", [None, 403, 429, "workflow"])
 def test_only_the_complete_stable_release_can_supply_the_manual(
     tmp_path, monkeypatch, problem, limited
 ):
@@ -141,8 +141,16 @@ def test_only_the_complete_stable_release_can_supply_the_manual(
     elif problem == "bytes":
         (source / wheel_name("20.0.0")).write_bytes(b"substitution")
 
+    if limited == "workflow":
+        metadata_file = tmp_path / "latest.json"
+        metadata_file.write_text(json.dumps(release))
+        monkeypatch.setenv("TURNSPAN_RELEASE_METADATA", str(metadata_file))
+
     def fetch(url, timeout):
         if url.endswith("/latest"):
+            assert limited != "workflow", (
+                "Hosted checks already have the public metadata"
+            )
             if limited:
                 headers = Message()
                 headers["X-RateLimit-Remaining"] = "0"
@@ -151,7 +159,7 @@ def test_only_the_complete_stable_release_can_supply_the_manual(
         return BytesIO((source / Path(url).name).read_bytes())
 
     def metadata(path):
-        assert limited and path == "releases/latest"
+        assert limited in (403, 429) and path == "releases/latest"
         return release
 
     monkeypatch.setattr(verify, "urlopen", fetch)
@@ -166,6 +174,16 @@ def test_only_the_complete_stable_release_can_supply_the_manual(
             verify.published(destination, SHA)
     else:
         assert verify.published(destination, SHA)["version"] == "20.0.0"
+
+
+def test_incomplete_hosted_metadata_stops_before_download(tmp_path, monkeypatch):
+    metadata = tmp_path / "latest.json"
+    metadata.write_text("{")
+    monkeypatch.setenv("TURNSPAN_RELEASE_METADATA", str(metadata))
+    monkeypatch.setattr(verify, "urlopen", lambda *a, **kw: pytest.fail("Network"))
+    monkeypatch.setattr(verify, "api", lambda path: pytest.fail("Unexpected CLI read"))
+    with pytest.raises(json.JSONDecodeError):
+        verify.published(tmp_path, SHA)
 
 
 @pytest.mark.parametrize(

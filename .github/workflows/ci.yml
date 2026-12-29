@@ -64,6 +64,8 @@ jobs:
       - name: Build and check checkout docs
         run: make docs-check
 
+      - uses: ./.github/actions/release-metadata
+
       - name: Build and check the stable manual
         run: make stable-docs
 

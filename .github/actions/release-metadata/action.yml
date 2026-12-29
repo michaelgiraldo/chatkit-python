@@ -1,0 +1,12 @@
+name: Read Turnspan release metadata
+description: Share one public release record with the job’s isolated checks.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        metadata=$(mktemp "$RUNNER_TEMP/turnspan-latest.XXXXXXXX")
+        gh api repos/michaelgiraldo/chatkit-python/releases/latest > "$metadata"
+        echo "TURNSPAN_RELEASE_METADATA=$metadata" >> "$GITHUB_ENV"

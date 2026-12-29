@@ -78,11 +78,16 @@ establish that a migration is correct.
 
 ### GitHub rate limits
 
-Release checks read public metadata from GitHub. If GitHub reports that
-the anonymous API quota is exhausted, the checker retries the latest
-release lookup through the GitHub CLI. Sign in with `gh auth login` or wait
-for the quota to reset. The wheel and manifest must still be publicly
-downloadable and match the verified tag and digests.
+In GitHub Actions, each read-only job fetches the latest public release
+once with its job token. The isolated checks receive the path to that
+record. Only the metadata step needs the token. The draft and publish
+jobs use their existing GitHub CLI access to check the approval rule.
+
+Locally, the checker retries the latest release lookup through the GitHub
+CLI if GitHub reports that the anonymous API quota is exhausted. Sign in
+with `gh auth login` or wait for the quota to reset. In both environments,
+the wheel and manifest must be publicly downloadable and match the
+verified tag and digests.
 
 ### Review dependency changes
 
