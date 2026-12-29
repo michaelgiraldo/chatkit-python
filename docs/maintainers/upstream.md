@@ -72,6 +72,25 @@ The client's agent session outcomes describe the hosted Sessions API.
 For a Turnspan request, check the [provider's HTTP attempts](../guides/troubleshoot.md#decide-whether-to-repeat-an-action),
 Turnspan's delivery outcome and the saved turn separately.
 
+### Review changes after Agents SDK 0.30.0
+
+Keep the [next SDK release](https://github.com/openai/openai-agents-python/pull/7016)
+separate from the published minimum. A source checkout can report the same
+package version as the published wheel. Record the commit when testing one.
+
+- [Live steering](https://github.com/openai/openai-agents-python/pull/7024)
+  can add input after a run starts. Keep browser messages on the admission
+  path. Check ownership, persistence and retry behavior before exposing a
+  second way to submit input.
+- [Handoff restoration](https://github.com/openai/openai-agents-python/pull/7046)
+  and [ambiguous targets](https://github.com/openai/openai-agents-python/pull/7079)
+  affect stored approvals. Resume a suspended tool in a new process and
+  verify which agent receives its result.
+- [Provider cancellation](https://github.com/openai/openai-agents-python/pull/7020)
+  can leave tool delivery uncertain. Verify the saved execution and external
+  effect before retrying. Keep [model selection](../quickstart.md#generate-model-responses)
+  explicit when an SDK changes its default.
+
 ### Check a candidate SDK
 
 Run the full suite on both Python versions. Change one SDK at a time to

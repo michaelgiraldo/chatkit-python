@@ -7,6 +7,25 @@ distribution is `turnspan`. Versions through 19 used `openai-chatkit` with a
 `+turnspan.N` suffix. The [upstream project](https://github.com/openai/chatkit-python)
 maintains its own distribution on PyPI.
 
+## Turnspan 20.1.0
+
+Update the `turnspan` wheel and regenerate your application lockfile.
+Use FastAPI `0.170.3` or later in the 0.x series for the HTTP adapter.
+The Python minimum stays at 3.14 and SQLite stays at schema 4.
+
+- Add [`turnspan.fastapi.chatkit_openapi()`](guides/http-delivery.md#describe-the-endpoint-in-openapi)
+  to a POST route's `openapi_extra` to describe the request envelope, JSON
+  replies, event streams and errors. The demo includes this at `/docs`.
+  Use `HEAD /` to check the demo page without starting a conversation.
+- Send `Cache-Control: no-store` with adapter responses. Streams also
+  request unbuffered delivery from supporting proxies. Oversized bodies
+  rejected by `read_request` before server creation now carry a request ID.
+- Require HTTPX2 `2.18.4` or later in the 2.x series in the wheel. Its
+  transport [releases a pool slot when closing a response is cancelled](https://github.com/pydantic/httpx2/pull/1447).
+- Refresh the lockfile to annotated-types `0.9.0`, SSE Starlette `5.0.0`
+  and PyMdown Extensions `14.1`. The [SSE Starlette change](https://github.com/sysid/sse-starlette/releases/tag/v5.0.0)
+  affects custom event IDs and names. Turnspan sends JSON in data fields.
+
 ## Turnspan 20.0.0
 
 **Breaking packaging change.** [Upgrade from Turnspan 19](migrations/19-to-20.md)
