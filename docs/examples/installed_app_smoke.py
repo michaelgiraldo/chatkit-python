@@ -179,6 +179,8 @@ async def _check_signed_requests(client: httpx2.AsyncClient, app: FastAPI) -> No
     assert response.status_code == 422
     response = await post(listing, token=owner)
     assert response.status_code == 200 and not response.json()["data"]
+    assert response.headers["cache-control"] == "no-store"
+    assert "x-accel-buffering" not in response.headers
     server: SmokeApp = app.state.smoke_server
 
     async def disconnect_after_partial(payload: dict[str, object]) -> str | None:
@@ -193,6 +195,8 @@ async def _check_signed_requests(client: httpx2.AsyncClient, app: FastAPI) -> No
         ) as stream:
             assert stream.status_code == 200
             assert stream.headers["content-type"].startswith("text/event-stream")
+            assert stream.headers["cache-control"] == "no-store"
+            assert stream.headers["x-accel-buffering"] == "no"
             lines = stream.aiter_lines()
             try:
                 async for line in lines:

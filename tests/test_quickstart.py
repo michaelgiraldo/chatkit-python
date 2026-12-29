@@ -3,6 +3,7 @@ import json
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import TypeAdapter
 
 from docs.examples import model_quickstart, quickstart
 from tests.helpers.provider import mock_client, responses_stream
@@ -16,6 +17,7 @@ from turnspan.events import (
     ThreadStreamEvent,
 )
 from turnspan.models import AssistantMessageItem
+from turnspan.requests import ChatKitReq
 
 
 def _message(text: str) -> dict:
@@ -30,6 +32,64 @@ def _events(body: bytes) -> list[ThreadStreamEvent]:
     return [
         decode_event(line) for line in body.splitlines() if line.startswith(b"data: ")
     ]
+
+
+def test_demo_documents_real_responses_without_opening_a_store(tmp_path):
+    path = tmp_path / "demo.db"
+    with TestClient(quickstart.create_app(database=path)) as client:
+        operation = client.get("/openapi.json").json()["paths"]["/chatkit"]["post"]
+        assert not path.exists()
+        body = operation["requestBody"]["content"]["application/json"]
+        assert body["schema"]["required"] == ["type", "params"]
+        kinds = body["schema"]["properties"]["type"]["oneOf"]
+        groups = {kind["title"]: set(kind["enum"]) for kind in kinds}
+        streams, replies = groups["Event stream"], groups["JSON reply"]
+        assert "threads.create" in streams and "threads.list" in replies
+        assert streams.isdisjoint(replies)
+        accepted = TypeAdapter(ChatKitReq).json_schema()["discriminator"]["mapping"]
+        assert streams | replies == set(accepted)
+        responses = operation["responses"]
+        assert set(responses["200"]["content"]) == {
+            "application/json",
+            "text/event-stream",
+        }
+        for status in ("400", "404", "409", "413", "422", "500"):
+            assert set(responses[status]["content"]) == {"application/json"}
+        for response in responses.values():
+            assert "X-Request-ID" in response["headers"]
+        result = client.post("/chatkit", json=body["example"])
+        assert result.status_code == 200
+        assert result.json()["data"] == []
+
+
+def test_demo_parse_errors_keep_the_request_id_before_opening_a_store(
+    monkeypatch, tmp_path
+):
+    path = tmp_path / "demo.db"
+    monkeypatch.setattr("turnspan.fastapi._MAX_REQUEST_BYTES", 2)
+    with TestClient(quickstart.create_app(database=path)) as client:
+        ids = set()
+        for payload, status in ((b"{", 400), (b"{}", 422), (b"{} ", 413)):
+            result = client.post("/chatkit", content=payload)
+            assert result.status_code == status
+            assert result.headers["cache-control"] == "no-store"
+            assert "x-accel-buffering" not in result.headers
+            ids.add(result.headers["x-request-id"])
+        assert len(ids) == 3
+        assert not path.exists()
+
+
+def test_demo_head_checks_the_page_without_starting_a_turn(tmp_path):
+    path = tmp_path / "demo.db"
+    with TestClient(quickstart.create_app(database=path)) as client:
+        page = client.head("/")
+        assert page.status_code == 200
+        assert not page.content
+        assert (
+            page.headers["content-length"] == client.get("/").headers["content-length"]
+        )
+        assert client.head("/chatkit").status_code == 405
+        assert not path.exists()
 
 
 def test_quickstart_runs_two_turns_and_reloads_without_attachment_storage(
