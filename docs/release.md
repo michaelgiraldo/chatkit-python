@@ -10,9 +10,13 @@ maintains its own distribution on PyPI.
 ## Turnspan 20.1.0
 
 Update the `turnspan` wheel and regenerate your application lockfile.
-Use FastAPI `0.170.3` or later in the 0.x series for the HTTP adapter.
 The Python minimum stays at 3.14 and SQLite stays at schema 4.
 
+- The HTTP adapter now requires [FastAPI 0.170.4](https://github.com/fastapi/fastapi/releases/tag/0.170.4)
+  or later in the 0.x series. FastAPI now recognizes a dependency declared
+  with a `type` alias even when a route wraps it in `Annotated`.
+  This lets the app supply the authenticated user ID without exposing it
+  as a query parameter.
 - Add [`turnspan.fastapi.chatkit_openapi()`](guides/http-delivery.md#describe-the-endpoint-in-openapi)
   to a POST route's `openapi_extra` to describe the request envelope, JSON
   replies, event streams and errors. The demo includes this at `/docs`.

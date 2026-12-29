@@ -3,10 +3,11 @@ import json
 import logging
 from collections.abc import Iterator
 from datetime import timedelta
+from typing import Annotated
 
 import pytest
 from agents import Agent
-from fastapi import FastAPI, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from pydantic_core import PydanticSerializationError
@@ -31,6 +32,7 @@ from turnspan.events import (
 )
 from turnspan.fastapi import (
     ChatKitStreamingResponse,
+    chatkit_openapi,
     invalid_request_response,
     process_operation,
     process_request,
@@ -70,6 +72,41 @@ def make_client(
 def client() -> Iterator[TestClient]:
     with make_server() as server, make_client(server) as test_client:
         yield test_client
+
+
+def _current_user_id(request: Request) -> str:
+    if not request.app.state.signed_in:
+        raise HTTPException(401)
+    return DEFAULT_CONTEXT.user_id
+
+
+type UserId = Annotated[str, Depends(_current_user_id)]
+
+
+def test_annotated_owner_dependency_runs_before_chatkit_parses_the_body():
+    app = FastAPI()
+    app.state.signed_in = False
+
+    with make_server() as server:
+
+        @app.post("/chatkit", openapi_extra=chatkit_openapi())
+        async def chatkit(
+            request: Request, user_id: Annotated[UserId, "Authenticated thread owner"]
+        ) -> Response:
+            return await process_request(
+                server, request, RequestContext(user_id=user_id)
+            )
+
+        with TestClient(app) as client:
+            route = client.get("/openapi.json").json()["paths"]["/chatkit"]["post"]
+            assert not route.get("parameters")
+            assert client.post("/chatkit", content=b"{").status_code == 401
+            app.state.signed_in = True
+            assert client.post("/chatkit", content=b"{").status_code == 400
+            example = route["requestBody"]["content"]["application/json"]["example"]
+            result = client.post("/chatkit", json=example)
+            assert result.status_code == 200
+            assert result.json()["data"] == []
 
 
 def test_feedback_without_handler_is_a_noop(client: TestClient):
