@@ -22,6 +22,10 @@ The Python minimum stays at 3.14 and SQLite stays at schema 4.
   rejected by `read_request` before server creation now carry a request ID.
 - Require HTTPX2 `2.18.4` or later in the 2.x series in the wheel. Its
   transport [releases a pool slot when closing a response is cancelled](https://github.com/pydantic/httpx2/pull/1447).
+- Require [AnyIO 4.17.0](https://github.com/agronholm/anyio/releases/tag/4.17.0)
+  for the FastAPI and SQLite extras. It fixes worker cancellation and local
+  socket handling. A cancelled duplicate send leaves the original SQLite
+  turn active under both asyncio and AnyIO cancellation.
 - Refresh the lockfile to annotated-types `0.9.0`, SSE Starlette `5.0.0`
   and PyMdown Extensions `14.1`. The [SSE Starlette change](https://github.com/sysid/sse-starlette/releases/tag/v5.0.0)
   affects custom event IDs and names. Turnspan sends JSON in data fields.

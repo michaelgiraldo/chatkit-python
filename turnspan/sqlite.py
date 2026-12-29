@@ -119,7 +119,8 @@ async def _run_sqlite[T](
     *,
     abandon: Callable[[], None] | None = None,
 ) -> T:
-    # Keep each connection and its complete transaction on one worker thread.
+    # Own the task so cancellation leaves its result or exception observable.
+    # Waiting for a worker to finish alone cannot tell a new admission from a replay.
     worker = asyncio.create_task(
         asyncio.to_thread(_run_locked, lock, operation), name="chatkit-sqlite-operation"
     )

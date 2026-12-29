@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 from agents import Agent, RunConfig
 from agents.testing import ScriptedModel, assistant_message
+from anyio import CancelScope
 from pydantic import BaseModel, Field
 
 from tests._types import RequestContext
@@ -167,8 +168,9 @@ async def test_keys_are_user_scoped_and_deleted_with_thread(tmp_path: Path):
 
 
 @pytest.mark.parametrize("duplicate", [False, True])
+@pytest.mark.parametrize("cancellation", ["asyncio", "anyio"])
 async def test_cancel_after_commit_can_only_abandon_the_winner(
-    tmp_path: Path, monkeypatch, duplicate: bool
+    tmp_path: Path, monkeypatch, duplicate: bool, cancellation: str
 ):
     path = tmp_path / "cancellation.db"
     server = worker(path)
@@ -189,16 +191,33 @@ async def test_cancel_after_commit_can_only_abandon_the_winner(
         return result
 
     monkeypatch.setattr(store, "_begin_turn", hold)
-    attempt = asyncio.create_task(submit(server, request))
+    scope = CancelScope()
+
+    async def contender():
+        with scope:
+            await submit(server, request)
+            pytest.fail("Cancelled admission returned a live stream")
+
+    attempt = asyncio.create_task(contender())
     try:
         async with asyncio.timeout(10):
             await committed.wait()
-            attempt.cancel()
+            if cancellation == "anyio":
+                scope.cancel()
+            else:
+                attempt.cancel()
+                await asyncio.sleep(0)
+                attempt.cancel()
             await asyncio.sleep(0)
+            assert not attempt.done()
     finally:
         release.set()
-    with pytest.raises(asyncio.CancelledError):
+    if cancellation == "anyio":
         await attempt
+        assert scope.cancelled_caught
+    else:
+        with pytest.raises(asyncio.CancelledError):
+            await attempt
     replay = await submit(worker(path), request)
     assert replay.replayed
     if original:
