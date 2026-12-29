@@ -210,7 +210,6 @@ def check_consumer(
     dependencies = [
         f"turnspan[{extras}] @ {url}",
         f"uvicorn=={locked['uvicorn']}",
-        f"httpx2=={locked['httpx2']}",
         f"pytest=={locked['pytest']}",
         f"pytest-asyncio=={locked['pytest-asyncio']}",
     ]
