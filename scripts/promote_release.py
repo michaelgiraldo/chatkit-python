@@ -7,7 +7,6 @@ import re
 import subprocess
 from pathlib import Path
 from typing import Any
-from urllib.request import urlopen
 
 from scripts.release_bundle import asset_digests, check_bundle, public_tag_target
 from scripts.release_core import FINAL, MANIFEST_NAME, NOTES_NAME, REPO, sha256
@@ -16,10 +15,7 @@ from scripts.release_gate import api, check_main
 
 def verify_environment() -> None:
     # A misspelled or deleted environment can be recreated without protection.
-    with urlopen(
-        f"https://api.github.com/repos/{REPO}/environments/turnspan-publish", timeout=20
-    ) as response:
-        rules = json.load(response)["protection_rules"]
+    rules = api("environments/turnspan-publish")["protection_rules"]
     if not any(
         rule["type"] == "required_reviewers"
         and {user["reviewer"].get("login") for user in rule["reviewers"]}

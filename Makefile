@@ -6,6 +6,8 @@ UV_ENV := env -i PATH="$(PATH)" HOME="$(HOME)" UV_PYTHON="$(TURNSPAN_PYTHON)" \
 	$(if $(UV_CACHE_DIR),UV_CACHE_DIR="$(UV_CACHE_DIR)") \
 	$(if $(UV_PYTHON_PREFERENCE),UV_PYTHON_PREFERENCE="$(UV_PYTHON_PREFERENCE)")
 UV := $(UV_ENV) uv --no-config
+# Pass only the metadata file path through the clean environment.
+RELEASE_UV := $(UV_ENV) TURNSPAN_RELEASE_METADATA="$$TURNSPAN_RELEASE_METADATA" uv --no-config
 UV_LOCK_ARGS := --locked --default-index https://pypi.org/simple
 UV_RUN := $(UV) run $(UV_LOCK_ARGS) --all-extras
 DOCS_RUN := $(UV) run $(UV_LOCK_ARGS) --isolated --only-group docs
@@ -72,7 +74,7 @@ candidate-docs:
 	$(UV) run --no-project --isolated python scripts/check-docs-links.py --site build/candidate/stable-docs --stable
 
 stable-docs:
-	$(UV) run --no-project --isolated python scripts/build-stable-docs.py --expected-sha "$$EXPECTED_SHA"
+	$(RELEASE_UV) run --no-project --isolated python scripts/build-stable-docs.py --expected-sha "$$EXPECTED_SHA"
 	$(UV) run --no-project --isolated python scripts/check-docs-links.py --site build/stable-docs --stable
 
 serve-docs:
@@ -84,7 +86,7 @@ prepare-release:
 	$(UV) run --no-project --isolated python -m scripts.prepare_release --version "$$TURNSPAN_VERSION"
 
 release-readiness:
-	$(UV) run --no-project --isolated python -m scripts.prepare_release --check $(if $(filter 1,$(IF_AHEAD)),--if-ahead)
+	$(RELEASE_UV) run --no-project --isolated python -m scripts.prepare_release --check $(if $(filter 1,$(IF_AHEAD)),--if-ahead)
 
 api-check:
 	$(UV) run --no-project --isolated python -m scripts.release_api
@@ -96,4 +98,4 @@ release-check:
 	$(UV) run --no-project --isolated python scripts/check-release.py --sha "$(shell git rev-parse HEAD)" --browser $(if $(RELEASE_OUTPUT_DIR),--output-dir "$(RELEASE_OUTPUT_DIR)")
 
 rehearse-release: stable-docs
-	$(UV) run --no-project --isolated python -m scripts.verify_public --expected-sha "$$EXPECTED_SHA" $(if $(RELEASE_BUNDLE),--bundle "$(RELEASE_BUNDLE)")
+	$(RELEASE_UV) run --no-project --isolated python -m scripts.verify_public --expected-sha "$$EXPECTED_SHA" $(if $(RELEASE_BUNDLE),--bundle "$(RELEASE_BUNDLE)")

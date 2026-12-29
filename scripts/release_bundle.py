@@ -1,6 +1,7 @@
 """Read-only verification shared by release preparation, promotion and Pages."""
 
 import json
+import os
 import re
 import subprocess
 from email.parser import BytesParser
@@ -99,13 +100,16 @@ def asset_digests(release: dict[str, Any]) -> dict[str, str]:
     return result
 
 
-def published(directory: Path, expected_sha: str = "") -> dict[str, str]:
-    """Resolve latest once, then pin every download to its tag and check its bytes."""
+def _latest_release() -> dict[str, Any]:
+    # GitHub Actions reads metadata in a separate step with contents: read.
+    # Asset downloads and tag verification always use the public endpoints.
+    if metadata := os.environ.get("TURNSPAN_RELEASE_METADATA"):
+        return json.loads(Path(metadata).read_text(encoding="utf-8"))
     try:
         with urlopen(
             f"https://api.github.com/repos/{REPO}/releases/latest", timeout=30
         ) as response:
-            release = json.load(response)
+            return json.load(response)
     except HTTPError as error:
         if (
             error.code not in (403, 429)
@@ -116,11 +120,16 @@ def published(directory: Path, expected_sha: str = "") -> dict[str, str]:
         # Only the metadata lookup uses the CLI. Keep downloads public and
         # subject both paths to the same immutable release and digest checks.
         try:
-            release = api("releases/latest")
+            return api("releases/latest")
         except (OSError, subprocess.CalledProcessError) as unavailable:
             raise ValueError(
                 "GitHub's public API quota is exhausted. Sign in with gh or wait for the quota to reset."
             ) from unavailable
+
+
+def published(directory: Path, expected_sha: str = "") -> dict[str, str]:
+    """Resolve latest once, then pin every download to its tag and check its bytes."""
+    release = _latest_release()
     tag = release["tag_name"]
     version = tag.removeprefix("v")
     if (

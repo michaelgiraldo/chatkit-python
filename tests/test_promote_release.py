@@ -1,7 +1,5 @@
 """Exercise retry, approval and conflict handling entirely in memory."""
 
-import json
-from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -193,16 +191,24 @@ def test_preview_never_reaches_any_write(scenario):
     assert state["writes"] == []
 
 
-@pytest.mark.parametrize("reviewers", [[], ["other"], ["other", REPO.split("/")[0]]])
-def test_unprotected_environment_fails_closed(monkeypatch, reviewers):
-    response = json.dumps({
-        "protection_rules": [
-            {
-                "type": "required_reviewers",
-                "reviewers": [{"reviewer": {"login": name}} for name in reviewers],
-            }
-        ]
-    }).encode()
-    monkeypatch.setattr(promote, "urlopen", lambda *a, **kw: BytesIO(response))
-    with pytest.raises(ValueError, match="approval"):
+@pytest.mark.parametrize(
+    "reviewers", [[], ["other"], ["other", REPO.split("/")[0]], [REPO.split("/")[0]]]
+)
+def test_environment_requires_only_the_owner(monkeypatch, reviewers):
+    def environment(path):
+        assert path == "environments/turnspan-publish"
+        return {
+            "protection_rules": [
+                {
+                    "type": "required_reviewers",
+                    "reviewers": [{"reviewer": {"login": name}} for name in reviewers],
+                }
+            ]
+        }
+
+    monkeypatch.setattr(promote, "api", environment)
+    if reviewers == [REPO.split("/")[0]]:
         promote.verify_environment()
+    else:
+        with pytest.raises(ValueError, match="approval"):
+            promote.verify_environment()
