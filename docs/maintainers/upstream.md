@@ -86,6 +86,10 @@ package version as the published wheel. Record the commit when testing one.
   and [ambiguous targets](https://github.com/openai/openai-agents-python/pull/7079)
   affect stored approvals. Resume a suspended tool in a new process and
   verify which agent receives its result.
+- [Approval previews](https://github.com/openai/openai-agents-python/pull/7133)
+  can include defaults and converted values. Before exposing them to an
+  app formatter, check restored approvals, disabled tools and missing
+  previews. Keep raw arguments and sensitive defaults out of browser events.
 - [Provider cancellation](https://github.com/openai/openai-agents-python/pull/7020)
   can leave tool delivery uncertain. Verify the saved execution and external
   effect before retrying. Keep [model selection](../quickstart.md#generate-model-responses)
