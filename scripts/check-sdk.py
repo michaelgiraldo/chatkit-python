@@ -8,39 +8,9 @@ import tomllib
 from importlib.metadata import distribution
 from pathlib import Path
 
-SDK_TESTS = [
-    "tests/test_action_handoffs.py",
-    "tests/test_agent_approvals.py",
-    "tests/test_agent_failure_attribution.py",
-    "tests/test_agent_run_policy.py",
-    "tests/test_agent_input.py",
-    "tests/test_agent_output.py",
-    "tests/test_agent_stream_lifecycle.py",
-    "tests/test_agents.py",
-    "tests/test_approval_handoffs.py",
-    "tests/test_approval_recovery.py",
-    "tests/test_approval_tools.py",
-    "tests/test_callback_history.py",
-    "tests/test_effect_recovery.py",
-    "tests/test_execution.py",
-    "tests/test_execution_ownership.py",
-    "tests/test_operation_keys.py",
-    "tests/test_failure_stages.py",
-    "tests/test_guarded_approvals.py",
-    "tests/test_model_handoffs.py",
-    "tests/test_native_completion.py",
-    "tests/test_native_history.py",
-    "tests/test_openai_sdk_stream.py",
-    "tests/test_packaged_approval.py",
-    "tests/test_provider_replay.py",
-    "tests/test_provider_streams.py",
-    "tests/test_quickstart.py",
-    "tests/test_replay_diagnostics.py",
-    "tests/test_reviewed_delivery.py",
-    "tests/test_recovery_policy.py",
-    "tests/test_retry_admission.py",
-    "tests/test_retry_publication.py",
-]
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.check_suites import SDK_TESTS
 
 
 def git_pins(packages: list[dict]) -> dict[str, str]:

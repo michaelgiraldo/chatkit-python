@@ -97,6 +97,10 @@ package version as the published wheel. Record the commit when testing one.
 
 ### Check a candidate SDK
 
+Add SDK integration tests to `SDK_TESTS` in `scripts/check_suites.py`.
+The installed-wheel checks include that suite automatically. Keep the
+tests runnable with the wheel, its extras and the copied examples.
+
 Run the full suite on both Python versions. Change one SDK at a time to
 isolate regressions, then test the pair together.
 
