@@ -72,6 +72,30 @@ const chatkit = useChatKit({
 });
 ```
 
+## Check the model IDs before rollout
+
+From a checkout, set `OPENAI_API_KEY` for the project that will serve the
+requests. Run this check in your terminal with the IDs you plan to offer.
+
+```sh
+uv run --locked --isolated --no-dev python -m docs.examples.check_models \
+  gpt-6-luna gpt-6.1-terra gpt-6.2-sol gpt-6.3-astra
+```
+
+The [example](../examples/check_models.py) uses the SDK to page through
+[the model catalog](https://developers.openai.com/api/reference/resources/models/methods/list)
+and prints only the requested IDs and any announced shutdown dates.
+It stops when it finds every ID. It makes no inference requests.
+
+| Exit code | What to do |
+| --- | --- |
+| `0` | All IDs were listed. Check any shutdown dates and test the tools and inputs you intend to use. |
+| `1` | At least one ID was absent. Verify the ID and the project's access. |
+| `2` | The check could not complete. Check the command, credentials and connection before trying again. |
+
+Keep this check outside the request path. Being listed does not authorize
+a user to select a model or guarantee that it supports a particular tool.
+
 ## Apply model and tool choices in your app
 
 1. For `threads.create` and `threads.add_user_message`, read

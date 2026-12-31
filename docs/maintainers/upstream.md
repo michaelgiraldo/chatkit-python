@@ -53,7 +53,7 @@ before changing the guidance for affected versions.
 ## SDK checks
 
 Use [Agents SDK 0.30.0](https://github.com/openai/openai-agents-python/releases/tag/v0.30.0)
-with [OpenAI Python 3.76.1](https://github.com/openai/openai-python/releases/tag/v3.76.1).
+with [OpenAI Python 3.77.0](https://github.com/openai/openai-python/releases/tag/v3.77.0).
 Keep these tests when comparing a candidate SDK.
 
 - A [resumed handoff](https://github.com/openai/openai-agents-python/pull/6883)
@@ -86,6 +86,10 @@ package version as the published wheel. Record the commit when testing one.
   and [ambiguous targets](https://github.com/openai/openai-agents-python/pull/7079)
   affect stored approvals. Resume a suspended tool in a new process and
   verify which agent receives its result.
+- [Approval previews](https://github.com/openai/openai-agents-python/pull/7133)
+  can include defaults and converted values. Before exposing them to an
+  app formatter, check restored approvals, disabled tools and missing
+  previews. Keep raw arguments and sensitive defaults out of browser events.
 - [Provider cancellation](https://github.com/openai/openai-agents-python/pull/7020)
   can leave tool delivery uncertain. Verify the saved execution and external
   effect before retrying. Keep [model selection](../quickstart.md#generate-model-responses)
@@ -93,12 +97,16 @@ package version as the published wheel. Record the commit when testing one.
 
 ### Check a candidate SDK
 
+Add SDK integration tests to `SDK_TESTS` in `scripts/check_suites.py`.
+The installed-wheel checks include that suite automatically. Keep the
+tests runnable with the wheel, its extras and the copied examples.
+
 Run the full suite on both Python versions. Change one SDK at a time to
 isolate regressions, then test the pair together.
 
 ```sh
 for py in 3.14 3.15; do
-  make sdk-check FULL=1 TURNSPAN_PYTHON="$py" AGENTS_VERSION=0.30.0 OPENAI_VERSION=3.76.1 || exit 1
+  make sdk-check FULL=1 TURNSPAN_PYTHON="$py" AGENTS_VERSION=0.30.0 OPENAI_VERSION=3.77.0 || exit 1
 done
 ```
 

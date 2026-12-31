@@ -3,7 +3,6 @@
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
 from contextlib import aclosing, contextmanager
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -32,6 +31,7 @@ from ._agent_checkpoints import create_approval_checkpoint
 from ._agent_output import _CHAT_COMPLETIONS_PLACEHOLDER_ID, _StreamedOutput
 from ._approval_inputs import ApprovalInputs
 from ._openai_continuation import capture_continuation
+from ._reasoning import _ReasoningProgress
 from ._recovery import PublicStreamFailure, ReportedFailure
 from ._request import failure_stage
 from ._run_policy import DispatchDenied
@@ -49,10 +49,7 @@ from .events import (
     ThreadItemAddedEvent,
     ThreadItemDoneEvent,
     ThreadItemReplacedEvent,
-    ThreadItemUpdatedEvent,
     ThreadStreamEvent,
-    WorkflowTaskAdded,
-    WorkflowTaskUpdated,
 )
 from .logger import log_failure
 from .memory import HistoryBoundary, ModelHistory
@@ -61,7 +58,6 @@ from .models import (
     AssistantMessageItem,
     AssistantMessagePhase,
     ClientToolCallItem,
-    ThoughtTask,
     Workflow,
     WorkflowItem,
 )
@@ -243,13 +239,6 @@ class _AsyncQueueIterator(AsyncIterator[_EventWrapper]):
             return _EventWrapper(await self._queue.get())
         except asyncio.QueueShutDown:
             raise StopAsyncIteration from None
-
-
-@dataclass(slots=True)
-class _StreamingThoughtTracker:
-    item_id: str
-    index: int
-    task: ThoughtTask
 
 
 _DEFAULT_RESPONSE_STREAM_CONVERTER = ResponseStreamConverter()
@@ -495,7 +484,7 @@ async def _stream_agent_response(
     produced_items: set[str],
 ) -> AsyncGenerator[_RunEvent]:
     output = _StreamedOutput(context, converter, produced_items)
-    streaming_thought: _StreamingThoughtTracker | None = None
+    reasoning = _ReasoningProgress()
 
     def start_reasoning_workflow() -> WorkflowItem:
         workflow_item = context._open_workflow(Workflow(type="reasoning", tasks=[]))
@@ -540,76 +529,19 @@ async def _stream_agent_response(
 
             if event.type == "response.output_item.added":
                 if event.item.type == "reasoning" and not context.workflow_item:
-                    yield ThreadItemAddedEvent(item=start_reasoning_workflow())
+                    yield ThreadItemAddedEvent(
+                        item=start_reasoning_workflow().model_copy(deep=True)
+                    )
                 elif event.item.type == "message" and context.workflow_item:
                     if completed := finish_workflow(context.workflow_item):
                         yield completed
 
-            if event.type == "response.reasoning_summary_text.delta":
-                if not context.workflow_item:
-                    continue
-
-                # stream the first thought in a new workflow so that we can show it earlier
-                if (
-                    context.workflow_item.workflow.type == "reasoning"
-                    and len(context.workflow_item.workflow.tasks) == 0
-                ):
-                    streaming_thought = _StreamingThoughtTracker(
-                        item_id=event.item_id,
-                        index=event.summary_index,
-                        task=ThoughtTask(content=event.delta),
-                    )
-                    context.workflow_item.workflow.tasks.append(streaming_thought.task)
-                    yield ThreadItemUpdatedEvent(
-                        item_id=context.workflow_item.id,
-                        update=WorkflowTaskAdded(
-                            task=streaming_thought.task,
-                            task_index=0,
-                        ),
-                    )
-                elif (
-                    streaming_thought
-                    and streaming_thought.task in context.workflow_item.workflow.tasks
-                    and event.item_id == streaming_thought.item_id
-                    and event.summary_index == streaming_thought.index
-                ):
-                    streaming_thought.task.content += event.delta
-                    yield ThreadItemUpdatedEvent(
-                        item_id=context.workflow_item.id,
-                        update=WorkflowTaskUpdated(
-                            task=streaming_thought.task,
-                            task_index=context.workflow_item.workflow.tasks.index(
-                                streaming_thought.task
-                            ),
-                        ),
-                    )
-            elif event.type == "response.reasoning_summary_text.done":
-                if context.workflow_item:
-                    if (
-                        streaming_thought
-                        and streaming_thought.task
-                        in context.workflow_item.workflow.tasks
-                        and event.item_id == streaming_thought.item_id
-                        and event.summary_index == streaming_thought.index
-                    ):
-                        task = streaming_thought.task
-                        task.content = event.text
-                        streaming_thought = None
-                        update = WorkflowTaskUpdated(
-                            task=task,
-                            task_index=context.workflow_item.workflow.tasks.index(task),
-                        )
-                    else:
-                        task = ThoughtTask(content=event.text)
-                        context.workflow_item.workflow.tasks.append(task)
-                        update = WorkflowTaskAdded(
-                            task=task,
-                            task_index=len(context.workflow_item.workflow.tasks) - 1,
-                        )
-                    yield ThreadItemUpdatedEvent(
-                        item_id=context.workflow_item.id,
-                        update=update,
-                    )
+            if (
+                event.type == "response.reasoning_summary_text.delta"
+                or event.type == "response.reasoning_summary_text.done"
+            ):
+                if update := reasoning.handle(event, context.workflow_item):
+                    yield update
             elif (update_event := await output.handle(event)) is not None:
                 yield update_event
 

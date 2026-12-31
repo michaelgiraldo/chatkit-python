@@ -48,6 +48,10 @@ thread and turn IDs to `server.pending_reviews`. This Python method checks
 the store scope and verifies each review ID against the saved tool call.
 It works after a restart and leaves the turn waiting.
 
+`ToolReview.arguments` holds the submitted arguments. A tool can apply
+defaults and convert types before it runs. If a value affects what the
+reviewer authorizes, require it explicitly and validate it in the tool.
+
 Supply a synchronous formatter that describes the action in plain text.
 This example assumes an agent named `Assistant` with a tool named `label`.
 The tool's `value` argument selects the label to apply. The formatter

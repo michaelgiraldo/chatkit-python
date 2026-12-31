@@ -35,6 +35,14 @@ async def ingest_files(ctx: RunContextWrapper[AgentContext], paths: list[str]):
 
 Use short, action-oriented messages. Publish updates when a user can observe a meaningful step.
 
+### Buffer workflow events
+
+A provider can stream a reasoning summary as a workflow. The first task
+arrives in pieces. Replace the task at `task_index` on each update, even
+when another task has identical text. Later summaries arrive complete.
+If you buffer events, the initial workflow and earlier task updates keep
+the values they had when emitted.
+
 ## Trigger client-side effects without blocking
 
 Use `ClientEffectEvent` to ask the frontend to refresh a view, open a dialog,

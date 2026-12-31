@@ -5,8 +5,8 @@
 <!-- --8<-- [end:cover] -->
 
 <!-- --8<-- [start:upgrade] -->
-- [Upgrade from Turnspan 19](migrations/19-to-20.md)
-  Switch the wheel and keep your Python imports.
+- [Upgrade from Turnspan 20](migrations/20-to-21.md)
+  Check the stream timeout and delivery diagnostics in this checkout.
 <!-- --8<-- [end:upgrade] -->
 
 <!-- --8<-- [start:label] -->

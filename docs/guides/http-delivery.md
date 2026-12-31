@@ -52,6 +52,28 @@ to track delivery. An immediate response is recorded when prepared. Streaming
 requests finish after the adapter sends or closes the stream. A disconnect
 can happen after the reply was saved.
 
+## Bound stalled stream writes
+
+A slow connection can stop accepting writes without reporting a disconnect.
+Turnspan gives the HTTP server 30 seconds to accept **each** stream write,
+including headers and the final empty body. Time between events, model
+latency and ordinary JSON replies are outside this limit.
+
+Set `send_timeout_seconds` on `process_request`, `process_operation` or
+`ChatKitStreamingResponse` to change the limit. Choose a positive, finite
+value that fits your server and proxy timeouts. For example, inside an
+authenticated endpoint you can allow ten seconds per write.
+
+```python
+async def respond(request: Request, context: RequestContext) -> Response:
+    return await process_request(server, request, context, send_timeout_seconds=10)
+```
+
+If the deadline expires, Turnspan cancels the blocked send, closes the
+stream and raises `TimeoutError`. A timeout cannot tell you whether the
+client disconnected. Check the [delivery and saved state](../api/turnspan/diagnostics.md#interpret-completion)
+before retrying. A reply can be complete even when the closing write failed.
+
 ## Describe the endpoint in OpenAPI
 
 A ChatKit endpoint takes a raw `Request` so the adapter can limit the body

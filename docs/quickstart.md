@@ -117,7 +117,8 @@ starting Uvicorn to try `gpt-6.3-astra`, `gpt-6.1-terra` or `gpt-6-luna`.
 Choose a [model](https://developers.openai.com/api/docs/guides/model-selection)
 your project can access. An explicit
 `create_app(model=...)` argument takes precedence over the environment.
-This setting affects only the demo.
+This setting affects only the demo. You can also [check the model IDs](guides/let-users-pick-tools-and-models.md#check-the-model-ids-before-rollout)
+before starting the server.
 
 ```sh
 uv run --locked --isolated --no-dev --group demo --extra fastapi --extra sqlite \

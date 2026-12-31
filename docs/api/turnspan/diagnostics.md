@@ -69,6 +69,12 @@ A diagnostic can show `running` before settlement records `failed`. A
 disconnect can leave a `completed` turn. Read `state` alongside `outcome`
 and `delivery`, then verify external tool receipts separately.
 
+For a stalled [HTTP stream write](../../guides/http-delivery.md#bound-stalled-stream-writes),
+look for `stage=chatkit-http-send` and `exception_type=TimeoutError`. The
+completion reports `delivery=failed`. A timeout on the final empty body
+can leave `state=completed` and `outcome=succeeded`. Reload the thread
+before considering another request.
+
 `model_responses`, `input_tokens` and `output_tokens` count responses and
 token usage reported by the Agents SDK's `on_llm_end` hook during this
 request. A resumed approval counts only new calls. A tool loop can produce

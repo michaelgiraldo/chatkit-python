@@ -7,6 +7,29 @@ distribution is `turnspan`. Versions through 19 used `openai-chatkit` with a
 `+turnspan.N` suffix. The [upstream project](https://github.com/openai/chatkit-python)
 maintains its own distribution on PyPI.
 
+## Unreleased
+
+**Breaking HTTP change.** [Upgrade from Turnspan 20](migrations/20-to-21.md)
+before adopting the new stream delivery policy.
+
+- Give each [HTTP stream write](guides/http-delivery.md#bound-stalled-stream-writes)
+  a 30-second deadline. Set `send_timeout_seconds` to choose a different
+  limit. A stalled write reports failed delivery, even when the turn has
+  already completed. Both ASGI HTTP paths now use the same two tasks to
+  send events and listen for disconnects.
+- Keep the original workflow and task values when an app buffers streamed
+  reasoning summaries. Equal text in different tasks stays separate.
+- [Check model IDs](guides/let-users-pick-tools-and-models.md#check-the-model-ids-before-rollout)
+  against the project's paginated catalog before rollout. The optional
+  command also reports announced shutdown dates.
+- Require [OpenAI Python 3.77.0](https://github.com/openai/openai-python/releases/tag/v3.77.0)
+  for the core package and [FastAPI 0.170.8](https://github.com/fastapi/fastapi/releases/tag/0.170.8)
+  for the HTTP extra. Repeated values in headers declared with a Python
+  list alias now reach the route together.
+- Update the MCP dependency [SSE Starlette to 5.0.1](https://github.com/sysid/sse-starlette/releases/tag/v5.0.1)
+  in the lockfile. It applies the configured send timeout to the closing
+  body and rejects invalid timers.
+
 ## Turnspan 20.1.0
 
 Update the `turnspan` wheel and regenerate your application lockfile.
