@@ -37,6 +37,8 @@ from openai.types.responses import (
     ResponseOutputMessage,
     ResponseOutputTextAnnotationAddedEvent,
     ResponseReasoningItem,
+    ResponseReasoningSummaryTextDeltaEvent,
+    ResponseReasoningSummaryTextDoneEvent,
     ResponseWebSearchCallCompletedEvent,
     ResponseWebSearchCallInProgressEvent,
     ResponseWebSearchCallSearchingEvent,
@@ -1581,165 +1583,125 @@ async def test_cancelled_web_search_relay_closes_the_pending_model_read():
     )
 
 
-async def test_workflow_streams_first_thought():
+@pytest.mark.parametrize("second", ["Ready", "Next"])
+async def test_workflow_streams_first_thought(second):
     context = AgentContext(
         thread=thread, store=mock_store, request_context=None, resume_from=None
     )
     result = RunResult()
-
-    # first thought
     result.add_event(
         RawResponsesStreamEvent(
-            type="raw_response_event",
             data=ResponseOutputItemAddedEvent(
                 type="response.output_item.added",
-                item=ResponseReasoningItem(
-                    id="resp_1",
-                    summary=[],
-                    type="reasoning",
-                ),
+                item=ResponseReasoningItem(id="r1", summary=[], type="reasoning"),
                 output_index=0,
                 sequence_number=0,
-            ),
+            )
         )
     )
-    result.add_event(
-        RawResponsesStreamEvent(
-            type="raw_response_event",
-            data=Mock(
-                type="response.reasoning_summary_text.delta",
-                item_id="resp_1",
-                summary_index=0,
-                delta="Think",
-            ),
+    for index, text in enumerate(("Ready", second)):
+        for sequence, delta in enumerate((text[:2], text[2:]), start=1 + 3 * index):
+            result.add_event(
+                RawResponsesStreamEvent(
+                    data=ResponseReasoningSummaryTextDeltaEvent(
+                        type="response.reasoning_summary_text.delta",
+                        item_id="r1",
+                        output_index=0,
+                        sequence_number=sequence,
+                        summary_index=index,
+                        delta=delta,
+                    )
+                )
+            )
+        result.add_event(
+            RawResponsesStreamEvent(
+                data=ResponseReasoningSummaryTextDoneEvent(
+                    type="response.reasoning_summary_text.done",
+                    item_id="r1",
+                    output_index=0,
+                    sequence_number=3 + 3 * index,
+                    summary_index=index,
+                    text=text,
+                )
+            )
         )
-    )
-    result.add_event(
-        RawResponsesStreamEvent(
-            type="raw_response_event",
-            data=Mock(
-                type="response.reasoning_summary_text.delta",
-                item_id="resp_1",
-                summary_index=0,
-                delta="ing 1",
-            ),
-        )
-    )
-    result.add_event(
-        RawResponsesStreamEvent(
-            type="raw_response_event",
-            data=Mock(
-                type="response.reasoning_summary_text.done",
-                item_id="resp_1",
-                summary_index=0,
-                text="Thinking 1",
-            ),
-        )
-    )
-
-    # second thought
-    result.add_event(
-        RawResponsesStreamEvent(
-            type="raw_response_event",
-            data=Mock(
-                type="response.reasoning_summary_text.delta",
-                item_id="resp_1",
-                summary_index=1,
-                delta="Think",
-            ),
-        )
-    )
-    result.add_event(
-        RawResponsesStreamEvent(
-            type="raw_response_event",
-            data=Mock(
-                type="response.reasoning_summary_text.delta",
-                item_id="resp_1",
-                summary_index=1,
-                delta="ing 2",
-            ),
-        )
-    )
-    result.add_event(
-        RawResponsesStreamEvent(
-            type="raw_response_event",
-            data=Mock(
-                type="response.reasoning_summary_text.done",
-                item_id="resp_1",
-                summary_index=1,
-                text="Thinking 2",
-            ),
-        )
-    )
-
     result.done()
+
+    # Check each event immediately and after buffering the complete response.
     stream = stream_agent_response(context, result)
+    start = await anext(stream)
+    assert isinstance(start, ThreadItemAddedEvent)
+    assert isinstance(start.item, WorkflowItem)
+    assert start.item.workflow.tasks == []
+    expected = [
+        WorkflowTaskAdded(task=ThoughtTask(content="Re"), task_index=0),
+        WorkflowTaskUpdated(task=ThoughtTask(content="Ready"), task_index=0),
+        WorkflowTaskUpdated(task=ThoughtTask(content="Ready"), task_index=0),
+        WorkflowTaskAdded(task=ThoughtTask(content=second), task_index=1),
+    ]
+    buffered = []
+    for update in expected:
+        event = await anext(stream)
+        assert event == ThreadItemUpdatedEvent(item_id=start.item.id, update=update)
+        assert isinstance(event, ThreadItemUpdatedEvent)
+        buffered.append(event.update)
 
-    # Workflow added
-    event = await anext(stream)
-    assert isinstance(event, ThreadItemAddedEvent)
-    assert context.workflow_item is not None
-    assert context.workflow_item.workflow.type == "reasoning"
-    assert len(context.workflow_item.workflow.tasks) == 0
-    assert event == ThreadItemAddedEvent(item=context.workflow_item)
+    (saved,) = await all_events(stream)
+    assert isinstance(saved, PersistWorkflow)
+    assert saved.item.workflow.tasks == [
+        ThoughtTask(content="Ready"),
+        ThoughtTask(content=second),
+    ]
+    assert buffered == expected
+    assert start.item.workflow.tasks == []
 
-    # First thought added
-    event = await anext(stream)
-    assert context.workflow_item is not None
-    assert len(context.workflow_item.workflow.tasks) == 1
-    assert isinstance(event, ThreadItemUpdatedEvent)
-    assert event == ThreadItemUpdatedEvent(
-        item_id=context.workflow_item.id,
-        update=WorkflowTaskAdded(
-            task=ThoughtTask(content="Think"),
-            task_index=0,
-        ),
+
+async def test_summary_does_not_overwrite_a_replacement_with_the_same_text():
+    context = AgentContext(
+        thread=thread, store=mock_store, request_context=None, resume_from=None
     )
-
-    # First thought delta
-    event = await anext(stream)
-    assert context.workflow_item is not None
-    assert len(context.workflow_item.workflow.tasks) == 1
-    assert isinstance(event, ThreadItemUpdatedEvent)
-    assert event == ThreadItemUpdatedEvent(
-        item_id=context.workflow_item.id,
-        update=WorkflowTaskUpdated(
-            task=ThoughtTask(content="Thinking 1"),
-            task_index=0,
-        ),
+    await context.start_workflow(Workflow(type="reasoning", tasks=[]))
+    result = RunResult()
+    result.add_event(
+        RawResponsesStreamEvent(
+            data=ResponseReasoningSummaryTextDeltaEvent(
+                type="response.reasoning_summary_text.delta",
+                item_id="r1",
+                output_index=0,
+                sequence_number=1,
+                summary_index=0,
+                delta="Same",
+            )
+        )
     )
-
-    # First thought done
-    event = await anext(stream)
-    assert context.workflow_item is not None
-    assert len(context.workflow_item.workflow.tasks) == 1
-    assert isinstance(event, ThreadItemUpdatedEvent)
-    assert event == ThreadItemUpdatedEvent(
-        item_id=context.workflow_item.id,
-        update=WorkflowTaskUpdated(
-            task=ThoughtTask(content="Thinking 1"),
-            task_index=0,
-        ),
+    result.add_event(
+        RawResponsesStreamEvent(
+            data=ResponseReasoningSummaryTextDoneEvent(
+                type="response.reasoning_summary_text.done",
+                item_id="r1",
+                output_index=0,
+                sequence_number=2,
+                summary_index=0,
+                text="Same idea",
+            )
+        )
     )
+    result.done()
 
-    # Second thought added (not streamed)
-    event = await anext(stream)
-    assert context.workflow_item is not None
-    assert len(context.workflow_item.workflow.tasks) == 2
-    assert isinstance(event, ThreadItemUpdatedEvent)
-    assert event == ThreadItemUpdatedEvent(
-        item_id=context.workflow_item.id,
-        update=WorkflowTaskAdded(
-            task=ThoughtTask(content="Thinking 2"),
-            task_index=1,
-        ),
-    )
-
-    try:
-        while True:
-            await anext(stream)
-    except StopAsyncIteration:
-        pass
+    stream = stream_agent_response(context, result)
+    async for event in stream:
+        if isinstance(event, ThreadItemUpdatedEvent) and isinstance(
+            event.update, WorkflowTaskAdded
+        ):
+            break
+    await context.update_workflow_task(ThoughtTask(content="Same"), 0)
+    events = await all_events(stream)
+    saved = events[-1]
+    assert isinstance(saved, PersistWorkflow)
+    assert saved.item.workflow.tasks == [
+        ThoughtTask(content="Same"),
+        ThoughtTask(content="Same idea"),
+    ]
 
 
 async def test_workflow_ends_on_message():

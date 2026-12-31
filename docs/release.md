@@ -9,6 +9,8 @@ maintains its own distribution on PyPI.
 
 ## Unreleased
 
+- Keep the original workflow and task values when an app buffers streamed
+  reasoning summaries. Equal text in different tasks stays separate.
 - Require [OpenAI Python 3.77.0](https://github.com/openai/openai-python/releases/tag/v3.77.0)
   for the core package and [FastAPI 0.170.8](https://github.com/fastapi/fastapi/releases/tag/0.170.8)
   for the HTTP extra. Repeated values in headers declared with a Python
