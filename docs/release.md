@@ -19,6 +19,9 @@ before adopting the new stream delivery policy.
   send events and listen for disconnects.
 - Keep the original workflow and task values when an app buffers streamed
   reasoning summaries. Equal text in different tasks stays separate.
+- [Check model IDs](guides/let-users-pick-tools-and-models.md#check-the-model-ids-before-rollout)
+  against the project's paginated catalog before rollout. The optional
+  command also reports announced shutdown dates.
 - Require [OpenAI Python 3.77.0](https://github.com/openai/openai-python/releases/tag/v3.77.0)
   for the core package and [FastAPI 0.170.8](https://github.com/fastapi/fastapi/releases/tag/0.170.8)
   for the HTTP extra. Repeated values in headers declared with a Python
