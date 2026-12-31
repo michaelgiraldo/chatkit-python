@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Literal
+from unittest.mock import AsyncMock
 
 import pytest
 from agents import Agent, RunConfig, RunContextWrapper, function_tool
@@ -218,6 +219,7 @@ async def test_effect_scope_and_reservation_race(tmp_path: Path):
     ("fault", "stage"),
     [
         ("reserve", Stage.RESERVE_EFFECT),
+        ("sdk_reserve_timeout", Stage.RESERVE_EFFECT),
         ("apply", Stage.AGENT_TOOL),
         ("sdk_timeout", Stage.AGENT_TOOL),
         ("app_timeout", Stage.AGENT_TOOL),
@@ -233,18 +235,29 @@ async def test_sdk_default_formatter_cannot_hide_uncertain_write(
 ):
     store = SQLiteThreadStore[RequestContext](tmp_path / "failure.db")
     reports = []
-    applied = []
+    write_attempts = []
 
     async def fail(*args, **kwargs):
         raise OSError("private store detail")
 
     if fault in ("reserve", "resolve"):
         monkeypatch.setattr(store, fault + "_effect", fail)
+    elif fault == "sdk_reserve_timeout":
+        reserve = store.reserve_effect
 
-    @function_tool(timeout=0.1 if fault == "sdk_timeout" else None)
+        async def withhold_receipt(*args, **kwargs):
+            # A slow worker can commit even if the caller never gets the receipt.
+            await reserve(*args, **kwargs)
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(store, "reserve_effect", withhold_receipt)
+
+    sdk_timeout = fault in ("sdk_reserve_timeout", "sdk_timeout")
+
+    @function_tool(timeout=0.1 if sdk_timeout else None)
     async def mark(ctx: RunContextWrapper[AgentContext[RequestContext]]) -> str:
         async def write(effect_id: str):
-            applied.append(effect_id)
+            write_attempts.append(effect_id)
             if fault == "apply":
                 raise TimeoutError("private outcome")
             if fault == "sdk_timeout":
@@ -274,15 +287,40 @@ async def test_sdk_default_formatter_cannot_hide_uncertain_write(
     )
     result = await server.execute(CreateThread(input=message("Do it")), OWNER)
     assert isinstance(result, StreamingResult) and result.thread_id and result.turn_id
-    events = await run(result, TurnState.FAILED)
-    assert len(model.calls) == 1 and len(applied) == int(fault != "reserve")
+    reservation_args = (result.thread_id, result.turn_id, "sample", OWNER)
+    ready_reservation = None
+    if fault == "sdk_timeout":
+        # The SDK times the entire tool. Start the turn and reserve in SQLite
+        # before dispatch so the first suspension inside the tool is the write.
+        assert (await anext(result)).type == "thread.created"
+        receipt = await store.reserve_effect(*reservation_args)
+        ready_reservation = AsyncMock(return_value=receipt)
+        monkeypatch.setattr(store, "reserve_effect", ready_reservation)
+
+    async with asyncio.timeout(10):
+        events = await run(result, TurnState.FAILED)
+    if ready_reservation is not None:
+        ready_reservation.assert_awaited_once_with(*reservation_args)
+    assert len(model.calls) == 1
     assert [r.stage for r in reports] == [stage]
     assert "private" not in str(events) + str(reports)
+    assert "misleading" not in str(events)
     status = await server.execution_status(result.thread_id, result.turn_id, OWNER)
-    assert status.next_step is NextStep.VERIFY
-    assert [r.outcome for r in status.effects] == (
-        [EffectOutcome.UNKNOWN] if applied else []
+    reopened = SQLiteThreadStore[RequestContext](store.db_path)
+    assert (
+        await reopened.execution_status(result.thread_id, result.turn_id, OWNER)
+        == status
     )
+    assert status.state is TurnState.FAILED
+    assert status.next_step is NextStep.VERIFY
+    if fault == "reserve":
+        assert not status.effects and not write_attempts
+    else:
+        (saved,) = status.effects
+        assert saved.outcome is EffectOutcome.UNKNOWN
+        assert write_attempts == (
+            [] if stage is Stage.RESERVE_EFFECT else [saved.effect_id]
+        )
 
 
 if __name__ == "__main__":
