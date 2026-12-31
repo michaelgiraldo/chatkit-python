@@ -93,7 +93,11 @@ For FastAPI or Starlette, use `turnspan.fastapi.process_request`. Its default
 streaming response listens for `http.disconnect` while it waits for the next
 event, so a visitor can leave even when the producer is silent. On servers
 advertising ASGI HTTP spec 2.4 or later, a failed write can also signal that
-the connection closed. [ASGI HTTP specification](https://asgi.readthedocs.io/en/stable/specs/www.html#disconnected-client-send-exception)
+the connection closed. A [write timeout](../guides/http-delivery.md#bound-stalled-stream-writes)
+reports failed delivery even if the peer stays connected. Check the saved
+turn before retrying.
+
+[ASGI HTTP specification](https://asgi.readthedocs.io/en/stable/specs/www.html#disconnected-client-send-exception)
 · [FastAPI adapter reference](../api/turnspan/fastapi.md)
 
 Turnspan closes the agent stream on cancellation. If your streaming widget

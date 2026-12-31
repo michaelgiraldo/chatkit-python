@@ -106,6 +106,7 @@ investigation to one step. For example, `thread.read` includes separate
 | `claim_approval`, `load_accepted_approval` | [Recover the receipt](tool-approvals.md#recover-after-a-restart) with the original decisions. Check the new turn's state before opening a stream. |
 | `retract_agent_output` | Check whether the rejected output is still visible in the thread. A failed deletion can leave previously streamed items in storage. |
 | `on_turn_finished` | Recover the observer's work from the settled outcome. Leave the agent run alone. |
+| `chatkit-http-send` | A `TimeoutError` can follow a successful save. Check the [delivery record](../api/turnspan/diagnostics.md#interpret-completion) and reload any completed reply. Check the [per-write deadline](http-delivery.md#bound-stalled-stream-writes) and proxy before changing model timeouts. |
 | `encode_sse`, `save_cancelled_turn`, `settle_cancelled_sqlite_work` | Check what reached the client and what the store committed before the interruption. |
 
 ## Connect an application observer

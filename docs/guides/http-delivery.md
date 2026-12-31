@@ -60,9 +60,10 @@ including headers and the final empty body. Time between events, model
 latency and ordinary JSON replies are outside this limit.
 
 Set `send_timeout_seconds` on `process_request`, `process_operation` or
-`ChatKitStreamingResponse` to change the limit. Choose a positive, finite
-value that fits your server and proxy timeouts. For example, inside an
-authenticated endpoint you can allow ten seconds per write.
+`ChatKitStreamingResponse` to change the limit. Use a positive `int` or
+`float` in seconds up to `threading.TIMEOUT_MAX`. Zero and `None` are
+invalid. The request handlers reject invalid limits before starting work.
+For example, an authenticated endpoint can allow ten seconds per write.
 
 ```python
 async def respond(request: Request, context: RequestContext) -> Response:
@@ -70,8 +71,9 @@ async def respond(request: Request, context: RequestContext) -> Response:
 ```
 
 If the deadline expires, Turnspan cancels the blocked send, closes the
-stream and raises `TimeoutError`. A timeout cannot tell you whether the
-client disconnected. Check the [delivery and saved state](../api/turnspan/diagnostics.md#interpret-completion)
+stream and raises `TimeoutError`. This happens when the ASGI server runs
+the response, after the route returns it. A timeout cannot tell you
+whether the client disconnected. Check the [delivery and saved state](../api/turnspan/diagnostics.md#interpret-completion)
 before retrying. A reply can be complete even when the closing write failed.
 
 ## Describe the endpoint in OpenAPI

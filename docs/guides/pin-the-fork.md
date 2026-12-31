@@ -69,10 +69,9 @@ manifest before committing the lockfile. Commit both
 your build so it installs the reviewed dependency graph.
 
 Before changing the pin on an existing app, follow the migration for the
-version you are adopting. See [Upgrade from Turnspan 19](../migrations/19-to-20.md),
-[Upgrade from Turnspan 18](../migrations/18-to-19.md),
-[Migrate from 17 to 18](../migrations/17-to-18.md), or look up an
-[earlier release](../release.md).
+version you are adopting. For Turnspan 21, [review the HTTP delivery changes](../migrations/20-to-21.md).
+If you still use the old distribution, [replace the Turnspan 19 pin](../migrations/19-to-20.md)
+first. See the [changelog](../release.md) for earlier migrations.
 
 ## Try a local Turnspan candidate
 
@@ -113,7 +112,7 @@ again.
 ## Verify the installed build
 
 For a direct GitHub install, use the Python interpreter that runs your app.
-Replace `EXPECTED_VERSION` with the full version, such as `20.0.0`.
+Replace `EXPECTED_VERSION` with the full version, such as `21.0.0`.
 Replace `EXPECTED_SOURCE_URL` with the pinned HTTPS archive or wheel URL
 before its hash fragment. Copy the URL exactly, preserving URL encoding.
 This checks installed metadata. Verify the wheel digest separately

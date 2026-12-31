@@ -41,8 +41,8 @@ only final `X.Y.Z` versions. The tag for 20.0.0 is `v20.0.0`.
    major numbers. Link it from the release notes, `docs/_edition.md` and
    `zensical.toml`. Name changed and removed symbols such as `Server.__init__`.
    Minor and patch releases keep the current major upgrade guide.
-3. Run `make prepare-release TURNSPAN_VERSION=20.0.0` with the intended
-   version. It verifies the latest public release, stages the version and
+3. Run `make prepare-release TURNSPAN_VERSION=21.0.0`, substituting the
+   intended version. It verifies the latest public release, stages the version and
    `uv.lock` in a temporary directory, promotes the authored heading and
    records the migration writer in `release/previous.json`. It applies the
    files after validation. A second run accepts an already prepared section.
@@ -158,10 +158,9 @@ another opens them with the installed candidate.
 | Browser tools | Resume waiting and accepted callbacks with all four memory and continuation combinations. Replay each result once. |
 
 The writer uses the SDK versions resolved for each Python interpreter
-in the previous release manifest. For example, the
-[Turnspan 19 manifest](https://github.com/michaelgiraldo/chatkit-python/releases/download/v1.6.6%2Bturnspan.19/turnspan-release.json)
-records Agents SDK 0.30.0 and OpenAI Python 3.76.1. Keep this migration
-fixture pinned until preparing the next release. Add regression cases for
+in the previous release manifest, `release/previous.json`. Check
+`version` and both `consumers` entries after running `make prepare-release`.
+Keep this migration fixture pinned until preparing the next release. Add regression cases for
 changes to saved data and run the [custom store checks](../guides/custom-store.md).
 
 ## Verify the merged commit
