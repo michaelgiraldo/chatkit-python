@@ -7,21 +7,27 @@ distribution is `turnspan`. Versions through 19 used `openai-chatkit` with a
 `+turnspan.N` suffix. The [upstream project](https://github.com/openai/chatkit-python)
 maintains its own distribution on PyPI.
 
-## Unreleased
+## Turnspan 21.0.0
 
-**Breaking HTTP change.** [Upgrade from Turnspan 20](migrations/20-to-21.md)
-before adopting the new stream delivery policy.
+**Breaking change for FastAPI streams.** Turnspan now waits up to
+30 seconds for each HTTP write, including the headers and closing body.
+Waiting for a model or tool between events has no such limit.
+[Upgrade from Turnspan 20](migrations/20-to-21.md) and regenerate your
+app lockfile. Python stays at 3.14 or later and SQLite stays at schema 4.
 
-- Give each [HTTP stream write](guides/http-delivery.md#bound-stalled-stream-writes)
-  a 30-second deadline. Set `send_timeout_seconds` to choose a different
-  limit. A stalled write reports failed delivery, even when the turn has
-  already completed. Both ASGI HTTP paths now use the same two tasks to
-  send events and listen for disconnects.
+- Set [`send_timeout_seconds`](guides/http-delivery.md#bound-stalled-stream-writes)
+  to change the deadline. If you customize `ChatKitStreamingResponse`,
+  use `stream_events` to observe events. Turnspan now inherits
+  `stream_response` from Starlette.
+- A stalled write raises `TimeoutError` and reports `delivery=failed`.
+  Check the [saved outcome](api/turnspan/diagnostics.md#interpret-completion)
+  before retrying. A completed reply can be reloaded even if the final
+  write failed.
 - Keep the original workflow and task values when an app buffers streamed
   reasoning summaries. Equal text in different tasks stays separate.
 - [Check model IDs](guides/let-users-pick-tools-and-models.md#check-the-model-ids-before-rollout)
   against the project's paginated catalog before rollout. The optional
-  command also reports announced shutdown dates.
+  checkout command also reports announced shutdown dates.
 - Require [OpenAI Python 3.77.0](https://github.com/openai/openai-python/releases/tag/v3.77.0)
   for the core package and [FastAPI 0.170.8](https://github.com/fastapi/fastapi/releases/tag/0.170.8)
   for the HTTP extra. Repeated values in headers declared with a Python
