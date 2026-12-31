@@ -7,7 +7,7 @@ from typing import Annotated
 
 import pytest
 from agents import Agent
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from pydantic_core import PydanticSerializationError
@@ -107,6 +107,31 @@ def test_annotated_owner_dependency_runs_before_chatkit_parses_the_body():
             result = client.post("/chatkit", json=example)
             assert result.status_code == 200
             assert result.json()["data"] == []
+
+
+type Scopes = list[str]
+
+
+def test_aliased_repeated_headers_reach_app_policy_before_dispatch():
+    app = FastAPI()
+
+    with make_server() as server:
+
+        @app.post("/chatkit", openapi_extra=chatkit_openapi())
+        async def chatkit(
+            request: Request, scope: Annotated[Scopes, Header()]
+        ) -> Response:
+            if scope != ["read", "write"]:
+                raise HTTPException(403)
+            return await process_request(server, request, DEFAULT_CONTEXT)
+
+        with TestClient(app) as client:
+            body = {"type": "threads.list", "params": {}}
+            denied = client.post("/chatkit", headers={"scope": "read"}, json=body)
+            assert denied.status_code == 403
+            headers = [("scope", "read"), ("scope", "write")]
+            allowed = client.post("/chatkit", headers=headers, json=body)
+            assert allowed.status_code == 200
 
 
 def test_feedback_without_handler_is_a_noop(client: TestClient):

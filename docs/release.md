@@ -7,6 +7,16 @@ distribution is `turnspan`. Versions through 19 used `openai-chatkit` with a
 `+turnspan.N` suffix. The [upstream project](https://github.com/openai/chatkit-python)
 maintains its own distribution on PyPI.
 
+## Unreleased
+
+- Require [OpenAI Python 3.77.0](https://github.com/openai/openai-python/releases/tag/v3.77.0)
+  for the core package and [FastAPI 0.170.8](https://github.com/fastapi/fastapi/releases/tag/0.170.8)
+  for the HTTP extra. Repeated values in headers declared with a Python
+  list alias now reach the route together.
+- Update the MCP dependency [SSE Starlette to 5.0.1](https://github.com/sysid/sse-starlette/releases/tag/v5.0.1)
+  in the lockfile. It applies the configured send timeout to the closing
+  body and rejects invalid timers.
+
 ## Turnspan 20.1.0
 
 Update the `turnspan` wheel and regenerate your application lockfile.

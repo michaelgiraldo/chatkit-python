@@ -53,7 +53,7 @@ before changing the guidance for affected versions.
 ## SDK checks
 
 Use [Agents SDK 0.30.0](https://github.com/openai/openai-agents-python/releases/tag/v0.30.0)
-with [OpenAI Python 3.76.1](https://github.com/openai/openai-python/releases/tag/v3.76.1).
+with [OpenAI Python 3.77.0](https://github.com/openai/openai-python/releases/tag/v3.77.0).
 Keep these tests when comparing a candidate SDK.
 
 - A [resumed handoff](https://github.com/openai/openai-agents-python/pull/6883)
@@ -98,7 +98,7 @@ isolate regressions, then test the pair together.
 
 ```sh
 for py in 3.14 3.15; do
-  make sdk-check FULL=1 TURNSPAN_PYTHON="$py" AGENTS_VERSION=0.30.0 OPENAI_VERSION=3.76.1 || exit 1
+  make sdk-check FULL=1 TURNSPAN_PYTHON="$py" AGENTS_VERSION=0.30.0 OPENAI_VERSION=3.77.0 || exit 1
 done
 ```
 
