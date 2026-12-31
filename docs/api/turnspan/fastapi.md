@@ -8,7 +8,8 @@ FastAPI request and your authenticated context to `process_request`. Use
 first. Pass the `ChatKitReq` returned by `await read_request(request)`.
 Typed Python operations go to [`Server.execute`](server.md#operations).
 The adapter returns JSON or a streamed response and closes the stream on
-disconnect.
+disconnect. A [per-write timeout](../../guides/http-delivery.md#bound-stalled-stream-writes)
+covers stream headers, each event and the final empty body.
 
 `process_request` counts actual body bytes as it reads. It returns HTTP 413
 above 34,000,000 bytes, including the JSON envelope. Set a smaller limit at

@@ -1010,7 +1010,7 @@ async def test_stream_recovery_does_not_translate_disconnects(error):
 async def test_http_response_setup_failure_abandons_unopened_turn(monkeypatch, caplog):
     affected = []
 
-    def fail(result):
+    def fail(result, *, send_timeout_seconds):
         affected.append((result.thread_id, result.turn_id))
         raise RuntimeError("private setup detail")
 

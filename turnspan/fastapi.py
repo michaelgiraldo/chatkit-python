@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Coroutine
 from contextlib import aclosing, asynccontextmanager
+from threading import TIMEOUT_MAX
 from typing import Any, get_args
 
 from anyio import CancelScope
@@ -14,7 +15,7 @@ from starlette.types import Message, Receive, Scope, Send
 from ._recovery import recovery_event, recovery_message
 from ._request import RequestScope, current_request, request_scope
 from ._stream import _close_after_error, _close_stream, _closing_stream
-from ._tasks import settle_task, wait_for_task
+from ._tasks import settle_task
 from .diagnostics import Delivery, Diagnostic, Outcome, Stage
 from .errors import (
     ConflictError,
@@ -141,10 +142,27 @@ async def _closing_task(
                         log_failure(name, error, turn_id=turn_id, parent=primary)
 
 
+_DEFAULT_SEND_TIMEOUT = 30.0
+
+
+def _validate_send_timeout(seconds: float) -> None:
+    if type(seconds) not in (int, float) or not 0 < seconds <= TIMEOUT_MAX:
+        raise ValueError(
+            f"send_timeout_seconds must be positive and at most {TIMEOUT_MAX}."
+        )
+
+
 class ChatKitStreamingResponse(StreamingResponse):
     """Send a ChatKit result as SSE and close it when the HTTP response exits."""
 
-    def __init__(self, result: StreamingResult) -> None:
+    def __init__(
+        self,
+        result: StreamingResult,
+        *,
+        send_timeout_seconds: float = _DEFAULT_SEND_TIMEOUT,
+    ) -> None:
+        _validate_send_timeout(send_timeout_seconds)
+        self._send_timeout_seconds = send_timeout_seconds
         self._result = result
         result._owns_request = False
         self._frames = _encode_sse_frames(self, result)
@@ -184,14 +202,6 @@ class ChatKitStreamingResponse(StreamingResponse):
                 error_sent = True
             yield event
 
-    async def stream_response(self, send: Send) -> None:
-        async with _closing_task(
-            super().stream_response(send),
-            name=Stage.CHATKIT_HTTP_SEND,
-            turn_id=self._result.turn_id,
-        ) as stream:
-            await wait_for_task(stream)
-
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         request = self._result._request
         delivery = Delivery.SENT
@@ -201,18 +211,34 @@ class ChatKitStreamingResponse(StreamingResponse):
         async def receive_http() -> Message:
             nonlocal delivery
             message = await receive()
-            if message["type"] == "http.disconnect" and not sent:
+            if (
+                message["type"] == "http.disconnect"
+                and not sent
+                and delivery is Delivery.SENT
+            ):
                 delivery = Delivery.DISCONNECTED
             return message
 
         async def send_http(message: Message) -> None:
             nonlocal status, delivery, sent
             try:
-                await send(message)
-            except OSError, ClientDisconnect:
+                # Bound each write, including headers and the empty closing body.
+                # Waiting for the next model event is outside this deadline.
+                async with asyncio.timeout(self._send_timeout_seconds):
+                    await send(message)
+            except ClientDisconnect:
                 delivery = Delivery.DISCONNECTED
                 raise
             except Exception as error:
+                # TimeoutError is also an OSError. A timeout alone does not
+                # establish that the peer closed the connection.
+                if isinstance(error, OSError) and not isinstance(error, TimeoutError):
+                    delivery = Delivery.DISCONNECTED
+                    version = scope.get("asgi", {}).get("spec_version", "2.0")
+                    if tuple(map(int, version.split("."))) >= (2, 4):
+                        raise ClientDisconnect() from error
+                    raise
+                delivery = Delivery.FAILED
                 report = log_failure(
                     Stage.CHATKIT_HTTP_SEND, error, turn_id=self._result.turn_id
                 )
@@ -227,7 +253,7 @@ class ChatKitStreamingResponse(StreamingResponse):
 
         with request.activate():
             try:
-                await self._send_response(scope, receive_http, send_http)
+                await self._send_response(receive_http, send_http)
             except ClientDisconnect:
                 delivery = Delivery.DISCONNECTED
                 raise
@@ -246,9 +272,9 @@ class ChatKitStreamingResponse(StreamingResponse):
             finally:
                 finish_request(request, delivery, http_status=status)
 
-    async def _send_response(self, scope: Scope, receive: Receive, send: Send) -> None:
+    async def _send_response(self, receive: Receive, send: Send) -> None:
         try:
-            await self._serve_http(scope, receive, send)
+            await self._serve_http(receive, send)
         except BaseException:
             # A broken transport can coincide with a failure in producer cleanup.
             with CancelScope(shield=True):
@@ -262,17 +288,9 @@ class ChatKitStreamingResponse(StreamingResponse):
                 async with _closing_stream(self._result):
                     await _close_stream(self._frames)
 
-    async def _serve_http(self, scope: Scope, receive: Receive, send: Send) -> None:
-        version = scope.get("asgi", {}).get("spec_version", "2.0")
-        if scope["type"] != "http" or tuple(map(int, version.split("."))) < (2, 4):
-            return await super().__call__(scope, receive, send)
-
-        async def send_http(message: Message) -> None:
-            try:
-                await send(message)
-            except OSError as error:
-                raise ClientDisconnect() from error
-
+    async def _serve_http(self, receive: Receive, send: Send) -> None:
+        # Either side can finish first, including a disconnect while the
+        # model is quiet. Both HTTP spec versions share one cleanup path.
         async with (
             _closing_task(
                 self.listen_for_disconnect(receive),
@@ -280,8 +298,8 @@ class ChatKitStreamingResponse(StreamingResponse):
                 turn_id=self._result.turn_id,
             ) as disconnect,
             _closing_task(
-                self.stream_response(send_http),
-                name=Stage.CHATKIT_HTTP_STREAM,
+                self.stream_response(send),
+                name=Stage.CHATKIT_HTTP_SEND,
                 turn_id=self._result.turn_id,
             ) as stream,
         ):
@@ -387,34 +405,42 @@ async def process_request[TContext](
     server: Server[TContext],
     request: Request,
     context: TContext,
+    *,
+    send_timeout_seconds: float = _DEFAULT_SEND_TIMEOUT,
 ) -> Response:
     """Process a ChatKit endpoint request with context supplied by the app.
 
     Return 413 above 34 MB, 400 for malformed JSON, 404 for a missing resource, 409 for a
     thread-state conflict, and 422 for an invalid or unsupported request.
     Return a redacted 500 for unexpected operation failures before streaming.
-    Close the event stream on disconnect.
+    Close the stream on disconnect or when one ASGI send exceeds
+    send_timeout_seconds (default 30). This does not limit model execution time.
     """
-    return await _http_request(server, request, context)
+    return await _http_request(server, request, context, send_timeout_seconds)
 
 
 async def process_operation[TContext](
     server: Server[TContext],
     operation: ChatKitReq,
     context: TContext,
+    *,
+    send_timeout_seconds: float = _DEFAULT_SEND_TIMEOUT,
 ) -> Response:
     """Run a validated operation after the app has applied its request policy.
 
     Return the same JSON or streaming HTTP response as `process_request`.
     """
-    return await _http_request(server, operation, context)
+    return await _http_request(server, operation, context, send_timeout_seconds)
 
 
 async def _http_request[TContext](
     server: Server[TContext],
     request: Request | ChatKitReq,
     context: TContext,
+    send_timeout_seconds: float,
 ) -> Response:
+    # Reject invalid configuration before reading input or accepting work.
+    _validate_send_timeout(send_timeout_seconds)
     with request_scope(
         observer=server._on_diagnostic,
         finished=server._on_request_finished,
@@ -439,7 +465,9 @@ async def _http_request[TContext](
             except Exception as error:
                 response = _unconfirmed_response(log_failure(Stage.READ_REQUEST, error))
             else:
-                response = await _process_operation(server, operation, context)
+                response = await _process_operation(
+                    server, operation, context, send_timeout_seconds
+                )
         except ClientDisconnect:
             finish_request(scope, Delivery.DISCONNECTED)
             raise
@@ -462,6 +490,7 @@ async def _process_operation[TContext](
     server: Server[TContext],
     operation: ChatKitReq,
     context: TContext,
+    send_timeout_seconds: float,
 ) -> Response:
     try:
         result = await server.process(operation, context)
@@ -492,7 +521,9 @@ async def _process_operation[TContext](
 
     if isinstance(result, StreamingResult):
         try:
-            return ChatKitStreamingResponse(result)
+            return ChatKitStreamingResponse(
+                result, send_timeout_seconds=send_timeout_seconds
+            )
         except BaseException as error:
             try:
                 if not isinstance(error, Exception) or isinstance(

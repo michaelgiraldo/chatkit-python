@@ -9,6 +9,14 @@ maintains its own distribution on PyPI.
 
 ## Unreleased
 
+**Breaking HTTP change.** [Upgrade from Turnspan 20](migrations/20-to-21.md)
+before adopting the new stream delivery policy.
+
+- Give each [HTTP stream write](guides/http-delivery.md#bound-stalled-stream-writes)
+  a 30-second deadline. Set `send_timeout_seconds` to choose a different
+  limit. A stalled write reports failed delivery, even when the turn has
+  already completed. Both ASGI HTTP paths now use the same two tasks to
+  send events and listen for disconnects.
 - Keep the original workflow and task values when an app buffers streamed
   reasoning summaries. Equal text in different tasks stays separate.
 - Require [OpenAI Python 3.77.0](https://github.com/openai/openai-python/releases/tag/v3.77.0)

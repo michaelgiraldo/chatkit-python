@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from agents import Agent, RunConfig
 from agents.testing import ScriptedModel, assistant_message
+from starlette.requests import Request
 
 from tests.helpers.server import DEFAULT_CONTEXT
 from tests.helpers.turn_server import create_thread
@@ -29,7 +30,11 @@ from turnspan.errors import (
     Recovery,
     TurnSupersededError,
 )
-from turnspan.fastapi import ChatKitStreamingResponse
+from turnspan.fastapi import (
+    ChatKitStreamingResponse,
+    process_operation,
+    process_request,
+)
 from turnspan.operations import CreateThread, ListThreads
 from turnspan.server import StreamingResult
 from turnspan.sqlite import SQLiteThreadStore
@@ -283,6 +288,95 @@ async def test_sink_faults_and_reused_errors_remain_request_local(
     assert len({d.failure_id for d in reports}) == len(outcomes) == 2
     assert [o.failure_id for o in outcomes] == [r.failure_id for r in reports]
     assert "private" not in caplog.text
+
+
+@pytest.mark.parametrize("spec", ["2.3", "2.4"])
+@pytest.mark.parametrize("blocked", ["headers", "event", "end", "transport_timeout"])
+async def test_stalled_stream_send_fails_once_and_settles_turn(tmp_path, spec, blocked):
+    reports: list[Diagnostic] = []
+    outcomes: list[RequestOutcome] = []
+    store = SQLiteThreadStore(tmp_path / "delivery.db")
+    server = Server(
+        Agent(name="Synthetic", model=ScriptedModel([[assistant_message("ok")]])),
+        store=store,
+        run_config=RunConfig(tracing_disabled=True),
+        on_diagnostic=reports.append,
+        on_request_finished=outcomes.append,
+    )
+    operation = create_thread()
+    scope = {"type": "http", "asgi": {"spec_version": spec}}
+    listener_closed = asyncio.Event()
+    stalled = asyncio.Event()
+    frames = []
+    transport_timeout = TimeoutError("private transport detail")
+
+    async def receive():
+        try:
+            await asyncio.Event().wait()
+            return {"type": "http.disconnect"}
+        finally:
+            listener_closed.set()
+
+    async def send(frame):
+        part = (
+            "headers"
+            if frame["type"] == "http.response.start"
+            else ("event" if frame["more_body"] else "end")
+        )
+        frames.append(part)
+        if blocked == "transport_timeout" and part == "event":
+            raise transport_timeout
+        if part == blocked:
+            await stalled.wait()
+
+    if spec == "2.3":
+
+        async def read():
+            return {
+                "type": "http.request",
+                "body": operation.model_dump_json().encode(),
+            }
+
+        response = await process_request(
+            server, Request(scope, read), DEFAULT_CONTEXT, send_timeout_seconds=0.05
+        )
+    else:
+        response = await process_operation(
+            server, operation, DEFAULT_CONTEXT, send_timeout_seconds=0.05
+        )
+    async with asyncio.timeout(5):
+        with pytest.raises(TimeoutError) as caught:
+            await response(scope, receive, send)
+    assert listener_closed.is_set()
+    assert frames[-1] == ("event" if blocked == "transport_timeout" else blocked)
+    if blocked == "transport_timeout":
+        assert caught.value is transport_timeout
+    (report,) = reports
+    (outcome,) = outcomes
+    assert report.stage is Stage.CHATKIT_HTTP_SEND
+    assert report.exception_type == "TimeoutError"
+    assert report.failure_id == outcome.failure_id
+    assert outcome.delivery is Delivery.FAILED
+    assert outcome.http_status == (None if blocked == "headers" else 200)
+    assert outcome.state is not None
+    assert outcome.turn_id is not None
+    reopened = SQLiteThreadStore(tmp_path / "delivery.db")
+    (thread,) = (await reopened.load_threads(2, None, "asc", DEFAULT_CONTEXT)).data
+    state = await reopened.load_turn_state(thread.id, outcome.turn_id, DEFAULT_CONTEXT)
+    assert state is outcome.state
+    if blocked == "end":
+        assert outcome.state is TurnState.COMPLETED
+        assert outcome.outcome is Outcome.SUCCEEDED
+        items = await reopened.load_thread_items(
+            thread.id, None, 10, "asc", DEFAULT_CONTEXT, include_hidden=False
+        )
+        assert items.data[-1].type == "assistant_message"
+    elif blocked == "headers":
+        assert outcome.state is TurnState.ABANDONED
+        assert outcome.outcome is Outcome.FAILED
+    else:
+        assert outcome.state is TurnState.CANCELLED
+        assert outcome.outcome is Outcome.CANCELLED
 
 
 async def test_late_disconnect_does_not_reclassify_a_saved_reply(tmp_path):

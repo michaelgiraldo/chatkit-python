@@ -244,6 +244,43 @@ async def test_http_stream_encodes_events_from_the_public_hook(asgi_version: str
     ]
 
 
+@pytest.mark.parametrize("limit", [0, -1, True, float("nan"), float("inf"), 10**30])
+async def test_send_timeout_is_validated_before_reading_or_opening_a_turn(limit):
+    async def unread():
+        raise AssertionError("unexpected body read")
+
+    with make_server() as server:
+        with pytest.raises(ValueError, match="send_timeout_seconds"):
+            await process_request(
+                server,
+                Request({"type": "http"}, unread),
+                DEFAULT_CONTEXT,
+                send_timeout_seconds=limit,
+            )
+
+
+async def test_send_deadline_does_not_limit_time_waiting_for_a_model_event():
+    async def events():
+        await asyncio.sleep(0.04)
+        yield ProgressUpdateEvent(text="Ready")
+
+    async def receive():
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    frames = []
+
+    async def send(message):
+        frames.append(message)
+
+    response = ChatKitStreamingResponse(
+        StreamingResult(events()), send_timeout_seconds=0.01
+    )
+    await response({"type": "http"}, receive, send)
+    assert frames[-1]["more_body"] is False
+    assert decode_event(frames[1]["body"]) == ProgressUpdateEvent(text="Ready")
+
+
 async def test_http_stream_completion_finishes_listener_before_background_work():
     listening = asyncio.Event()
     final_body = asyncio.Event()
@@ -268,7 +305,6 @@ async def test_http_stream_completion_finishes_listener_before_background_work()
         tasks = {task.get_name(): task for task in asyncio.all_tasks()}
         for name in (
             "chatkit-http-disconnect",
-            "chatkit-http-stream",
             "chatkit-http-send",
         ):
             assert name in asyncio.format_call_graph(tasks[name])
