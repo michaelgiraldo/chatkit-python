@@ -72,7 +72,7 @@ files. [Choose install extras](guides/pin-the-fork.md#choose-install-extras).
 - [Prepare an app for production](guides/prepare-your-app-for-production.md).
 - [Troubleshoot a failed turn](guides/troubleshoot.md) or [recover an interrupted run](guides/execution.md).
 - [Look up a Python entry point](api/turnspan/index.md).
-- Upgrade from [Turnspan 18](migrations/18-to-19.md), [Turnspan 17](migrations/17-to-18.md), [Turnspan 16](migrations/16-to-17.md), [Turnspan 15](migrations/15-to-16.md) or [Turnspan 14](migrations/14-to-15.md).
+- Upgrade from [Turnspan 19](migrations/19-to-20.md), [Turnspan 18](migrations/18-to-19.md), [Turnspan 17](migrations/17-to-18.md), [Turnspan 16](migrations/16-to-17.md), [Turnspan 15](migrations/15-to-16.md) or [Turnspan 14](migrations/14-to-15.md).
 - Read the [changelog](release.md).
 
 </div>
