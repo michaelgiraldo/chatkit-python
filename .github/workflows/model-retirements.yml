@@ -12,9 +12,18 @@ on:
       - docs/guides/let-users-pick-tools-and-models.md
       - docs/examples/check_models.py
       - scripts/model_retirements.py
+      - scripts/model_issue.py
       - .github/workflows/model-retirements.yml
 
 permissions: {}
+
+# Serialize catalog reads and issue writes so two runs cannot both create it.
+concurrency:
+  group: turnspan-model-monitor
+  cancel-in-progress: false
+
+env:
+  PICKER_MODELS: gpt-6-luna gpt-6.1-terra gpt-6.2-sol gpt-6.3-astra
 
 jobs:
   check:
@@ -29,6 +38,10 @@ jobs:
       id-token: write
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      through: ${{ steps.policy.outputs.through }}
+      catalog: ${{ steps.catalog.outputs.catalog }}
+      status: ${{ steps.catalog.outputs.status }}
     env:
       OPENAI_IDENTITY_PROVIDER_ID: ${{ vars.TURNSPAN_OPENAI_IDENTITY_PROVIDER_ID }}
       OPENAI_SERVICE_ACCOUNT_ID: ${{ vars.TURNSPAN_OPENAI_SERVICE_ACCOUNT_ID }}
@@ -67,14 +80,44 @@ jobs:
           --default-index https://pypi.org/simple
 
       - name: Check the next 30 days without running a model
+        id: catalog
         if: steps.policy.outputs.through
         shell: bash
         env:
           THROUGH: ${{ steps.policy.outputs.through }}
         run: |
+          read -r -a models <<< "$PICKER_MODELS"
           status=0
           .venv/bin/python -I docs/examples/check_models.py --github-actions \
             --require-active-through "$THROUGH" \
-            gpt-6-luna gpt-6.1-terra gpt-6.2-sol gpt-6.3-astra |
+            "${models[@]}" |
             sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           python3 -I scripts/model_retirements.py --report "$status"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+
+  issue:
+    name: Track confirmed findings in one issue
+    needs: check
+    if: >-
+      github.repository == 'michaelgiraldo/chatkit-python' &&
+      github.ref == 'refs/heads/main' &&
+      needs.check.outputs.catalog != '' &&
+      (needs.check.outputs.status == '0' || needs.check.outputs.status == '3')
+    permissions:
+      contents: read
+      issues: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Reconcile the picker issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CATALOG: ${{ needs.check.outputs.catalog }}
+          CHECK_STATUS: ${{ needs.check.outputs.status }}
+          THROUGH: ${{ needs.check.outputs.through }}
+        run: python3 -I scripts/model_issue.py
