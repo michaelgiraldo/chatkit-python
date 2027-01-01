@@ -129,53 +129,57 @@ class ApprovalInputs:
         pending = pending_functions(state) if calls is not None else []
         # A hosted rejection still has to reach the original server.
         hosted = pending_hosted_servers(state)
-        if handoff_checks or children or pending or hosted:
-            # Only visited targets contribute results. RunConfig's first-turn
-            # checks run once, even if the same agent is visited twice.
-            destinations = [
-                item["target_agent"]["name"]
-                for item in state.get("generated_items", [])
-                if item["type"] == "handoff_output_item"
-            ]
-            # A handoff input filter can remove the transfer from history.
+        items = state.get("generated_items", [])
+        corrections = any(item["type"] == "input_item" for item in items)
+        optional: list[list[InputGuardrail]] = []
+        if handoff_checks or children or pending or hosted or corrections:
             current = state["current_agent"]["name"]
-            if not destinations and current != owner.name:
-                destinations.append(current)
-            for destination in destinations:
-                owner = _handoff_target(owner, destination)
+            # A handoff filter can omit the transfer from history.
+            if current != owner.name and not any(
+                item["type"] == "handoff_output_item" for item in items
+            ):
+                owner = _handoff_target(owner, current)
                 if handoff_checks:
                     required.extend(owner.input_guardrails)
                     policy.append([owner.name, _check_names(owner.input_guardrails)])
+
+            adjacent = False
+            first_request = False
+            for item in items:
+                if item["type"] == "handoff_output_item":
+                    owner = _handoff_target(owner, item["target_agent"]["name"])
+                    if handoff_checks:
+                        required.extend(owner.input_guardrails)
+                        policy.append([
+                            owner.name,
+                            _check_names(owner.input_guardrails),
+                        ])
+                    first_request = True
+                    adjacent = False
+                elif item["type"] == "input_item":
+                    if item["agent"]["name"] != owner.name:
+                        raise ApprovalError(
+                            "Cannot verify the agent that received live input."
+                        )
+                    extra = self.config.input_guardrails if self.config else None
+                    checks = [*owner.input_guardrails, *(extra or ())]
+                    policy.append(["input", owner.name, _check_names(checks)])
+                    if adjacent:
+                        # The SDK may take adjacent messages in one batch.
+                        optional.append(checks)
+                    else:
+                        required.extend(checks)
+                    if first_request and handoff_checks:
+                        # The SDK clears pending handoff checks only on model
+                        # acceptance. An interrupted request can repeat them,
+                        # independently of checks on the correction itself.
+                        optional.append(owner.input_guardrails)
+                    adjacent = True
+                else:
+                    first_request = adjacent = False
             if owner.name != current:
                 raise ApprovalError("Cannot verify the agent that paused this run.")
 
-        # A user correction is an SDK InputItem. Each batch runs the receiving
-        # agent's checks and the run checks, even after a handoff.
-        optional: list[list[InputGuardrail]] = []
-        receiver = self.agent
-        adjacent = False
-        items = state.get("generated_items", [])
-        if any(item["type"] == "input_item" for item in items):
-            for item in items:
-                if item["type"] == "handoff_output_item":
-                    receiver = _handoff_target(receiver, item["target_agent"]["name"])
-                if item["type"] != "input_item":
-                    adjacent = False
-                    continue
-                if item["agent"]["name"] != receiver.name:
-                    raise ApprovalError(
-                        "Cannot verify the agent that received live input."
-                    )
-                extra = self.config.input_guardrails if self.config else None
-                checks = [*receiver.input_guardrails, *(extra or ())]
-                policy.append(["input", receiver.name, _check_names(checks)])
-                if adjacent:
-                    # Several messages can arrive in one batch, or a second
-                    # correction can interrupt the first before any output.
-                    optional.append(checks)
-                else:
-                    required.extend(checks)
-                adjacent = True
         _verify_results(required, state["input_guardrail_results"], optional)
         if hosted:
             policy.append([
@@ -258,7 +262,7 @@ def _verify_results(
         return
     remaining = passed - expected
     if expected <= passed:
-        for batch in optional:
+        for batch in sorted(optional, key=len, reverse=True):
             names = Counter(check.name or unnamed for check in batch)
             if names <= remaining:
                 remaining.subtract(names)

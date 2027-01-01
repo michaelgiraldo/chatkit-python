@@ -419,3 +419,111 @@ async def test_cancelled_reader_releases_the_queue(tmp_path):
     assert not state.active and not state.applying
     assert [item.text for item in state.pending] == ["unread"]
     assert model.cancelled.is_set()
+
+
+@pytest.mark.parametrize(
+    ("handoff_checks", "mode", "fault"),
+    [
+        (False, "steer", None),
+        (True, "steer", None),
+        (False, "queue", None),
+        (True, "queue", None),
+        (True, "steer", "missing"),
+        (True, "steer", "blocked"),
+    ],
+)
+async def test_correct_first_handoff_request_before_approval(
+    tmp_path, handoff_checks, mode, fault, monkeypatch
+):
+    path = tmp_path / "handoff.db"
+    model = PausedModel(mode)
+    model.enqueue([function_call("save", {}, call_id="tool")])
+    checks = []
+    executed = []
+
+    @input_guardrail(name="configured", run_in_parallel=False)
+    async def configured(ctx, agent, data):
+        checks.append(("run", agent.name))
+        return GuardrailFunctionOutput(output_info=None, tripwire_triggered=False)
+
+    @input_guardrail(name="specialist", run_in_parallel=False)
+    async def targeted(ctx, agent, data):
+        checks.append(("agent", agent.name))
+        return GuardrailFunctionOutput(output_info=None, tripwire_triggered=False)
+
+    @function_tool(needs_approval=True)
+    async def save() -> str:
+        executed.append("saved")
+        return "OK"
+
+    def worker(current):
+        specialist = Agent(
+            name="Specialist", model=current, tools=[save], input_guardrails=[targeted]
+        )
+        return Server(
+            Agent(
+                name="Router",
+                model=ScriptedModel([
+                    [function_call("transfer_to_specialist", {}, call_id="x")]
+                ]),
+                handoffs=[specialist],
+            ),
+            store=SQLiteThreadStore[RequestContext](path),
+            run_config=RunConfig(
+                tracing_disabled=True,
+                run_handoff_input_guardrails=handoff_checks,
+                input_guardrails=[configured],
+            ),
+            live_input=True,
+        )
+
+    if fault:
+        from turnspan import _agent_stream
+
+        create = _agent_stream.create_approval_checkpoint
+
+        def incomplete(result, delivery, inputs):
+            # Damage only the run check on the correction, leaving the first
+            # and repeated destination checks in place.
+            results = result.input_guardrail_results
+            index = max(
+                i
+                for i, item in enumerate(results)
+                if item.guardrail.name == "configured"
+            )
+            if fault == "missing":
+                del results[index]
+            else:
+                results[index].output.tripwire_triggered = True
+            return create(result, delivery, inputs)
+
+        monkeypatch.setattr(_agent_stream, "create_approval_checkpoint", incomplete)
+
+    server = worker(model)
+    stream, thread, turn = await start(server)
+    async with asyncio.timeout(10):
+        outcome = TurnState.FAILED if fault else TurnState.WAITING
+        task = asyncio.create_task(run(stream, outcome))
+        await model.started.wait()
+        await server.steer(thread, turn, "Change", OWNER, message_id="one")
+        if mode == "queue":
+            model.release.set()
+        await task
+    assert checks.count(("run", "Router")) == checks.count(("run", "Specialist")) == 1
+    expected = 1 if not handoff_checks else (3 if mode == "steer" else 2)
+    assert checks.count(("agent", "Specialist")) == expected
+    assert executed == []
+    restored = worker(ScriptedModel([[assistant_message("OK")]]))
+    if fault:
+        with pytest.raises(ConflictError):
+            await restored.pending_reviews(
+                thread, turn, OWNER, summarize=lambda call: call.agent_name
+            )
+        return
+    decisions = await restored.pending_reviews(
+        thread, turn, OWNER, summarize=lambda call: call.agent_name
+    )
+    (review,) = decisions
+    assert decisions[review] == "Specialist"
+    await run(await restored.resume_approval(thread, turn, {review: True}, OWNER))
+    assert executed == ["saved"]

@@ -147,7 +147,8 @@ identity, timestamp and verified attachment IDs in the same order.
 Raise [`InvalidOperationError`](../api/turnspan/errors.md) to reject it
 before saving the message, binding attachments, replacing the active turn
 or calling the model. Use `InvalidOperationError.public("Choose a different file.")`
-to supply a safe HTTP 422 message. The callback also checks each live\ncorrection before it enters the queue. It does not run on a message retry.
+to supply a safe HTTP 422 message. The callback also checks each live
+correction before it enters the queue. It does not run on a message retry.
 
 On a retry, Turnspan converts the saved message under the current caller's
 permissions **before** replacing the old answer. For a new message, [input
@@ -242,10 +243,13 @@ can arrive before the agent starts or after it stops accepting input.
   `response.created` retracts the interrupted draft. A visitor may have
   read the text already. Use [reviewed delivery](#deliver-reviewed-text)
   to withhold drafts.
-- The SDK checks corrections before applying them. A completed local
-  exchange preserves applied input in private model history. This app
-  action adds no ChatKit message or new turn. Display its status in your
-  own UI. Send a normal message instead if it belongs in the transcript.
+- The SDK checks corrections before applying them. If a correction
+  interrupts the first request after a handoff, the SDK can repeat the
+  destination guardrails. Keep input checks free of side effects.
+- A completed local exchange preserves applied input in private model
+  history. This app action adds no ChatKit message or new turn. Display
+  its status in your own UI. Send a normal message if it belongs in
+  the transcript.
 - After an uncertain response, a pause or a worker failure, inspect the
   original queue on the server with
   `await store.live_input_queue(thread_id, turn_id, context, producer=False).inspect_recovery()`.
