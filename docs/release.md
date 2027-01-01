@@ -7,7 +7,7 @@ distribution is `turnspan`. Versions through 19 used `openai-chatkit` with a
 `+turnspan.N` suffix. The [upstream project](https://github.com/openai/chatkit-python)
 maintains its own distribution on PyPI.
 
-## Unreleased
+## Turnspan 22.0.0
 
 **Finish hosted MCP approvals before upgrading.** Turnspan now checks
 the agent, server label and destination before accepting or resuming a
