@@ -26,42 +26,50 @@ from .errors import (
 )
 from .events import ErrorEvent, ThreadStreamEvent
 from .logger import finish_request, log_failure
-from .protocol import encode_message, encode_sse, parse_request
-from .requests import ChatKitReq, NonStreamingReq, StreamingReq
+from .protocol import _request_adapter, encode_message, encode_sse, parse_request
+from .requests import ChatKitReq, StreamingReq
 from .server import Server, StreamingResult
 
 
+def _request_schema() -> dict[str, Any]:
+    """Embed the parser's finite request schemas at any route or mount point."""
+    request = _request_adapter.json_schema()
+    definitions = request.pop("$defs")
+
+    def inline(value: Any) -> Any:
+        # A reference like #/$defs/CreateThread would point to the root of
+        # the OpenAPI document, outside this operation's request body.
+        if isinstance(value, list):
+            return [inline(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        if "$ref" in value:
+            name = value["$ref"].removeprefix("#/$defs/")
+            value = {**definitions[name], **value}
+            del value["$ref"]
+        if "discriminator" in value:
+            # Each branch has a const tag. A default on the Python class
+            # does not make that tag optional when decoding a union.
+            tag = value["discriminator"]["propertyName"]
+            value = {**value, "required": [tag], "type": "object"}
+            del value["discriminator"]
+        return {key: inline(child) for key, child in value.items()}
+
+    schema = inline(request)
+    streams = {model.model_fields["type"].default for model in get_args(StreamingReq)}
+    for operation in schema["oneOf"]:
+        name = operation["properties"]["type"]["const"]
+        reply = "event stream" if name in streams else "JSON reply"
+        operation["title"] = f"{name} ({reply})"
+    return schema
+
+
 def chatkit_openapi() -> dict[str, Any]:
-    """Describe the ChatKit envelope and both reply formats for FastAPI's openapi_extra.
+    """Describe each ChatKit request and both reply formats for FastAPI's openapi_extra.
 
     This is route documentation. The adapter still reads the bounded body and
     validates operation-specific parameters after authentication.
     """
-    operations = [
-        {
-            "title": title,
-            "type": "string",
-            "enum": sorted(
-                model.model_fields["type"].default for model in get_args(group)
-            ),
-        }
-        for title, group in (
-            ("Event stream", StreamingReq),
-            ("JSON reply", NonStreamingReq),
-        )
-    ]
-    request = {
-        "type": "object",
-        "required": ["type", "params"],
-        "properties": {
-            "type": {"oneOf": operations},
-            "params": {
-                "type": "object",
-                "description": "Parameters for the selected operation.",
-            },
-            "metadata": {"type": "object"},
-        },
-    }
 
     def reply(description: str, *, success: bool = False) -> dict[str, Any]:
         schema: dict[str, Any] = {"type": "object"}
@@ -82,7 +90,7 @@ def chatkit_openapi() -> dict[str, Any]:
             "required": True,
             "content": {
                 "application/json": {
-                    "schema": request,
+                    "schema": _request_schema(),
                     "example": {"type": "threads.list", "params": {}},
                 }
             },

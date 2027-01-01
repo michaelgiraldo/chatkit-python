@@ -81,14 +81,19 @@ before retrying. A reply can be complete even when the closing write failed.
 A ChatKit endpoint takes a raw `Request` so the adapter can limit the body
 as it arrives. FastAPI cannot infer the operation or the response format
 from that signature. Add `openapi_extra=chatkit_openapi()` to the POST
-route to document the request envelope, operation names, status codes
-and `X-Request-ID`. Add authentication and app-specific errors on the route.
+route to document each operation’s parameters, status codes and `X-Request-ID`.
+Add authentication and app-specific errors on the route.
 
 In the [local demo](../quickstart.md), open `/docs` and inspect `POST /chatkit`.
 The `threads.list` example returns a JSON page. A `threads.create` request
 returns `text/event-stream`. After a stream starts, watch for an error event
-even if the HTTP status is 200. The schema groups operations by response
-format. Turnspan still validates each operation's parameters at runtime.
+even if the HTTP status is 200.
+
+Choose an operation by its `type` and response format in the request schema.
+For example, `threads.create` needs `params.input`, while `threads.list`
+accepts an empty `params` object. The schema comes from the same Pydantic
+models as the request parser. Route permissions, body limits and state
+checks still apply at runtime.
 
 The adapter sends `Cache-Control: no-store` on replies and errors. For a
 stream it also sends `X-Accel-Buffering: no` to request immediate delivery

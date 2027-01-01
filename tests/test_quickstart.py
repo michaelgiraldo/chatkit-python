@@ -3,11 +3,13 @@ import json
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
+from jsonschema import Draft202012Validator
 from pydantic import TypeAdapter
 
 from docs.examples import model_quickstart, quickstart
 from tests.helpers.provider import mock_client, responses_stream
 from tests.helpers.server import decode_event
+from turnspan.errors import InvalidRequestError
 from turnspan.events import (
     AssistantMessageContentPartTextDelta,
     ThreadCreatedEvent,
@@ -17,6 +19,7 @@ from turnspan.events import (
     ThreadStreamEvent,
 )
 from turnspan.models import AssistantMessageItem
+from turnspan.protocol import parse_request
 from turnspan.requests import ChatKitReq
 
 
@@ -34,20 +37,62 @@ def _events(body: bytes) -> list[ThreadStreamEvent]:
     ]
 
 
+def test_demo_request_schema_matches_the_chatkit_parser(tmp_path):
+    path = tmp_path / "schema.db"
+    with TestClient(quickstart.create_app(database=path)) as client:
+        operation = client.get("/openapi.json").json()["paths"]["/chatkit"]["post"]
+    body = operation["requestBody"]["content"]["application/json"]
+    schema = body["schema"]
+    Draft202012Validator.check_schema(schema)
+    assert "$ref" not in json.dumps(schema)
+    branches = {
+        variant["properties"]["type"]["const"]: variant for variant in schema["oneOf"]
+    }
+    accepted = TypeAdapter(ChatKitReq).json_schema()["discriminator"]["mapping"]
+    assert len(branches) == len(schema["oneOf"]) == len(accepted)
+    assert branches.keys() == accepted.keys()
+    assert branches["threads.create"]["title"] == "threads.create (event stream)"
+    assert branches["threads.list"]["title"] == "threads.list (JSON reply)"
+    validator = Draft202012Validator(schema)
+    for example in (
+        body["example"],
+        {"type": "threads.create", "params": {"input": _message("Hello")}},
+        {
+            "type": "attachments.create",
+            "params": {"name": "x", "mime_type": "text/plain", "size": 0},
+        },
+    ):
+        validator.validate(example)
+        parse_request(json.dumps(example))
+
+    missing_tag = _message("Hello")
+    del missing_tag["content"][0]["type"]
+    for invalid in (
+        {"params": {}},
+        {"type": "threads.list"},
+        {"type": "threads.list", "params": {"limit": 0}},
+        {"type": "threads.create", "params": {}},
+        {"type": "threads.create", "params": {"input": missing_tag}},
+        {
+            "type": "attachments.create",
+            "params": {"name": "x", "mime_type": "text/plain", "size": -1},
+        },
+        {
+            "type": "threads.add_client_tool_output",
+            "params": {"thread_id": "t", "result": {}},
+        },
+    ):
+        assert not validator.is_valid(invalid)
+        with pytest.raises(InvalidRequestError):
+            parse_request(json.dumps(invalid))
+
+
 def test_demo_documents_real_responses_without_opening_a_store(tmp_path):
     path = tmp_path / "demo.db"
     with TestClient(quickstart.create_app(database=path)) as client:
         operation = client.get("/openapi.json").json()["paths"]["/chatkit"]["post"]
         assert not path.exists()
         body = operation["requestBody"]["content"]["application/json"]
-        assert body["schema"]["required"] == ["type", "params"]
-        kinds = body["schema"]["properties"]["type"]["oneOf"]
-        groups = {kind["title"]: set(kind["enum"]) for kind in kinds}
-        streams, replies = groups["Event stream"], groups["JSON reply"]
-        assert "threads.create" in streams and "threads.list" in replies
-        assert streams.isdisjoint(replies)
-        accepted = TypeAdapter(ChatKitReq).json_schema()["discriminator"]["mapping"]
-        assert streams | replies == set(accepted)
         responses = operation["responses"]
         assert set(responses["200"]["content"]) == {
             "application/json",
