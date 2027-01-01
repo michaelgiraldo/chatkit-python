@@ -204,10 +204,16 @@ Give it a unique server label on that agent and exactly one destination
 Turnspan cannot verify a hosted approval through a custom `get_all_tools`
 implementation.
 
-Turnspan includes the label and destination in the private checkpoint
-digest. The destination must match even when rejecting a request because
-the SDK still needs to send the decision. You can rotate credentials and
-headers. Your app must preserve the authorized account and permissions.
+Turnspan includes the label, destination and approval mode in the private
+checkpoint digest. Keep the same manual or callback mode for each server.
+A manual decision can delay an automatic `on_approval_request` callback in
+the same response. Turnspan checks that destination too, even though the
+callback has no separate review ID. Completed calls need no registration.
+
+The destination must match even when rejecting a request because the SDK
+still needs to send the decision. You can rotate credentials and headers.
+Your app must preserve the authorized account, permissions and callback
+behavior.
 
 If the registration changes, Turnspan raises `ApprovalError` at
 `verify_checkpoint`. Restore the original registration and retry the

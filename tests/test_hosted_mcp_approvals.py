@@ -6,7 +6,7 @@ from typing import Literal
 from unittest.mock import Mock
 
 import pytest
-from agents import Agent, HostedMCPTool, RunConfig
+from agents import Agent, HostedMCPTool, RunConfig, function_tool
 from agents.testing import ScriptedModel, assistant_message, function_call
 
 from tests._types import RequestContext
@@ -254,3 +254,77 @@ async def test_inconsistent_hosted_origin_cannot_be_bound(tmp_path: Path, change
     with pytest.raises(ApprovalError, match="pending hosted MCP request") as error:
         inputs.binding(checkpoint.model_copy(update={"payload": json.dumps(state)}))
     assert "private-" not in str(error.value)
+
+
+async def test_deferred_hosted_callback_requires_original_route_and_mode(
+    tmp_path: Path,
+):
+    path = tmp_path / "deferred.db"
+    callback = Mock(return_value={"approve": True})
+    auto = hosted("auto")
+    auto.on_approval_request = callback
+    manual = hosted("manual")
+    first = worker(path, [auto, manual], hosted_mcp_model("auto", "manual"))
+    thread, turn = await pause(first)
+    (review,) = await first.pending_reviews(
+        thread, turn, OWNER, summarize=lambda _: "Manual"
+    )
+    decisions = {review: False}
+    moved = hosted("auto", server_url="https://example.com/moved")
+    moved.on_approval_request = callback
+    switched = hosted("manual")
+    switched.on_approval_request = callback
+    model = ScriptedModel([[assistant_message("Done")]])
+    for registrations in (
+        [manual],
+        [manual, moved],
+        [manual, hosted("auto")],
+        [auto, switched],
+    ):
+        with pytest.raises(ApprovalError):
+            await worker(path, registrations, model).approve(
+                thread, turn, decisions, OWNER
+            )
+    callback.assert_not_called()
+    restored = worker(path, [manual, auto], model)
+    await run(await restored.resume_approval(thread, turn, decisions, OWNER))
+    callback.assert_called_once()
+    assert {
+        item["approval_request_id"]: item["approve"]
+        for item in model.calls[0].input
+        if item.get("type") == "mcp_approval_response"
+    } == {"mcpr_0": True, "mcpr_1": False}
+
+
+async def test_completed_hosted_callback_can_be_retired(tmp_path: Path):
+    @function_tool(needs_approval=True)
+    async def publish() -> str:
+        return "ok"
+
+    callback = Mock(return_value={"approve": True})
+    auto = hosted("auto")
+    auto.on_approval_request = callback
+    model = hosted_mcp_model("auto")
+    model.enqueue([function_call("publish", {}, call_id="publish")])
+
+    def reopen(initial: bool):
+        return Server(
+            Agent(
+                name="Example",
+                model=model
+                if initial
+                else ScriptedModel([[assistant_message("Done")]]),
+                tools=[auto, publish] if initial else [publish],
+            ),
+            store=SQLiteThreadStore[RequestContext](tmp_path / "completed.db"),
+            run_config=RunConfig(tracing_disabled=True),
+        )
+
+    thread, turn = await pause(reopen(True))
+    callback.assert_called_once()
+    restored = reopen(False)
+    (review,) = await restored.pending_reviews(
+        thread, turn, OWNER, summarize=lambda _: "Publish"
+    )
+    await run(await restored.resume_approval(thread, turn, {review: True}, OWNER))
+    callback.assert_called_once()

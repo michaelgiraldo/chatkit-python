@@ -18,8 +18,9 @@ carry over.
 
 - Use `ToolReview.mcp_server_label` in a private `ToolReview` formatter
   to distinguish the same tool on different servers. A missing, duplicate
-  or changed destination now blocks both approval and rejection before
-  any model call. See [hosted MCP recovery](guides/tool-approvals.md#a-hosted-mcp-destination-changed).
+  or changed destination blocks both approval and rejection before
+  another model call. This includes automatic callbacks deferred by a
+  manual review. See [hosted MCP recovery](guides/tool-approvals.md#a-hosted-mcp-destination-changed).
 - Regenerate clients that consume `chatkit_openapi()`. The request schema
   now describes the parameters of all 16 ChatKit operations using the
   same models as the request parser. The browser protocol is unchanged.

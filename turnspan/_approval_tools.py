@@ -17,7 +17,26 @@ def pending_hosted_servers(state: dict[str, Any]) -> set[str]:
     """Match only outstanding requests owned by this run, including on rejection."""
     response = state.get("last_processed_response") or {}
     requests = response.get("mcp_approval_requests", [])
+    # The SDK delays callbacks until every manual interruption is resolved.
+    # These requests have no review row but still need their original route.
+    invocations = state.get("context", {}).get("tool_invocations", {})
     labels: set[str] = set()
+    for request in requests:
+        raw = request["request_item"]["raw_item"]
+        invocation = invocations.get(raw["id"], {})
+        if invocation.get("completed") is True:
+            continue
+        label = raw["server_label"]
+        tool = request["mcp_tool"]
+        if (
+            raw["type"] != "mcp_approval_request"
+            or type(label) is not str
+            or not label.strip()
+            or tool["name"] != "hosted_mcp"
+            or tool["server_label"] != label
+        ):
+            raise ApprovalError("Cannot verify a pending hosted MCP request.")
+        labels.add(label)
     for item in _interruptions(state):
         raw = item["raw_item"]
         if raw.get("type") != "mcp_approval_request":
@@ -30,34 +49,26 @@ def pending_hosted_servers(state: dict[str, Any]) -> set[str]:
             if (child := entry.get("agent_run_state")) is not None
         ):
             continue
-        label = raw["server_label"]
-        matches = [
-            entry["mcp_tool"]
-            for entry in requests
-            if entry["request_item"]["raw_item"] == raw
-        ]
         if (
-            type(label) is not str
-            or not label.strip()
-            or item.get("tool_name", raw["name"]) != raw["name"]
+            item.get("tool_name", raw["name"]) != raw["name"]
             or item["agent"]["name"] != state["current_agent"]["name"]
-            or len(matches) != 1
-            or matches[0]["name"] != "hosted_mcp"
-            or matches[0]["server_label"] != label
+            or raw["server_label"] not in labels
+            or sum(entry["request_item"]["raw_item"] == raw for entry in requests) != 1
         ):
             raise ApprovalError("Cannot verify a pending hosted MCP request.")
-        labels.add(label)
     return labels
 
 
-def hosted_destinations(owner: Agent, labels: set[str]) -> list[tuple[str, str, str]]:
+def hosted_destinations(
+    owner: Agent, labels: set[str]
+) -> list[tuple[str, str, str, bool]]:
     """Include only stable routing fields in the private checkpoint digest."""
     if type(owner).get_all_tools is not Agent.get_all_tools:
         raise ApprovalError("Hosted MCP approvals require static tool registrations.")
     destinations = []
     for label in sorted(labels):
         matches = [
-            tool.tool_config
+            tool
             for tool in owner.tools
             if isinstance(tool, HostedMCPTool)
             and tool.tool_config["server_label"] == label
@@ -66,7 +77,7 @@ def hosted_destinations(owner: Agent, labels: set[str]) -> list[tuple[str, str, 
             raise ApprovalError(
                 "A pending hosted MCP server is missing or ambiguous. Restore its original registration."
             )
-        config = matches[0]
+        config = matches[0].tool_config
         targets = [
             (key, value)
             for key in ("server_url", "tunnel_id", "connector_id")
@@ -77,7 +88,12 @@ def hosted_destinations(owner: Agent, labels: set[str]) -> list[tuple[str, str, 
         kind, target = targets[0]
         if type(target) is not str or not target.strip():
             raise ApprovalError("Invalid hosted MCP destination.")
-        destinations.append((label, kind, target))
+        destinations.append((
+            label,
+            kind,
+            target,
+            matches[0].on_approval_request is not None,
+        ))
     return destinations
 
 
