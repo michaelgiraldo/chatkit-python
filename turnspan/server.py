@@ -39,6 +39,7 @@ from ._request import (
     failure_stage,
     storage_stage,
 )
+from ._steering import steer_turn
 from ._stream import _close_after_error, _close_stream, _closing_stream
 from ._turn_execution import TurnExecution
 from ._turn_stream import pull_turn_events
@@ -90,6 +91,7 @@ from .protocol import BrowserReply, EmptyResult, to_operation
 from .requests import ChatKitReq
 from .store import (
     ApprovalReceipt,
+    LiveInputStore,
     ThreadPatch,
     ThreadStore,
     _require_approval_store,
@@ -315,6 +317,7 @@ class Server[TContext = Any]:
         stream_converter: ResponseStreamConverter | None = None,
         client_tool_continuation: Literal["local", "responses"] = "local",
         allow_cancel: bool = True,
+        live_input: bool = False,
         on_diagnostic: DiagnosticHandler | None = None,
         on_request_finished: OutcomeHandler | None = None,
         on_turn_finished: Callable[[Turn[TContext], TurnOutcome], Awaitable[None]]
@@ -349,6 +352,13 @@ class Server[TContext = Any]:
             else ResponseStreamConverter(),
             client_tool_continuation=client_tool_continuation,
         )
+        self._live_input_store: LiveInputStore[TContext] | None = None
+        if not isinstance(live_input, bool):
+            raise ConfigurationError("live_input must be a boolean.")
+        if live_input:
+            if not isinstance(store, LiveInputStore):
+                raise ConfigurationError("Live input requires a LiveInputStore.")
+            self._live_input_store = store
         self._allow_cancel = allow_cancel
         for name, callback in (
             ("on_diagnostic", on_diagnostic),
@@ -372,7 +382,7 @@ class Server[TContext = Any]:
         self._feedback = feedback
         self._transcriber = transcriber
         self._local_responses: dict[str, set[asyncio.Event]] = {}
-        self.store = store
+        self.store: ThreadStore[TContext] = store
         self._attachments = attachments
         if attachments is not None and not isinstance(store, AttachmentRecordStore):
             raise TypeError(
@@ -410,7 +420,41 @@ class Server[TContext = Any]:
             return attachment
 
     def _run_agent(self, turn: Turn[TContext]) -> AsyncIterator[_RunEvent]:
-        return self._runtime.respond(self.store, turn)
+        if self._live_input_store is None:
+            return self._runtime.respond(self.store, turn)
+        queue = self._live_input_store.live_input_queue(
+            turn.thread.id, turn.id, turn.context, producer=False
+        )
+        return self._runtime.respond(self.store, turn, queue=queue)
+
+    @scoped(Operation.STEER)
+    async def steer(
+        self,
+        thread_id: str,
+        turn_id: str,
+        text: str,
+        context: TContext,
+        *,
+        message_id: str,
+    ) -> str:
+        """Queue a text correction for this running turn without starting another.
+
+        Reuse a stable message ID for retries. The returned ID acknowledges the
+        queue write only. A tool can finish and unread input can remain pending
+        on this turn. This method does not create a ChatKit transcript item.
+        """
+        if self._live_input_store is None:
+            raise UnsupportedOperationError("Live input is disabled.")
+        with _report_operation_errors(Stage.STEER, turn_id=turn_id):
+            return await steer_turn(
+                self,
+                self._live_input_store,
+                thread_id,
+                turn_id,
+                text,
+                context,
+                message_id,
+            )
 
     async def _action_events(self, turn: Turn[TContext]) -> AsyncIterator[_RunEvent]:
         assert isinstance(turn.input, WidgetActionTurn)

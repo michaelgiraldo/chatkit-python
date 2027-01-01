@@ -149,7 +149,34 @@ class ApprovalInputs:
             if owner.name != current:
                 raise ApprovalError("Cannot verify the agent that paused this run.")
 
-        _verify_results(required, state["input_guardrail_results"])
+        # A user correction is an SDK InputItem. Each batch runs the receiving
+        # agent's checks and the run checks, even after a handoff.
+        optional: list[list[InputGuardrail]] = []
+        receiver = self.agent
+        adjacent = False
+        items = state.get("generated_items", [])
+        if any(item["type"] == "input_item" for item in items):
+            for item in items:
+                if item["type"] == "handoff_output_item":
+                    receiver = _handoff_target(receiver, item["target_agent"]["name"])
+                if item["type"] != "input_item":
+                    adjacent = False
+                    continue
+                if item["agent"]["name"] != receiver.name:
+                    raise ApprovalError(
+                        "Cannot verify the agent that received live input."
+                    )
+                extra = self.config.input_guardrails if self.config else None
+                checks = [*receiver.input_guardrails, *(extra or ())]
+                policy.append(["input", receiver.name, _check_names(checks)])
+                if adjacent:
+                    # Several messages can arrive in one batch, or a second
+                    # correction can interrupt the first before any output.
+                    optional.append(checks)
+                else:
+                    required.extend(checks)
+                adjacent = True
+        _verify_results(required, state["input_guardrail_results"], optional)
         if hosted:
             policy.append([
                 "hosted_mcp",
@@ -205,7 +232,9 @@ def _check_names(checks: Sequence[InputGuardrail]) -> list[tuple[str, bool]]:
 
 
 def _verify_results(
-    required: list[InputGuardrail], results: list[dict[str, Any]]
+    required: list[InputGuardrail],
+    results: list[dict[str, Any]],
+    optional: list[list[InputGuardrail]],
 ) -> None:
     # The SDK writes null for an unnamed check and assigns this placeholder
     # when restoring it. The binding separately records the effective name.
@@ -223,5 +252,16 @@ def _verify_results(
         ):
             raise ApprovalError("The saved input check did not pass.")
         passed[name or unnamed] += 1
-    if passed != expected:
-        raise ApprovalError("Cannot verify the saved input checks.")
+    # Optional rounds must also be complete. Never count a partial batch
+    # or relax the exact match for a run without corrections.
+    if passed == expected:
+        return
+    remaining = passed - expected
+    if expected <= passed:
+        for batch in optional:
+            names = Counter(check.name or unnamed for check in batch)
+            if names <= remaining:
+                remaining.subtract(names)
+                if not +remaining:
+                    return
+    raise ApprovalError("Cannot verify the saved input checks.")

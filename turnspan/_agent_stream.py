@@ -1,6 +1,7 @@
 """Project native SDK events into public ChatKit output and private checkpoints."""
 
 import asyncio
+from collections import Counter
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
 from contextlib import aclosing, contextmanager
 from datetime import UTC, datetime
@@ -269,18 +270,30 @@ def _reviewed_text_message(
     context: AgentContext,
     result: RunResultStreaming,
     streamed_phases: dict[str, AssistantMessagePhase],
+    inputs: ApprovalInputs | None,
 ) -> AssistantMessageItem | None:
     text = result.final_output
     if not result.is_complete or not isinstance(text, str):
         raise ConfigurationError(
             "Reviewed text delivery requires a completed string output."
         )
+    # A queued follow-up can reopen a checked answer. Only the final batch
+    # can authorize publication. Require every configured check on that answer.
+    config = inputs.config if inputs else None
+    required = [
+        *result.last_agent.output_guardrails,
+        *((config.output_guardrails if config else None) or []),
+    ]
     checks = result.output_guardrail_results
-    if not checks or not all(
-        check.agent is result.last_agent
-        and check.agent_output == text
-        and not check.output.tripwire_triggered
-        for check in checks
+    final = checks[-len(required) :]
+    if (
+        not required
+        or any(check.output.tripwire_triggered for check in checks)
+        or Counter(id(check.guardrail) for check in final) != Counter(map(id, required))
+        or any(
+            check.agent is not result.last_agent or check.agent_output != text
+            for check in final
+        )
     ):
         raise ConfigurationError(
             "Reviewed text delivery requires a passed output guardrail for the final text."
@@ -437,7 +450,9 @@ async def stream_agent_response(
                     "Reviewed text delivery cannot issue a browser tool request."
                 )
             with failure_stage(Stage.VALIDATE_POLICY):
-                message = _reviewed_text_message(context, result, reviewed_phases)
+                message = _reviewed_text_message(
+                    context, result, reviewed_phases, approval_inputs
+                )
             if message is not None:
                 yield ThreadItemDoneEvent(item=message)
             return
@@ -521,6 +536,8 @@ async def _stream_agent_response(
 
             # Handle Responses events
             event = event.data
+            for removed in output.begin_event(event):
+                yield removed
             search_events = search_progress.handle(event, context.workflow_item)
             if search_events is not None:
                 for search_event in search_events:

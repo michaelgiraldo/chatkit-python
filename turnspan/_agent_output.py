@@ -19,6 +19,7 @@ from .events import (
     GeneratedImageUpdated,
     ThreadItemAddedEvent,
     ThreadItemDoneEvent,
+    ThreadItemRemovedEvent,
     ThreadItemUpdatedEvent,
 )
 from .models import (
@@ -95,14 +96,41 @@ class _StreamedOutput:
         self._converter = converter
         self._produced_items = produced_items
         self._message_ids: dict[tuple[str, int], str] = {}
+        self._unconfirmed_messages: list[str] = []
         self._message_phases: dict[str, AssistantMessagePhase] = {}
         self._annotations: Counter[tuple[str, int]] = Counter()
         self._images: dict[tuple[str, int], GeneratedImageItem] = {}
+
+    def begin_event(
+        self, event: ResponseStreamEvent
+    ) -> tuple[ThreadItemRemovedEvent, ...]:
+        # A steer can interrupt after output_item.done but before the SDK
+        # accepts the response. Only a new response without a terminal event
+        # supersedes messages already sent to the browser.
+        if event.type in {
+            "response.completed",
+            "response.incomplete",
+            "response.failed",
+            "response.error",
+            "error",
+        }:
+            self._unconfirmed_messages.clear()
+        if event.type != "response.created":
+            return ()
+
+        stale = self._unconfirmed_messages
+        self._unconfirmed_messages = []
+        self._message_ids.clear()
+        self._message_phases.clear()
+        self._annotations.clear()
+        self._produced_items.difference_update(stale)
+        return tuple(ThreadItemRemovedEvent(item_id=item_id) for item_id in stale)
 
     def _message_id(self, item_id: str, output_index: int) -> str:
         key = (item_id, output_index)
         if key not in self._message_ids:
             self._message_ids[key] = self._context.generate_id("message")
+            self._unconfirmed_messages.append(self._message_ids[key])
         return self._message_ids[key]
 
     async def _message(
