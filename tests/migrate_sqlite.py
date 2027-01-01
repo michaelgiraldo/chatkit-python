@@ -270,6 +270,20 @@ async def replay_approval(app: Server[RequestContext], pending: Approval) -> Non
         await app.continue_approval(thread, receipt.turn_id, REVIEWER)
 
 
+def check_writer_sdks(openai: str, agents: str, agents_url: str | None) -> None:
+    client = distribution("openai")
+    assert client.version == openai and client.origin is None
+    sdk = distribution("openai-agents")
+    assert sdk.version == agents
+    origin = sdk.origin
+    if agents_url is None:
+        assert origin is None
+    else:
+        vcs = getattr(origin, "vcs_info", None)
+        assert origin and vcs and vcs.vcs == "git"
+        assert f"git+{origin.url}@{vcs.commit_id}" == agents_url
+
+
 def migration_args(description: str | None) -> argparse.Namespace:
     """Run each writer in its original environment and read with the candidate."""
     parser = argparse.ArgumentParser(description=description)
@@ -277,15 +291,13 @@ def migration_args(description: str | None) -> argparse.Namespace:
     parser.add_argument("database", type=Path)
     parser.add_argument("writer")
     parser.add_argument("--distribution")
-    parser.add_argument("--sdk", nargs=2)
+    parser.add_argument("--sdk", nargs=2, metavar=("OPENAI", "AGENTS"))
+    parser.add_argument("--agents-url")
     args = parser.parse_args()
     if args.phase == "write":
         assert args.distribution and version(args.distribution) == args.writer
         assert args.sdk
-        for pin in args.sdk:
-            name, expected = pin.split("==")
-            sdk = distribution(name)
-            assert sdk.version == expected and sdk.origin is None
+        check_writer_sdks(args.sdk[0], args.sdk[1], args.agents_url)
     return args
 
 

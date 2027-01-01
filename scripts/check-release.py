@@ -179,9 +179,10 @@ def check_consumer(
         "https://pypi.org/simple",
     ]
     readers = []
+    pins = migration.dependencies[python]
     requirements = [
         f"{package_name(migration.version)}[sqlite] @ {writer.as_uri()}",
-        *migration.dependencies[python],
+        *pins.requirements,
     ]
     for module in (
         "tests.migrate_sqlite",
@@ -202,7 +203,9 @@ def check_consumer(
                 "--distribution",
                 package_name(migration.version),
                 "--sdk",
-                *migration.dependencies[python],
+                pins.openai,
+                pins.agents,
+                *(["--agents-url", pins.agents_url] if pins.agents_url else []),
             ],
             check=True,
             cwd=consumer,
@@ -459,6 +462,10 @@ def check_release(
         )
         if sha256(wheel) != digest:
             raise ValueError("The wheel changed while it was being verified.")
+        if " @ " in locked["openai-agents"] and any(
+            row["openai-agents"] != locked["openai-agents"] for row in consumers
+        ):
+            raise ValueError("Installed Agents SDK revision differs from uv.lock.")
         notes = release_notes(
             sha,
             version,
@@ -493,6 +500,7 @@ def check_release(
             (output_dir / MANIFEST_NAME).write_text(
                 json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
             )
+            check_bundle(output_dir, sha, hosted=bool(ci_url))
         print(notes)
 
 
