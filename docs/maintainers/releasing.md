@@ -170,7 +170,7 @@ another opens them with the installed candidate.
 | Fixture | What the candidate must prove |
 | --- | --- |
 | Conversation | Check integrity and caller isolation. Retry a message with private tool history. |
-| Approvals | Restore waiting and accepted reviews in both delivery modes. Preserve a receipt when the tool is missing. Execute it once after restoration. |
+| Approvals | Check waiting and accepted reviews in both delivery modes. A Turnspan 22 call with a newly available argument preview must stay unexecuted. Preserve its receipt and verify that a known waiting batch can be rejected. |
 | Hosted MCP | Reject a changed destination before claiming a decision. Check both delivery modes and refuse checkpoints written without destination verification. |
 | Browser tools | Resume waiting and accepted callbacks with all four memory and continuation combinations. Replay each result once. |
 
