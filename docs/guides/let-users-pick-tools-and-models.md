@@ -111,6 +111,29 @@ before proceeding.
 Keep this check outside the request path. Being listed does not authorize
 a user to select a model or guarantee that it supports a particular tool.
 
+## Monitor model retirements in GitHub Actions
+
+Turnspan's **Check model retirements** workflow checks the four example
+picker IDs through 30 days from today (UTC), including the last day. It
+runs on `main` each Monday at 09:17 UTC and before staging a release draft.
+Run it manually on `main` to test the configuration. Pull requests,
+verification-only runs and manual documentation deployments skip this check.
+
+1. Set the repository Actions secret `TURNSPAN_MODEL_CATALOG_KEY` to a
+   dedicated project key restricted to reading `GET /v1/models`. Only the
+   listing step receives the key. This check makes no inference requests.
+2. Inspect the workflow summary. If the secret is unset, the run warns
+   that it skipped the check and allows the release to continue.
+3. To require a check on every release, set the repository Actions variable
+   `TURNSPAN_REQUIRE_MODEL_CHECK` to `true`. A missing key then blocks the
+   draft. Leave it unset or set it to `false` to make the key optional.
+
+With a key configured, a missing model, a shutdown within the window or
+an inconclusive result blocks the draft. Review the summary and logs, fix
+project access or update the picker, and rerun the check. The workflow
+checks one project's catalog. Run the command above with your own project
+and model IDs before deploying your app.
+
 ## Apply model and tool choices in your app
 
 1. For `threads.create` and `threads.add_user_message`, read

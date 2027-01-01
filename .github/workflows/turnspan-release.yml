@@ -119,10 +119,22 @@ jobs:
           path: ${{ runner.temp }}/turnspan-release
           if-no-files-found: error
 
+  models:
+    name: Check model retirements
+    needs: gate
+    if: needs.gate.outputs.mode == 'release'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/model-retirements.yml
+    with:
+      expected_sha: ${{ needs.gate.outputs.sha }}
+    secrets:
+      TURNSPAN_MODEL_CATALOG_KEY: ${{ secrets.TURNSPAN_MODEL_CATALOG_KEY }}
+
   draft:
     name: Stage the verified wheel and manifest
-    needs: [gate, verify]
-    if: needs.gate.outputs.mode == 'release'
+    needs: [gate, verify, models]
+    if: needs.gate.outputs.mode == 'release' && needs.models.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       actions: read
