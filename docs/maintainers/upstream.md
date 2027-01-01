@@ -14,7 +14,7 @@ check whether Turnspan can use the patch directly.
 | --- | --- | --- |
 | Browser requests, events, widgets, and templates | Transport delivery, public event projection, and typed Python widget construction. | Compare the upstream browser contract first. Adapt the parser, encoder, or widget model where that contract changed. |
 | Turns and storage | Turn ownership, durable interactions, attachment binding, and the packaged SQLite store. | Apply server changes at the affected transition. Exercise the SQLite transaction and installed consumer paths. |
-| Providers | Agents SDK execution, normalized native exchanges, provider response IDs, and stored SDK checkpoints. | Exercise replay, retry, and restored approvals against the SDK. Check the supported SDK ranges and the behavior of saved runs. |
+| Providers | Agents SDK execution, normalized native exchanges, provider response IDs, and stored SDK checkpoints. | Exercise replay, retry, and restored approvals against the SDK. Check the installed SDK source and the behavior of saved runs. |
 | Packaging and releases | Python 3.14 minimum, wheel verification on 3.14 and 3.15, optional extras, and GitHub releases. | Review relevant dependency and build changes against Turnspan's install paths. |
 
 ## Prepare an upstream contribution
@@ -52,9 +52,11 @@ before changing the guidance for affected versions.
 
 ## SDK checks
 
-Use [Agents SDK 0.30.0](https://github.com/openai/openai-agents-python/releases/tag/v0.30.0)
-with [OpenAI Python 3.77.0](https://github.com/openai/openai-python/releases/tag/v3.77.0).
-Keep these tests when comparing a candidate SDK.
+This checkout pins [Agents SDK commit `1f447a8`](https://github.com/openai/openai-agents-python/commit/1f447a8bb80038fcd9e7db494eb5b86b84a4d34b)
+and locks [OpenAI Python 3.77.0](https://github.com/openai/openai-python/releases/tag/v3.77.0).
+The Agents SDK reports `0.30.0` for both the pinned source and the earlier
+index release. [Verify the installed Git revision](../migrations/22-to-23.md#verify-the-sdk-source)
+before comparing results. Keep these checks when testing a candidate.
 
 - A [resumed handoff](https://github.com/openai/openai-agents-python/pull/6883)
   must filter earlier results from the interrupted turn. The 0.28 and 0.29
@@ -72,37 +74,36 @@ The client's agent session outcomes describe the hosted Sessions API.
 For a Turnspan request, check the [provider's HTTP attempts](../guides/troubleshoot.md#decide-whether-to-repeat-an-action),
 Turnspan's delivery outcome and the saved turn separately.
 
-### Review changes after Agents SDK 0.30.0
+### Replace the Agents SDK Git pin
 
-Keep the [next SDK release](https://github.com/openai/openai-agents-python/pull/7016)
-separate from the published minimum. A source checkout can report the same
-package version as the published wheel. Record the commit when testing one.
+Compare the candidate with the
+[changes since 0.30.0](https://github.com/openai/openai-agents-python/compare/v0.30.0...1f447a8bb80038fcd9e7db494eb5b86b84a4d34b).
+Before restoring an index requirement, confirm the release includes
+the behavior Turnspan uses. Rehearse the upgrade with the published
+Turnspan 22 wheel as the writer.
 
-- [Live steering](https://github.com/openai/openai-agents-python/pull/7024)
-  can add input after a run starts. Keep browser messages on the admission
-  path. Check ownership, persistence and retry behavior before exposing a
-  second way to submit input.
-- [Handoff restoration](https://github.com/openai/openai-agents-python/pull/7046)
-  and [ambiguous targets](https://github.com/openai/openai-agents-python/pull/7079)
-  affect stored approvals. Resume a suspended tool in a new process and
-  verify which agent receives its result.
-- [Missing hosted MCP servers](https://github.com/openai/openai-agents-python/pull/7120)
-  can stop SDK restoration. Keep the earlier Turnspan check before claiming
-  a review. Test renamed, duplicate and redirected destinations on approval
-  and rejection in `tests/test_hosted_mcp_approvals.py`.
+- [Remote queues](https://github.com/openai/openai-agents-python/pull/7024)
+  carry [corrections for a running agent](../guides/respond-to-user-message.md#correct-a-running-agent).
+  Keep the queue scoped to a single user, thread and turn. Test duplicate
+  IDs, stale producers and concurrent writes in `tests/test_live_input.py`
+  and `tests/test_sqlite_live_input.py`. A queued message may remain unread.
+- [Approval previews](https://github.com/openai/openai-agents-python/pull/7133)
+  include defaults and converted values when available. Change a default
+  after saving a review and confirm verification fails before execution.
+  Treat an unavailable preview separately from an empty argument dictionary.
+  Test both in `tests/test_approval_arguments.py`.
 - [Declared handoffs](https://github.com/openai/openai-agents-python/pull/7154)
   and [default model settings](https://github.com/openai/openai-agents-python/pull/7165)
-  affect which agent owns a restored approval. Test an agent tool nested
-  inside a handoff. Verify that [input guardrails](https://github.com/openai/openai-agents-python/pull/7155)
-  cannot change the input seen by another check.
-- [Approval previews](https://github.com/openai/openai-agents-python/pull/7133)
-  can include defaults and converted values. Before exposing them to an
-  app formatter, check restored approvals, disabled tools and missing
-  previews. Keep raw arguments and sensitive defaults out of browser events.
-- [Provider cancellation](https://github.com/openai/openai-agents-python/pull/7020)
-  can leave tool delivery uncertain. Verify the saved execution and external
-  effect before retrying. Keep [model selection](../quickstart.md#generate-model-responses)
-  explicit when an SDK changes its default.
+  affect the owner of a restored approval. Check that an ambiguous target
+  is rejected and reordered agent tools retain the original owner.
+- [Missing hosted MCP servers](https://github.com/openai/openai-agents-python/pull/7120)
+  can stop SDK restoration. Keep Turnspan's earlier destination check before
+  claiming a decision. Exercise moved and duplicate destinations in
+  `tests/test_hosted_mcp_approvals.py`.
+- [SDK guardrail isolation](https://github.com/openai/openai-agents-python/pull/7155)
+  covers converted messages. Turnspan separately isolates structured lists
+  at the start of a run. Have one check edit a nested field and verify the
+  next check sees the original in `tests/test_input_isolation.py`.
 
 ### Check a candidate SDK
 
@@ -110,12 +111,14 @@ Add SDK integration tests to `SDK_TESTS` in `scripts/check_suites.py`.
 The installed-wheel checks include that suite automatically. Keep the
 tests runnable with the wheel, its extras and the copied examples.
 
-Run the full suite on both Python versions. Change one SDK at a time to
-isolate regressions, then test the pair together.
+Run the full suite on both Python versions. Leave `AGENTS_VERSION` unset
+to retain the Git pin. Setting it selects an index release, even when the
+version string matches the checkout. Change one SDK at a time to isolate
+regressions, then test the pair together.
 
 ```sh
 for py in 3.14 3.15; do
-  make sdk-check FULL=1 TURNSPAN_PYTHON="$py" AGENTS_VERSION=0.30.0 OPENAI_VERSION=3.77.0 || exit 1
+  make sdk-check FULL=1 TURNSPAN_PYTHON="$py" OPENAI_VERSION=3.77.0 || exit 1
 done
 ```
 
@@ -157,7 +160,7 @@ Python interpreter in `release/previous.json`.
 
 | Upstream topic | When to revisit |
 | --- | --- |
-| [Cancelled server-managed calls](https://github.com/openai/openai-agents-python/pull/7020) | Before adopting the next SDK, cancel between a function call and its result. Verify that recovery cannot rerun an effect with uncertain delivery. |
+| [Cancelled server-managed calls](https://github.com/openai/openai-agents-python/pull/7020) | Cancel between a function call and its result. Verify that recovery cannot rerun an effect with uncertain delivery. |
 | [Responses token totals](https://github.com/openai/openai-agents-python/pull/7021) | Compare missing and explicit totals. Keep request counters independent of restored SDK totals. |
 | [Thread status](https://github.com/openai/chatkit-python/pull/157), [request bounds](https://github.com/openai/chatkit-python/pull/156) and [templates](https://github.com/openai/chatkit-python/pull/155) | Compare upstream decisions against Turnspan's transaction checks, cursor pagination and trusted widget exports. Repeat browser tests before changing the limits. |
 | [Filtered handoffs](https://github.com/openai/openai-agents-python/issues/6408#issuecomment-7639318101) | The SDK intentionally rejects a checkpoint with a missing completed tool result. If retention is permitted, keep the call and result together in saved history and filter each model request with `call_model_input_filter`. Test the resumed run and the next turn. |

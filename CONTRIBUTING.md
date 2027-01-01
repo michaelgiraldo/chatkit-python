@@ -48,9 +48,9 @@ and local links. Choose additional checks based on what changed.
   checks for updates and known vulnerabilities.
 - `make sdk-min-check` checks direct minimums and runs the full suite with
   all runtime extras.
-- Run `make sdk-check AGENTS_VERSION=0.30.0` to test a published Agents SDK
-  against the locked OpenAI client. Set `OPENAI_VERSION` to test a client
-  release and add `FULL=1` for the full suite. See the
+- Run `make sdk-check OPENAI_VERSION=3.77.0` to test the OpenAI client
+  with the locked Agents SDK Git revision. Leave `AGENTS_VERSION` unset
+  to keep that revision. Add `FULL=1` for the full suite. See the
   [SDK checks](docs/maintainers/upstream.md#sdk-checks).
 
 ### Wheels and browser tests
@@ -58,8 +58,8 @@ and local links. Choose additional checks based on what changed.
 - `make wheel-check` checks imports, types and extras in a wheel built
   from the working tree.
 - `make candidate-check` verifies the installed app and all wheel extras.
-  It opens [databases written by the previous release](tests/migrate_sqlite.py), resumes
-  [approvals](tests/migrate_approvals.py) and completes
+  It opens [databases written by the previous release](tests/migrate_sqlite.py),
+  checks which [approvals can resume](tests/migrate_approvals.py) and completes
   [browser callbacks](tests/migrate_callbacks.py) on Python 3.14 and 3.15.
 - Run `make browser-install` once to install Chromium. Use `make browser-check`
   to test the installed app from the working tree or `make release-check`
@@ -81,7 +81,7 @@ that also exist on GitHub.
 Add new pages to [zensical.toml](zensical.toml) and stage them before
 `make docs-check`. The [link checker](scripts/check-docs-links.py) uses the
 Git index to detect links to files missing from a commit. For breaking
-changes, update the [migration guide](docs/migrations/21-to-22.md) and
+changes, update the [migration guide](docs/migrations/22-to-23.md) and
 [changelog](docs/release.md). Follow the [release guide](docs/maintainers/releasing.md)
 to verify the exact commit and advance the published manual. Use
 `make stable-docs` to check the published manual and install link.
@@ -107,6 +107,9 @@ through [dispatch](turnspan/server.py), [admission](turnspan/_admission.py),
 
 ### Execution and recovery
 
+- **A correction misses a running agent.**
+  Check [admission](turnspan/_steering.py) and [queue storage](turnspan/_sqlite_live_input.py).
+  Test [live input](tests/test_live_input.py) and [SQLite isolation](tests/test_sqlite_live_input.py).
 - **A repeated send starts another turn.**
   Check [operation keys](turnspan/_admission.py) and [SQLite receipts](turnspan/_sqlite_execution.py).
   Test [duplicate sends](tests/test_operation_keys.py).
@@ -154,8 +157,12 @@ through [dispatch](turnspan/server.py), [admission](turnspan/_admission.py),
   Compare the [store checks](turnspan/store_checks.py) with the [implementation guide](docs/guides/custom-store.md).
   Run the [store regressions](tests/test_store.py).
 - **An approval fails after a restart.**
-  Check [checkpoints](turnspan/_agent_checkpoints.py).
-  Test [pause and resume](tests/test_agent_approvals.py) and [approval storage](tests/test_approval_store.py).
+  Check [checkpoints](turnspan/_agent_checkpoints.py) and [tool resolution](turnspan/_approval_tools.py).
+  Test [argument and owner verification](tests/test_approval_arguments.py),
+  [pause and resume](tests/test_agent_approvals.py) and [approval storage](tests/test_approval_store.py).
+- **A guardrail changes another check's input.**
+  Check [structured input isolation](turnspan/agents.py) and the
+  [nested tool regression](tests/test_input_isolation.py).
 - **A file cannot be attached or deleted.**
   Check [attachment services](turnspan/attachments.py) and the [server](turnspan/server.py).
   Test [capabilities](tests/test_attachment_capabilities.py) and [media](tests/test_server_media.py).

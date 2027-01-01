@@ -7,6 +7,36 @@ distribution is `turnspan`. Versions through 19 used `openai-chatkit` with a
 `+turnspan.N` suffix. The [upstream project](https://github.com/openai/chatkit-python)
 maintains its own distribution on PyPI.
 
+## Unreleased
+
+**Finish local function approvals before switching workers.** SQLite
+upgrades to schema 5 on open. [Upgrade from Turnspan 22](migrations/22-to-23.md)
+covers outstanding reviews, custom stores and the
+[Agents SDK Git revision](https://github.com/openai/openai-agents-python/commit/1f447a8bb80038fcd9e7db494eb5b86b84a4d34b).
+The published 0.30.0 wheel lacks the required changes. Python 3.14 remains
+the minimum.
+
+- [Show effective arguments](guides/tool-approvals.md#show-safe-summaries)
+  with `ToolReview.effective_arguments`. Turnspan checks available defaults
+  and converted values again before resuming an approved local function.
+- Declare custom handoff destinations in `Handoff.target_agents`. Restoring
+  an approval checks the saved owner without running the routing callback
+  again. Missing or ambiguous destinations block recovery.
+- [Input guardrails](guides/respond-to-user-message.md#prepare-new-messages-before-saving-them)
+  on the starting agent and run configuration each receive a private copy of
+  structured input. Use `isolate_input_guardrail` for a nested agent tool
+  that builds structured input.
+- [Correct a running agent](guides/respond-to-user-message.md#correct-a-running-agent)
+  with `Server.steer` after enabling `live_input`. The queue belongs to
+  one turn. A successful write does not guarantee the agent read it.
+- [Check model retirements](guides/let-users-pick-tools-and-models.md#monitor-model-retirements-in-github-actions)
+  weekly and before staging a release. With a project key configured,
+  a missing model, a shutdown within 30 days or an inconclusive check
+  blocks the draft.
+- [Verify reproducible wheels](maintainers/releasing.md#reproduce-the-wheel)
+  with `uv_build==0.14.0`. Verification requires identical wheel bytes from
+  the source distribution and a separate build directly from source.
+
 ## Turnspan 22.0.0
 
 **Finish hosted MCP approvals before upgrading.** Turnspan now checks
