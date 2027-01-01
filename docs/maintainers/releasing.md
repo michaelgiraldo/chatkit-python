@@ -69,6 +69,22 @@ submitting and waits for that event before returning. Use `start_message`
 when the check needs an active stream, such as stopping or superseding a
 turn.
 
+### Reproduce the wheel
+
+`make wheel-check`, `make candidate-check` and `make release-check` build
+the wheel twice with the `uv_build` version pinned in `pyproject.toml`.
+The first build uses the source distribution. The second builds directly
+from a fresh copy of the package inputs with different file timestamps,
+time zone and, on Unix, file creation permissions. A SHA-256 mismatch
+stops verification before installation. Only the first wheel goes on to
+consumer tests and publication.
+
+For a release built with `uv_build`, check out its exact commit in a clean
+directory, run `make build` and compare the SHA-256 of the wheel in
+`dist/` with `wheel.sha256` in the published `turnspan-release.json`.
+If they differ, check the source bytes and pinned backend version before
+comparing the ZIP contents and metadata.
+
 ### Review the Python API
 
 The checker reads source declarations from the previous verified wheel
@@ -182,11 +198,15 @@ to the merge commit’s first parent selects a release. The workflow checks
 the latest eligible CI run and requires the exact commit at the tip of
 `main`. A PR run cannot authorize a release.
 
-The read-only job builds one wheel, tests both Python versions, exercises
-Chromium, renders the proposed manual and uploads the wheel, generated
-notes and `turnspan-release.json`. The manifest records the commit, CI URL,
-wheel and notes digests, SDK versions and browser result. The write jobs
-download that artifact by ID and check the manifest digest separately.
+The read-only job [reproduces the wheel](#reproduce-the-wheel), tests
+both Python versions, exercises Chromium, renders the proposed manual and
+uploads the wheel, generated notes and `turnspan-release.json`. The manifest
+records the commit, CI URL, wheel and notes digests, SDK versions and browser
+result. The write jobs download that artifact by ID and check the manifest
+digest separately.
+When configured, the release workflow also checks for
+[model retirements](../guides/let-users-pick-tools-and-models.md#monitor-model-retirements-in-github-actions)
+before staging the draft.
 
 ## Publish the verified wheel
 

@@ -236,35 +236,93 @@ def check_consumer(
     return json.loads((consumer / "consumer-versions.json").read_text(encoding="utf-8"))
 
 
-def build_wheel(source: Path, build_dir: Path, version: str) -> Path:
-    # Build from the sdist so a previous checkout’s build/lib cannot leak into the wheel.
+REBUILD_EPOCH = 946684800  # 2000-01-01 UTC
+
+
+def _build_once(
+    source: Path, build_dir: Path, version: str, *, rebuild: bool = False
+) -> Path:
+    # The release comes from the sdist. Independently build straight from source
+    # with different ZIP inputs so two builds in the same second still test drift.
+    env = os.environ.copy()
+    if rebuild:
+        env.update(
+            TZ="Pacific/Honolulu",
+            PYTHONHASHSEED="1",
+            SOURCE_DATE_EPOCH=str(REBUILD_EPOCH),
+        )
     subprocess.run(
         [
             "uv",
             "--no-config",
             "build",
+            *(["--wheel"] if rebuild else []),
             "--default-index",
             "https://pypi.org/simple",
             "--out-dir",
             str(build_dir),
         ],
         cwd=source,
+        env=env,
+        umask=0o077 if rebuild and os.name == "posix" else -1,
         check=True,
         stdout=sys.stderr,
     )
     wheels = list(build_dir.glob("*.whl"))
     if len(wheels) != 1 or wheels[0].name != wheel_name(version):
         raise ValueError(f"Expected one wheel named {wheel_name(version)}.")
-    with ZipFile(wheels[0]) as wheel:
-        shipped = {name for name in wheel.namelist() if ".dist-info/" not in name}
+    return wheels[0]
+
+
+def _check_wheel_files(source: Path, wheel: Path, version: str) -> set[str]:
     expected = {
         path.relative_to(source).as_posix()
-        for path in (source / "turnspan").rglob("*")
-        if path.suffix == ".py" or path.name == "py.typed"
-    }
-    if shipped != expected:
-        raise ValueError(f"Wheel source mismatch: {sorted(shipped ^ expected)}")
-    return wheels[0]
+        for path in (source / "turnspan").rglob("*.py")
+    } | {"turnspan/py.typed"}
+    with ZipFile(wheel) as archive:
+        names = archive.namelist()
+        if len(names) != len(set(names)):
+            raise ValueError("Duplicate file in wheel.")
+        shipped = {
+            entry.filename
+            for entry in archive.infolist()
+            if not entry.is_dir()
+            and not entry.filename.startswith(f"turnspan-{version}.dist-info/")
+        }
+        if shipped != expected:
+            raise ValueError(f"Wheel source mismatch: {sorted(shipped ^ expected)}")
+        for name in expected:
+            if archive.read(name) != (source / name).read_bytes():
+                raise ValueError(f"Wheel contents differ from source: {name}")
+        for name in ("LICENSE", "NOTICE"):
+            path = f"turnspan-{version}.dist-info/licenses/{name}"
+            if path not in names or archive.read(path) != (source / name).read_bytes():
+                raise ValueError(f"Missing or incorrect wheel {name}.")
+    return expected
+
+
+def build_wheel(source: Path, build_dir: Path, version: str) -> Path:
+    wheel = _build_once(source, build_dir, version)
+    expected = _check_wheel_files(source, wheel, version)
+    with tempfile.TemporaryDirectory(prefix="turnspan-rebuild-") as directory:
+        scratch = Path(directory)
+        checkout = scratch / "source"
+        for name in expected | {"pyproject.toml", "README.md", "LICENSE", "NOTICE"}:
+            target = checkout / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source / name, target)
+            os.utime(target, (REBUILD_EPOCH, REBUILD_EPOCH))
+        rebuilt = _build_once(checkout, scratch / "dist", version, rebuild=True)
+        first, second = sha256(wheel), sha256(rebuilt)
+        if first != second:
+            raise ValueError(
+                f"Wheel is not reproducible. SHA-256 from sdist {first}, from source {second}."
+            )
+        print(
+            f"Reproduced {wheel.name} from source and sdist (SHA-256 {first}).",
+            file=sys.stderr,
+        )
+    return wheel
 
 
 def check_wheel_imports(source: Path, wheel: Path) -> None:
@@ -482,7 +540,7 @@ Source commit [`{sha}`]({GITHUB_REPO}/commit/{sha}).
 ## Verification
 
 - {verification}
-- Verified wheel SHA-256 `{digest}`.
+- Verified wheel SHA-256 `{digest}`. Builds from the source distribution and the checkout matched byte for byte.
 - The Turnspan lockfile selects OpenAI Python `{locked["openai"]}` and Agents SDK `{locked["openai-agents"]}`.
 
 Both Python environments installed the same wheel and tested FastAPI routes,
