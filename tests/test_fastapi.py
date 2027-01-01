@@ -1,6 +1,8 @@
 import asyncio
+import gc
 import json
 import logging
+import weakref
 from collections.abc import Iterator
 from datetime import timedelta
 from typing import Annotated
@@ -107,6 +109,34 @@ def test_annotated_owner_dependency_runs_before_chatkit_parses_the_body():
             result = client.post("/chatkit", json=example)
             assert result.status_code == 200
             assert result.json()["data"] == []
+
+
+def test_chatkit_route_releases_discarded_app_and_owner_override():
+    def serve():
+        app = FastAPI()
+
+        async def owner() -> str:
+            return DEFAULT_CONTEXT.user_id
+
+        app.dependency_overrides[_current_user_id] = owner
+        with make_server() as server:
+
+            @app.post("/chatkit", openapi_extra=chatkit_openapi())
+            async def chatkit(request: Request, user_id: UserId) -> Response:
+                return await process_request(
+                    server, request, RequestContext(user_id=user_id)
+                )
+
+            with TestClient(app) as client:
+                body = {"type": "threads.list", "params": {}}
+                assert client.post("/chatkit", json=body).status_code == 200
+
+        return weakref.ref(app), weakref.ref(owner)
+
+    app, override = serve()
+    gc.collect()
+    assert override() is None
+    assert app() is None
 
 
 type Scopes = list[str]
