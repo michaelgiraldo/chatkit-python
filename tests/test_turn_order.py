@@ -105,7 +105,7 @@ async def test_retry_after_overlapping_preparation(
         ]
 
     with closing(sqlite3.connect(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (4,)
+        assert db.execute("PRAGMA user_version").fetchone() == (5,)
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
         db.execute("VACUUM")
     before = await transcript()

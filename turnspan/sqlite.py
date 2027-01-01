@@ -15,10 +15,11 @@ from types import CoroutineType, MappingProxyType
 from typing import Any, Concatenate, Protocol, cast
 from uuid import uuid4
 
+from agents.run_input_queue import RemoteRunInputQueue
 from anyio import CancelScope
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
-from turnspan import _sqlite_execution, _sqlite_retry
+from turnspan import _sqlite_execution, _sqlite_live_input, _sqlite_retry
 from turnspan._tasks import settle_task, wait_for_task
 from turnspan.attachments import (
     AttachmentRecord,
@@ -64,6 +65,7 @@ from turnspan.store import (
     ApprovalThreadStore,
     ClientToolCallbackStatus,
     ClientToolThreadStore,
+    LiveInputStore,
     PendingTurnItem,
     RetryTarget,
     ThreadPatch,
@@ -165,7 +167,7 @@ def _on_worker[TStore: SQLiteThreadStore[Any], **P, T](
 _ATTACHMENT_RECORD = TypeAdapter[AttachmentRecord](AttachmentRecord)
 _APPROVAL_DECISIONS = TypeAdapter(dict[str, bool])
 _MODEL_ITEMS = TypeAdapter(list[dict[str, JsonValue]])
-_SCHEMA_VERSION = 4
+_SCHEMA_VERSION = 5
 # Bound the extra pagination lookahead row to a SQLite signed integer.
 _SQLITE_MAX_INTEGER = 2**63 - 1
 
@@ -173,6 +175,7 @@ _SQLITE_MAX_INTEGER = 2**63 - 1
 class SQLiteThreadStore[TContext: UserContext](
     ClientToolThreadStore[TContext],
     ApprovalThreadStore[TContext],
+    LiveInputStore[TContext],
     AttachmentRecordStore[TContext],
 ):
     """A durable local store with a database transaction per write."""
@@ -204,7 +207,7 @@ class SQLiteThreadStore[TContext: UserContext](
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             if version == _SCHEMA_VERSION:
                 return
-            if version not in (0, 1, 2, 3):
+            if version not in (0, 1, 2, 3, 4):
                 raise ConfigurationError(
                     f"Unsupported Turnspan SQLite schema version {version}."
                 )
@@ -215,9 +218,11 @@ class SQLiteThreadStore[TContext: UserContext](
                 self._create_memory_schema(conn)
             if version < 3:
                 self._migrate_transcript(conn)
-            _sqlite_execution.create_schema(conn)
-            _sqlite_retry.create_schema(conn)
-            _sqlite_execution.create_requests_schema(conn)
+            if version < 4:
+                _sqlite_execution.create_schema(conn)
+                _sqlite_retry.create_schema(conn)
+                _sqlite_execution.create_requests_schema(conn)
+            _sqlite_live_input.create_schema(conn)
             conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
 
     @staticmethod
@@ -808,6 +813,36 @@ class SQLiteThreadStore[TContext: UserContext](
                     WHERE thread_id=? AND user_id=? AND turn_id=?""",
                     scope,
                 )
+
+    def live_input_queue(
+        self, thread_id: str, turn_id: str, context: TContext, *, producer: bool
+    ) -> RemoteRunInputQueue:
+        """Return a fresh handle for one authorized owner, thread and turn."""
+        return _sqlite_live_input.LiveInputQueue(
+            self, (thread_id, context.user_id, turn_id), producer=producer
+        )
+
+    @_on_worker
+    def _live_input_transaction[T](
+        self,
+        scope: tuple[str, str, str],
+        operation: Callable[[sqlite3.Connection], T],
+        *,
+        producer: bool,
+        write: bool,
+    ) -> T:
+        with closing(self._create_connection()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            if producer:
+                # The SDK can acknowledge a duplicate from a read alone.
+                # Recheck ownership under the write lock before every patch.
+                require_active_thread(self._load_thread(conn, *scope[:2]))
+                self._require_running_turn(conn, *scope)
+            elif self._load_turn(conn, *scope) is None:
+                # An old consumer can settle its queue after supersession,
+                # but deletion must permanently remove the associated data.
+                raise NotFoundError("Turn not found")
+            return operation(conn)
 
     @_on_worker
     def reserve_effect(
