@@ -1,0 +1,13 @@
+name: Set up artwork export
+description: Make the README and social card export tests mandatory on Ubuntu.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        if ! command -v rsvg-convert >/dev/null || ! command -v magick >/dev/null; then
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends librsvg2-bin imagemagick-7.q16
+        fi
+        rsvg-convert --version
+        magick -version

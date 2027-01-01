@@ -26,6 +26,9 @@ The name and purpose should still make sense with images disabled.
 
 From the repository root, use Python 3.14 or later with librsvg’s
 `rsvg-convert` and ImageMagick 7’s `magick` on your path.
+On Ubuntu 26.04, install `librsvg2-bin` and `imagemagick-7.q16`.
+Both CI jobs check these tools before running the tests. Locally, pytest
+skips the export test if either command is missing.
 
 ```sh
 python scripts/build-brand.py
