@@ -113,26 +113,46 @@ a user to select a model or guarantee that it supports a particular tool.
 
 ## Monitor model retirements in GitHub Actions
 
-Turnspan's **Check model retirements** workflow checks the four example
-picker IDs through 30 days from today (UTC), including the last day. It
-runs on `main` each Monday at 09:17 UTC and before staging a release draft.
-Run it manually on `main` to test the configuration. Pull requests,
-verification-only runs and manual documentation deployments skip this check.
+Turnspan’s **Check model retirements** workflow looks 30 days ahead
+(including the last day, UTC) for the four example picker IDs. It runs
+on `main` each Monday at 09:17 UTC, on manual dispatch and when changes
+to the picker guide, monitor, package metadata or lockfile land on `main`.
+Pull requests never run this job. Releases proceed independently.
 
-1. Set the repository Actions secret `TURNSPAN_MODEL_CATALOG_KEY` to a
-   dedicated project key restricted to reading `GET /v1/models`. Only the
-   listing step receives the key. This check makes no inference requests.
-2. Inspect the workflow summary. If the secret is unset, the run warns
-   that it skipped the check and allows the release to continue.
-3. To require a check on every release, set the repository Actions variable
-   `TURNSPAN_REQUIRE_MODEL_CHECK` to `true`. A missing key then blocks the
-   draft. Leave it unset or set it to `false` to make the key optional.
+The job exchanges its GitHub identity for a short-lived OpenAI token and
+reads `GET /v1/models`. It makes no inference requests. The catalog reflects
+one project’s access. Check your own project before deploying an app.
 
-With a key configured, a missing model, a shutdown within the window or
-an inconclusive result blocks the draft. Review the summary and logs, fix
-project access or update the picker, and rerun the check. The workflow
-checks one project's catalog. Run the command above with your own project
-and model IDs before deploying your app.
+### Configure the monitor
+
+1. Follow the [OpenAI federation guide for GitHub Actions](https://developers.openai.com/api/docs/guides/workload-identity-federation/github-actions).
+   Use `https://token.actions.githubusercontent.com` as the issuer and
+   a dedicated audience. Map a dedicated project service account with
+   **Restricted** permissions. Set **List models** to **Read** and leave
+   all other controls at **None**.
+2. Require exact matches on the [GitHub claims](https://docs.github.com/en/actions/reference/security/oidc)
+   `repository_id` and `repository_owner_id`, `ref` equal to `refs/heads/main`
+   and `workflow_ref` equal to
+   `michaelgiraldo/chatkit-python/.github/workflows/model-retirements.yml@refs/heads/main`.
+   Review the mapping before renaming or transferring the repository.
+3. Set the repository’s Actions **variables** `TURNSPAN_OPENAI_IDENTITY_PROVIDER_ID`,
+   `TURNSPAN_OPENAI_SERVICE_ACCOUNT_ID` and `TURNSPAN_OPENAI_OIDC_AUDIENCE`
+   to the provider ID, service account ID and exact audience. No OpenAI
+   API key is needed in GitHub.
+4. Run **Check model retirements** on `main` and read the job summary.
+   A successful job can still contain an advisory warning.
+
+| Summary | What to check |
+| --- | --- |
+| Passed | All four IDs were listed with no announced shutdown in the window. |
+| Unavailable or scheduled to shut down | Check project access and the listed dates before replacing a picker option. |
+| Inconclusive | Check the identity mapping, catalog permissions, API availability and shutdown metadata. |
+| Skipped | Check the three Actions variables. The job made no catalog request. |
+
+A revision mismatch stops the monitor before it requests credentials.
+The workflow uses `--github-actions` to distinguish a completed finding
+(exit `3`) from a script failure. The local commands above keep their
+usual exit codes.
 
 ## Apply model and tool choices in your app
 

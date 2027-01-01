@@ -30,9 +30,9 @@ the minimum.
   with `Server.steer` after enabling `live_input`. The queue belongs to
   one turn. A successful write does not guarantee the agent read it.
 - [Check model retirements](guides/let-users-pick-tools-and-models.md#monitor-model-retirements-in-github-actions)
-  weekly and before staging a release. With a project key configured,
-  a missing model, a shutdown within 30 days or an inconclusive check
-  blocks the draft.
+  weekly and on relevant changes to `main`. GitHub Actions uses short-lived
+  OpenAI credentials to warn about missing models and shutdowns within
+  30 days. These warnings never block releases.
 - [Verify reproducible wheels](maintainers/releasing.md#reproduce-the-wheel)
   with `uv_build==0.14.0`. Verification requires identical wheel bytes from
   the source distribution and a separate build directly from source.

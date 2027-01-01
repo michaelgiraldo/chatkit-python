@@ -206,9 +206,10 @@ uploads the wheel, generated notes and `turnspan-release.json`. The manifest
 records the commit, CI URL, wheel and notes digests, SDK versions and browser
 result. The write jobs download that artifact by ID and check the manifest
 digest separately.
-When configured, the release workflow also checks for
-[model retirements](../guides/let-users-pick-tools-and-models.md#monitor-model-retirements-in-github-actions)
-before staging the draft.
+
+A separate [model retirement check](../guides/let-users-pick-tools-and-models.md#monitor-model-retirements-in-github-actions)
+runs when a version bump lands on `main`. Review its summary for warnings
+about the example picker. It has no role in staging or publishing a release.
 
 ## Publish the verified wheel
 
