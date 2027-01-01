@@ -67,7 +67,9 @@ consecutive messages. ChatKit can render the reply while the input still
 ignores Enter. The helper listens for `chatkit.response.end` before
 submitting and waits for that event before returning. Use `start_message`
 when the check needs an active stream, such as stopping or superseding a
-turn.
+turn. The live input check waits for a visible draft, sends a correction
+through a second server and verifies that only the replacement survives
+a browser reload.
 
 ### Reproduce the wheel
 

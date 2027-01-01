@@ -238,7 +238,10 @@ can arrive before the agent starts or after it stops accepting input.
 - A returned ID confirms queuing. The SDK may interrupt a safe model
   request, wait for an answer or defer input. An interrupted call can still
   cost money. Tools can finish and streamed output can already be visible.
-  Use [reviewed delivery](#deliver-reviewed-text) to withhold drafts.
+  For providers emitting standard Responses events, a replacement
+  `response.created` retracts the interrupted draft. A visitor may have
+  read the text already. Use [reviewed delivery](#deliver-reviewed-text)
+  to withhold drafts.
 - The SDK checks corrections before applying them. A completed local
   exchange preserves applied input in private model history. This app
   action adds no ChatKit message or new turn. Display its status in your
