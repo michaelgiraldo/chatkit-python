@@ -1,6 +1,6 @@
 [project]
 name = "turnspan"
-version = "22.0.0"
+version = "23.0.0"
 description = "A Python server for apps built with OpenAI ChatKit."
 readme = "README.md"
 license-files = ["LICENSE", "NOTICE"]

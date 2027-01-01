@@ -7,14 +7,19 @@ distribution is `turnspan`. Versions through 19 used `openai-chatkit` with a
 `+turnspan.N` suffix. The [upstream project](https://github.com/openai/chatkit-python)
 maintains its own distribution on PyPI.
 
-## Unreleased
+## Turnspan 23.0.0
 
-**Finish local function approvals before switching workers.** SQLite
-upgrades to schema 5 on open. [Upgrade from Turnspan 22](migrations/22-to-23.md)
-covers outstanding reviews, custom stores and the
-[Agents SDK Git revision](https://github.com/openai/openai-agents-python/commit/1f447a8bb80038fcd9e7db494eb5b86b84a4d34b).
-The published 0.30.0 wheel lacks the required changes. Python 3.14 remains
-the minimum.
+**Before upgrading from Turnspan 22**, finish waiting and accepted local
+function approvals on the original workers. Back up SQLite before opening
+the database with Turnspan 23. Opening it upgrades the schema to 5 even
+when live input is off. Turnspan 22 cannot reopen the upgraded database.
+Follow the [migration guide](migrations/22-to-23.md) for custom stores and
+how to switch workers together.
+
+**Installation requires Python 3.14 or later and Git access to GitHub.**
+The Turnspan wheel depends on [Agents SDK commit `1f447a8`](https://github.com/openai/openai-agents-python/commit/1f447a8bb80038fcd9e7db494eb5b86b84a4d34b).
+The published `0.30.0` package lacks the required changes. Remove any
+override that forces the index package and regenerate the app lockfile.
 
 - [Show effective arguments](guides/tool-approvals.md#show-safe-summaries)
   with `ToolReview.effective_arguments`. Turnspan checks available defaults
@@ -27,8 +32,9 @@ the minimum.
   structured input. Use `isolate_input_guardrail` for a nested agent tool
   that builds structured input.
 - [Correct a running agent](guides/respond-to-user-message.md#correct-a-running-agent)
-  with `Server.steer` after enabling `live_input`. The queue belongs to
-  one turn. A successful write does not guarantee the agent read it.
+  with `Server.steer` after enabling `live_input`. SQLite includes the queue.
+  Custom stores can implement `LiveInputStore`. A successful write confirms
+  queuing. An agent can finish before reading the correction.
 - [Check model retirements](guides/let-users-pick-tools-and-models.md#monitor-model-retirements-in-github-actions)
   weekly and on relevant changes to `main`. GitHub Actions uses short-lived
   OpenAI credentials to warn about missing models and shutdowns within
