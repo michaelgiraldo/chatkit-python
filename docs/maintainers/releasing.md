@@ -210,9 +210,20 @@ records the commit, CI URL, wheel and notes digests, SDK versions and browser
 result. The write jobs download that artifact by ID and check the manifest
 digest separately.
 
-A separate [model retirement check](../guides/let-users-pick-tools-and-models.md#monitor-model-retirements-in-github-actions)
-runs when a version bump lands on `main`. Review its summary for warnings
-about the example picker. It has no role in staging or publishing a release.
+The [model retirement check](../guides/let-users-pick-tools-and-models.md#monitor-model-retirements-in-github-actions)
+runs when a version bump lands on `main`. Review the summary for warnings
+even if the job passes. Monitoring never blocks staging or publication.
+
+A separate job restricted to `main` maintains the [public picker issue](../guides/let-users-pick-tools-and-models.md#follow-the-picker-issue).
+It uses a temporary `GITHUB_TOKEN` with `contents: read` and `issues: write`
+and has no OpenAI access. Leave the bot’s HTML markers intact. It preserves
+comments and any notes outside those markers.
+
+If the issue job warns, check for an existing issue before retrying.
+A timed-out write may have succeeded. Start a new **Check model retirements**
+run on the latest `main`. The job checks open and closed issues before
+writing and skips stale commits. If it finds duplicate or damaged markers,
+it warns instead of choosing an issue to edit.
 
 ## Publish the verified wheel
 

@@ -135,6 +135,31 @@ def test_monitor_tracks_exactly_the_documented_model_picker():
     workflow = (root / ".github/workflows/model-retirements.yml").read_text()
     guide = (root / "docs/guides/let-users-pick-tools-and-models.md").read_text()
     picker = re.findall(r'id: "(gpt-[\w.-]+)"', guide)
-    command = workflow.split("docs/examples/check_models.py", 1)[1]
-    assert picker and re.findall(r"gpt-[\w.-]+", command) == picker
-    assert '--require-active-through "$THROUGH"' in command
+    models = workflow.split("PICKER_MODELS: ", 1)[1].splitlines()[0]
+    assert picker and models.split() == picker
+    assert 'read -r -a models <<< "$PICKER_MODELS"' in workflow
+    assert '--require-active-through "$THROUGH"' in workflow
+    assert '"${models[@]}"' in workflow
+
+
+def test_issue_job_only_receives_completed_checks_without_openai_access():
+    workflow = (
+        Path(__file__).resolve().parents[1] / ".github/workflows/model-retirements.yml"
+    ).read_text()
+    check, issue = workflow.split("\n  issue:\n")
+    assert "group: turnspan-model-monitor" in check
+    assert "cancel-in-progress: false" in check
+    assert "- scripts/model_issue.py" in check
+    assert "issues: write" not in check and "GH_TOKEN" not in check
+    assert "catalog: ${{ steps.catalog.outputs.catalog }}" in check
+    assert 'echo "status=$status" >> "$GITHUB_OUTPUT"' in check
+    assert "needs: check" in issue
+    assert "github.ref == 'refs/heads/main'" in issue
+    assert "needs.check.outputs.catalog != ''" in issue
+    assert "needs.check.outputs.status == '0'" in issue
+    assert "needs.check.outputs.status == '3'" in issue
+    assert "issues: write" in issue and "contents: read" in issue
+    assert "GH_TOKEN: ${{ github.token }}" in issue
+    assert "persist-credentials: false" in issue
+    assert "OPENAI" not in issue and "id-token" not in issue
+    assert "python3 -I scripts/model_issue.py" in issue

@@ -7,6 +7,13 @@ distribution is `turnspan`. Versions through 19 used `openai-chatkit` with a
 `+turnspan.N` suffix. The [upstream project](https://github.com/openai/chatkit-python)
 maintains its own distribution on PyPI.
 
+## Unreleased
+
+- The [model monitor](guides/let-users-pick-tools-and-models.md#follow-the-picker-issue)
+  now tracks missing example models and upcoming shutdowns in one GitHub
+  issue. It closes the issue after a complete, healthy check and reopens
+  it if a problem returns. Monitoring remains advisory.
+
 ## Turnspan 23.0.0
 
 **Before upgrading from Turnspan 22**, finish waiting and accepted local

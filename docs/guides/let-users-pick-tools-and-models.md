@@ -113,15 +113,29 @@ a user to select a model or guarantee that it supports a particular tool.
 
 ## Monitor model retirements in GitHub Actions
 
-Turnspan’s **Check model retirements** workflow looks 30 days ahead
-(including the last day, UTC) for the four example picker IDs. It runs
-on `main` each Monday at 09:17 UTC, on manual dispatch and when changes
-to the picker guide, monitor, package metadata or lockfile land on `main`.
-Pull requests never run this job. Releases proceed independently.
+The [Check model retirements workflow](https://github.com/michaelgiraldo/chatkit-python/actions/workflows/model-retirements.yml)
+looks 30 days ahead (including the last day, UTC) for the four example
+picker IDs. It runs on `main` each Monday at 09:17 UTC, on manual dispatch
+and when changes to the picker guide, monitor, package metadata or
+lockfile land on `main`.
+Pull requests never run the workflow. Releases proceed independently.
 
-The job exchanges its GitHub identity for a short-lived OpenAI token and
-reads `GET /v1/models`. It makes no inference requests. The catalog reflects
+The catalog job exchanges its GitHub identity for a short-lived OpenAI token
+and reads `GET /v1/models`. It makes no inference requests. The catalog reflects
 one project’s access. Check your own project before deploying an app.
+
+### Follow the picker issue
+
+If a completed check finds a missing ID or a shutdown within the window,
+the bot opens one public issue, **Review model availability for the
+example picker**. The report lists affected IDs and announced shutdown
+dates and links to the run that found the change. An absent ID can
+reflect the project’s permissions. Verify access before changing the picker.
+
+The bot updates the report only when findings change. A complete check
+with no findings closes the issue. If a problem returns, the bot reopens
+the same issue. Skipped or inconclusive checks leave it untouched.
+The workflow never replaces a model.
 
 ### Configure the monitor
 
