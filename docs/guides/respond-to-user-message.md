@@ -159,6 +159,24 @@ text. Set `@input_guardrail(run_in_parallel=False)` to wait for the check
 before the first model call. The submitted message is already in the thread.
 A failed run does not advance completed model history.
 
+Turnspan gives each input check on the starting agent and `RunConfig` a
+private copy of the structured messages. One check can redact text for its
+own analysis without hiding that text from another check. The SDK isolates
+handoff history and converted live messages. Checks still share application
+context. Keep shared state read-only.
+
+A nested `Agent.as_tool` can start its own run with a custom input builder.
+For structured lists, wrap its own checks before creating the tool, including
+any checks in its private `RunConfig`.
+
+```python
+from turnspan.agents import isolate_input_guardrail
+
+child.input_guardrails = [
+    isolate_input_guardrail(check) for check in child.input_guardrails
+]
+```
+
 A tool that requires [human approval](tool-approvals.md) can pause only
 after its required input checks succeed. A review cannot override an
 unfinished check.

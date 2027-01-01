@@ -20,6 +20,7 @@ SDK_TESTS = (
     "tests/test_failure_stages.py",
     "tests/test_guarded_approvals.py",
     "tests/test_hosted_mcp_approvals.py",
+    "tests/test_input_isolation.py",
     "tests/test_model_catalog.py",
     "tests/test_model_handoffs.py",
     "tests/test_native_completion.py",

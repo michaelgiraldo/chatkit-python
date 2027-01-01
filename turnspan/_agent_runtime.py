@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing, nullcontext
+from copy import copy
 from dataclasses import KW_ONLY, dataclass, field, replace
 from threading import TIMEOUT_MAX
 from typing import (
@@ -33,7 +34,7 @@ from ._openai_continuation import (
 from ._request import current_request, failure_stage
 from ._run_policy import ExecutionHooks, RunPolicy, validate_reviewed_text
 from .agent_input import InputConverter
-from .agents import AgentContext, ResponseStreamConverter
+from .agents import AgentContext, ResponseStreamConverter, isolate_input_guardrail
 from .diagnostics import Stage
 from .errors import ConfigurationError, InvalidOperationError
 from .events import ThreadItemAddedEvent, ThreadItemDoneEvent
@@ -116,6 +117,10 @@ class _AgentRuntime[TContext]:
         # Snapshot the top level so a caller can reuse its RunConfig for
         # another SDK run without attaching that run's input queue to this server.
         config = replace(self.run_config) if self.run_config else RunConfig()
+        if config.input_guardrails:
+            config.input_guardrails = [
+                isolate_input_guardrail(check) for check in config.input_guardrails
+            ]
         responses = (
             self.memory == "responses" or self.client_tool_continuation == "responses"
         )
@@ -219,7 +224,15 @@ class _AgentRuntime[TContext]:
         context._turn_id = turn.id
         context._client_tools_allowed = delivery == "streaming"
         context._client_tool_continuation = self.client_tool_continuation
-        approval_inputs = ApprovalInputs.capture(self.agent, self.run_config)
+        # The SDK isolates converted strings and handoff histories. A Turnspan
+        # run starts with a list, which sibling SDK checks otherwise share.
+        agent = self.agent
+        if agent.input_guardrails:
+            agent = copy(agent)
+            agent.input_guardrails = [
+                isolate_input_guardrail(check) for check in agent.input_guardrails
+            ]
+        approval_inputs = ApprovalInputs.capture(agent, self.run_config)
         policy = self._policy
         previous_response_id = None
         run_context = context
@@ -231,7 +244,7 @@ class _AgentRuntime[TContext]:
                 )
             with failure_stage(Stage.VERIFY_CHECKPOINT):
                 sdk_input = await restore_approval_checkpoint(
-                    self.agent,
+                    agent,
                     context,
                     checkpoint,
                     turn.input.decisions,
@@ -275,7 +288,7 @@ class _AgentRuntime[TContext]:
             rate_limit_retry_budget(budget) if budget is not None else nullcontext(),
         ):
             result = Runner.run_streamed(
-                self.agent,
+                agent,
                 input=sdk_input,
                 context=run_context,
                 previous_response_id=previous_response_id,

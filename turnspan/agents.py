@@ -3,15 +3,17 @@
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import wraps
 from typing import (
     Annotated,
     Any,
     Literal,
 )
 
-from agents import StreamEvent
+from agents import InputGuardrail, StreamEvent
 from agents.tool_context import ToolContext
 from openai.types.responses.response_output_text import (
     AnnotationContainerFileCitation,
@@ -56,6 +58,25 @@ from .widget_stream import stream_widget
 from .widgets import Markdown, Text, WidgetRootInput
 
 _CLIENT_TOOL_CONFLICT = "Only one client tool may be requested per turn."
+
+
+def isolate_input_guardrail[TContext](
+    check: InputGuardrail[TContext],
+) -> InputGuardrail[TContext]:
+    """Give a check a private copy of structured messages, leaving context shared.
+
+    Server applies this to the starting agent and run configuration. Apply it
+    when constructing an agent tool with a custom structured input builder.
+    """
+    callback = check.guardrail_function
+
+    @wraps(callback)
+    def inspect(context, agent, data):
+        return callback(
+            context, agent, deepcopy(data) if isinstance(data, list) else data
+        )
+
+    return replace(check, guardrail_function=inspect)
 
 
 @dataclass(frozen=True, slots=True)
