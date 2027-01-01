@@ -174,6 +174,55 @@ async def test_changed_defaults_block_before_claim_and_first_read(
     assert effects == ["private-original"]
 
 
+@pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])
+async def test_review_binds_dictionary_iteration_order_across_restart(
+    tmp_path: Path, delivery: Literal["streaming", "reviewed_text"]
+):
+    effects = []
+
+    def worker(default: dict[str, int], *, first=False):
+        @function_tool(needs_approval=True, strict_mode=False)
+        async def select(options: dict[str, int] = default) -> str:
+            effects.append(next(iter(options)))
+            return "ok"
+
+        model = ScriptedModel(
+            [[function_call("select", {}, call_id="one")]]
+            if first
+            else [[assistant_message("Done")]]
+        )
+        return Server(
+            Agent(
+                name="Example",
+                tools=[select],
+                model=model,
+                output_guardrails=[allow_text],
+            ),
+            store=SQLiteThreadStore[RequestContext](tmp_path / "order.db"),
+            run_config=RunConfig(tracing_disabled=True),
+            delivery=delivery,
+        )
+
+    def describe(call: ToolReview) -> str:
+        assert call.effective_arguments is not None
+        return next(iter(call.effective_arguments["options"]))
+
+    original = {"left": 1, "right": 2}
+    server = worker(original, first=True)
+    thread, turn = await pause(server)
+    reviews = await server.pending_reviews(thread, turn, OWNER, summarize=describe)
+    (review,) = reviews
+    assert reviews[review] == "left"
+    decisions = {review: True}
+    reordered = worker({"right": 2, "left": 1})
+    with pytest.raises(ApprovalError):
+        await reordered.pending_reviews(thread, turn, OWNER, summarize=describe)
+    with pytest.raises(ApprovalError):
+        await reordered.approve(thread, turn, decisions, OWNER)
+    await run(await worker(original).resume_approval(thread, turn, decisions, OWNER))
+    assert effects == ["left"]
+
+
 async def test_unknown_preview_never_runs_application_validators(tmp_path: Path):
     seen = []
 

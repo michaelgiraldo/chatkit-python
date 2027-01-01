@@ -56,7 +56,8 @@ preview includes Python parameter names, defaults and type conversions.
 - A dictionary, including `{}`, is a fresh copy. Editing it cannot
   change the tool call.
 - `None` means the SDK could not safely preview the call. This includes
-  hosted tools, dynamic catalogs and functions with custom validators.
+  hosted tools, `Agent` subclasses, dynamic tool catalogs, callable
+  `is_enabled` checks and functions with custom validators.
   If a value matters for authorization, decline the request or obtain
   independent validation. Never guess a missing default.
 

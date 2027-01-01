@@ -200,9 +200,10 @@ def argument_binding(calls: list[ToolApprovalItem], review_binding: str) -> str 
                         call.tool_lookup_key,
                         call.call_id,
                         call.arguments,
-                        values,
+                        # Parameter names are unordered. A dictionary passed as
+                        # a value exposes its iteration order to the tool.
+                        dict(sorted(values.items())),
                     ],
-                    sort_keys=True,
                     allow_nan=False,
                 )
             )
