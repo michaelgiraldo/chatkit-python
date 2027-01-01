@@ -14,6 +14,7 @@ from agents import (
     ToolApprovalItem,
 )
 from agents import __version__ as _AGENTS_SDK_VERSION
+from openai.types.responses.response_output_item import McpApprovalRequest
 from pydantic import BaseModel
 
 from ._approval_inputs import ApprovalInputs
@@ -105,6 +106,16 @@ async def _restore_bound_approvals[TContext](
     return state, dict(zip(review_ids, approvals, strict=True))
 
 
+def _hosted_label(approval: ToolApprovalItem) -> str | None:
+    raw = approval.raw_item
+    if isinstance(raw, McpApprovalRequest):
+        return raw.server_label
+    # SDK 0.30 restores the request as a dictionary.
+    if isinstance(raw, dict) and raw.get("type") == "mcp_approval_request":
+        return raw["server_label"]
+    return None
+
+
 async def summarize_pending_reviews[TContext](
     agent: Agent[TContext],
     checkpoint: ApprovalCheckpoint,
@@ -121,6 +132,7 @@ async def summarize_pending_reviews[TContext](
                 tool_name=approval.name,
                 tool_namespace=approval.tool_namespace,
                 arguments=approval.arguments,
+                mcp_server_label=_hosted_label(approval),
             )
             try:
                 summary = summarize(call)

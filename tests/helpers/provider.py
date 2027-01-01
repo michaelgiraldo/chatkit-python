@@ -5,7 +5,39 @@ from collections.abc import Callable
 from typing import Literal
 
 import httpx2
+from agents.testing import ModelStep, ScriptedModel
 from openai import AsyncOpenAI
+from openai.types.responses import Response, ResponseCompletedEvent
+from openai.types.responses.response_output_item import McpApprovalRequest
+
+
+def hosted_mcp_model(*labels: str) -> ScriptedModel:
+    """Request approval for the same synthetic operation on each named server."""
+    response = Response(
+        id="resp_mcp",
+        created_at=1,
+        model="gpt-6-luna",
+        object="response",
+        output=[
+            McpApprovalRequest(
+                id=f"mcpr_{i}",
+                type="mcp_approval_request",
+                arguments="{}",
+                name="lookup",
+                server_label=label,
+            )
+            for i, label in enumerate(labels)
+        ],
+        parallel_tool_calls=True,
+        tool_choice="auto",
+        tools=[],
+        status="completed",
+    )
+    # ScriptedModel needs explicit stream events for hosted MCP requests.
+    event = ResponseCompletedEvent(
+        type="response.completed", response=response, sequence_number=0
+    )
+    return ScriptedModel([ModelStep.stream([event], output=response.output)])
 
 
 def responses_stream(

@@ -52,6 +52,11 @@ It works after a restart and leaves the turn waiting.
 defaults and convert types before it runs. If a value affects what the
 reviewer authorizes, require it explicitly and validate it in the tool.
 
+Two hosted MCP servers can offer the same tool. Use
+`ToolReview.mcp_server_label` together with the agent and tool names to
+select an approved description. This field is `None` for other calls.
+Keep raw labels private.
+
 Supply a synchronous formatter that describes the action in plain text.
 This example assumes an agent named `Assistant` with a tool named `label`.
 The tool's `value` argument selects the label to apply. The formatter
@@ -68,6 +73,7 @@ def describe_label(call: ToolReview) -> str:
         call.agent_name != "Assistant"
         or call.tool_name != "label"
         or call.tool_namespace is not None
+        or call.mcp_server_label is not None
         or not call.arguments
     ):
         raise ValueError("Unknown action")
@@ -183,10 +189,35 @@ or starting its stream. The diagnostic stage is `verify_checkpoint`.
   the missing local function. A batch that approves any call requires
   all its pending local registrations. Completed calls are excluded.
 
-The check covers static registrations. The SDK resolves MCP tools, custom
-tool inventories and callable enablement rules at runtime. A matching name
-does not prove the implementation is unchanged. Keep the original tool
-behavior available until outstanding reviews have finished.
+The SDK resolves local MCP tools, custom function inventories and callable
+enablement rules at runtime. A matching name does not prove the implementation
+is unchanged. Keep the original tool behavior available until outstanding
+reviews have finished.
+
+### A hosted MCP destination changed
+
+Register each `HostedMCPTool` directly on the agent that requests approval.
+Give it a unique server label on that agent and exactly one destination
+(`server_url` or `tunnel_id` for new integrations). Only use a legacy
+`connector_id` on a model that still supports it. See the
+[OpenAI MCP guide](https://developers.openai.com/api/docs/guides/tools-connectors-mcp).
+Turnspan cannot verify a hosted approval through a custom `get_all_tools`
+implementation.
+
+Turnspan includes the label and destination in the private checkpoint
+digest. The destination must match even when rejecting a request because
+the SDK still needs to send the decision. You can rotate credentials and
+headers. Your app must preserve the authorized account and permissions.
+
+If the registration changes, Turnspan raises `ApprovalError` at
+`verify_checkpoint`. Restore the original registration and retry the
+waiting review or accepted continuation with the same IDs.
+
+Before upgrading to Turnspan 22, finish outstanding hosted approvals on
+the original workers, including accepted continuations. Earlier checkpoints
+cannot prove which destination was authorized. If the original workers
+are unavailable, verify any external effects before requesting fresh
+authorization. Never edit a checkpoint to bypass verification.
 
 ### Recover a lost receipt
 

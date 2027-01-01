@@ -9,7 +9,13 @@ from typing import Any
 
 from agents import Agent, InputGuardrail, RunConfig, RunResultStreaming
 
-from ._approval_tools import pending_functions, resolve_function, verify_functions
+from ._approval_tools import (
+    hosted_destinations,
+    pending_functions,
+    pending_hosted_servers,
+    resolve_function,
+    verify_functions,
+)
 from .errors import ApprovalError
 from .turns import ApprovalCheckpoint
 
@@ -75,7 +81,7 @@ class ApprovalInputs:
         binding = self.binding(checkpoint, check_tools=not reject_all)
         if checkpoint.input_binding != binding:
             raise ApprovalError(
-                "The checkpoint does not match its pending reviews or input policy."
+                "The checkpoint does not match its pending reviews, tool destinations or input policy."
             )
 
     def _verified_policy(
@@ -103,7 +109,9 @@ class ApprovalInputs:
             if entry.get("agent_run_state") is not None
         ]
         pending = pending_functions(state) if check_tools else []
-        if handoff_checks or children or pending:
+        # A hosted rejection still has to reach the original server.
+        hosted = pending_hosted_servers(state)
+        if handoff_checks or children or pending or hosted:
             # Only visited targets contribute results. RunConfig's first-turn
             # checks run once, even if the same agent is visited twice.
             destinations = [
@@ -124,6 +132,12 @@ class ApprovalInputs:
                 raise ApprovalError("Cannot verify the agent that paused this run.")
 
         _verify_results(required, state["input_guardrail_results"])
+        if hosted:
+            policy.append([
+                "hosted_mcp",
+                owner.name,
+                hosted_destinations(owner, hosted),
+            ])
         if pending:
             verify_functions(owner, pending)
         for entry in children:
