@@ -5,8 +5,8 @@
 <!-- --8<-- [end:cover] -->
 
 <!-- --8<-- [start:upgrade] -->
-- [Upgrade from Turnspan 20](migrations/20-to-21.md)
-  Check the stream timeout and delivery diagnostics in this checkout.
+- [Upgrade from Turnspan 21](migrations/21-to-22.md)
+  Finish outstanding hosted MCP approvals before switching workers.
 <!-- --8<-- [end:upgrade] -->
 
 <!-- --8<-- [start:label] -->

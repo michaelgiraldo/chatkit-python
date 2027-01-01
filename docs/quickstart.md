@@ -9,9 +9,10 @@ command from the [corresponding GitHub release](https://github.com/michaelgirald
 
 ## Run your ChatKit server
 
-Stop older demos and back up existing databases. Turnspan 21 keeps the
-same SQLite schema (4) as Turnspan 19 and 20. [Earlier files upgrade on open](migrations/18-to-19.md#switch-writers-together).
-If you are upgrading an app, review the [new stream timeout](migrations/20-to-21.md).
+Stop older demos and back up existing databases. Turnspan 22 keeps SQLite
+schema 4 from Turnspan 19–21. [Earlier files upgrade on open](migrations/18-to-19.md#switch-writers-together).
+If your app uses hosted MCP tools, [finish outstanding approvals](migrations/21-to-22.md)
+before switching versions.
 Coming from Turnspan 19? [Switch packages in a fresh environment](migrations/19-to-20.md) first.
 
 The scripted demo opens `chatkit-demo.db` on the first valid

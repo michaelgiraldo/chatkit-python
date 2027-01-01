@@ -74,6 +74,7 @@ nav = [
       { "widgets" = "api/turnspan/widgets.md" },
     ] },
   ] },
+  { "Upgrade from Turnspan 21" = "migrations/21-to-22.md" },
   { "Upgrade from Turnspan 20" = "migrations/20-to-21.md" },
   { "Upgrade from Turnspan 19" = "migrations/19-to-20.md" },
   { "Upgrade from Turnspan 18" = "migrations/18-to-19.md" },
