@@ -125,13 +125,15 @@ class ToolReview:
     """Private input for an application's pending tool call formatter.
 
     The SDK supplies arguments as text when available. Treat them as
-    untrusted and potentially sensitive. Only display an approved summary.
+    untrusted and potentially sensitive. For hosted MCP calls, use
+    mcp_server_label to distinguish servers. Only display an approved summary.
     """
 
     agent_name: str
     tool_name: str | None
     tool_namespace: str | None
     arguments: str | None
+    mcp_server_label: str | None = None
 
 
 class ApprovalCheckpoint(BaseModel):

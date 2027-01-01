@@ -1,17 +1,105 @@
-"""Resolve saved local function calls without running discovery or app hooks."""
+"""Resolve pending tools without running discovery or app hooks."""
 
 from typing import Any
 
-from agents import Agent, FunctionTool
+from agents import Agent, FunctionTool, HostedMCPTool
 from agents.tool import get_function_tool_origin
 
 from .errors import ApprovalError
 
 
+def _interruptions(state: dict[str, Any]) -> list[dict[str, Any]]:
+    step = state.get("current_step") or {}
+    return step.get("data", {}).get("interruptions", [])
+
+
+def pending_hosted_servers(state: dict[str, Any]) -> set[str]:
+    """Match only outstanding requests owned by this run, including on rejection."""
+    response = state.get("last_processed_response") or {}
+    requests = response.get("mcp_approval_requests", [])
+    # The SDK delays callbacks until every manual interruption is resolved.
+    # These requests have no review row but still need their original route.
+    invocations = state.get("context", {}).get("tool_invocations", {})
+    labels: set[str] = set()
+    for request in requests:
+        raw = request["request_item"]["raw_item"]
+        invocation = invocations.get(raw["id"], {})
+        if invocation.get("completed") is True:
+            continue
+        label = raw["server_label"]
+        tool = request["mcp_tool"]
+        if (
+            raw["type"] != "mcp_approval_request"
+            or type(label) is not str
+            or not label.strip()
+            or tool["name"] != "hosted_mcp"
+            or tool["server_label"] != label
+        ):
+            raise ApprovalError("Cannot verify a pending hosted MCP request.")
+        labels.add(label)
+    for item in _interruptions(state):
+        raw = item["raw_item"]
+        if raw.get("type") != "mcp_approval_request":
+            continue
+        # A child review is mirrored in the parent. Resolve it recursively
+        # against the child's registrations, even if both agents share a label.
+        if any(
+            item in _interruptions(child)
+            for entry in response.get("functions", [])
+            if (child := entry.get("agent_run_state")) is not None
+        ):
+            continue
+        if (
+            item.get("tool_name", raw["name"]) != raw["name"]
+            or item["agent"]["name"] != state["current_agent"]["name"]
+            or raw["server_label"] not in labels
+            or sum(entry["request_item"]["raw_item"] == raw for entry in requests) != 1
+        ):
+            raise ApprovalError("Cannot verify a pending hosted MCP request.")
+    return labels
+
+
+def hosted_destinations(
+    owner: Agent, labels: set[str]
+) -> list[tuple[str, str, str, bool]]:
+    """Include only stable routing fields in the private checkpoint digest."""
+    if type(owner).get_all_tools is not Agent.get_all_tools:
+        raise ApprovalError("Hosted MCP approvals require static tool registrations.")
+    destinations = []
+    for label in sorted(labels):
+        matches = [
+            tool
+            for tool in owner.tools
+            if isinstance(tool, HostedMCPTool)
+            and tool.tool_config["server_label"] == label
+        ]
+        if len(matches) != 1:
+            raise ApprovalError(
+                "A pending hosted MCP server is missing or ambiguous. Restore its original registration."
+            )
+        config = matches[0].tool_config
+        targets = [
+            (key, value)
+            for key in ("server_url", "tunnel_id", "connector_id")
+            if (value := config.get(key)) is not None
+        ]
+        if len(targets) != 1:
+            raise ApprovalError("A hosted MCP server requires exactly one destination.")
+        kind, target = targets[0]
+        if type(target) is not str or not target.strip():
+            raise ApprovalError("Invalid hosted MCP destination.")
+        destinations.append((
+            label,
+            kind,
+            target,
+            matches[0].on_approval_request is not None,
+        ))
+    return destinations
+
+
 def pending_functions(state: dict[str, Any]) -> list[dict[str, Any]]:
     """Select only this run's pending local functions, excluding completed siblings."""
-    step = state.get("current_step") or {}
-    pending = step.get("data", {}).get("interruptions", [])
+    pending = _interruptions(state)
     functions = (state.get("last_processed_response") or {}).get("functions", [])
     # A child interruption also appears on the parent. Only its own run
     # contains the corresponding direct call. Call IDs can repeat across runs.

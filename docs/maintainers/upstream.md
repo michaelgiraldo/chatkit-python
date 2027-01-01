@@ -86,6 +86,15 @@ package version as the published wheel. Record the commit when testing one.
   and [ambiguous targets](https://github.com/openai/openai-agents-python/pull/7079)
   affect stored approvals. Resume a suspended tool in a new process and
   verify which agent receives its result.
+- [Missing hosted MCP servers](https://github.com/openai/openai-agents-python/pull/7120)
+  can stop SDK restoration. Keep the earlier Turnspan check before claiming
+  a review. Test renamed, duplicate and redirected destinations on approval
+  and rejection in `tests/test_hosted_mcp_approvals.py`.
+- [Declared handoffs](https://github.com/openai/openai-agents-python/pull/7154)
+  and [default model settings](https://github.com/openai/openai-agents-python/pull/7165)
+  affect which agent owns a restored approval. Test an agent tool nested
+  inside a handoff. Verify that [input guardrails](https://github.com/openai/openai-agents-python/pull/7155)
+  cannot change the input seen by another check.
 - [Approval previews](https://github.com/openai/openai-agents-python/pull/7133)
   can include defaults and converted values. Before exposing them to an
   app formatter, check restored approvals, disabled tools and missing

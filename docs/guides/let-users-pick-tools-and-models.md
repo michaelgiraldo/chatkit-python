@@ -85,13 +85,28 @@ uv run --locked --isolated --no-dev python -m docs.examples.check_models \
 The [example](../examples/check_models.py) uses the SDK to page through
 [the model catalog](https://developers.openai.com/api/reference/resources/models/methods/list)
 and prints only the requested IDs and any announced shutdown dates.
-It stops when it finds every ID. It makes no inference requests.
+It stops when it finds every ID and makes no inference requests.
+
+By default, a scheduled shutdown is informational. To check a deployment
+window in CI, pass the last day the models must remain available. For
+example, this command fails if either model has an announced shutdown on
+or before March 31, 2027.
+
+```sh
+uv run --locked --isolated --no-dev python -m docs.examples.check_models \
+  --require-active-through 2027-03-31 gpt-6.2-sol gpt-6.3-astra
+```
+
+A `null` shutdown date means no shutdown has been announced. If the field
+is missing or invalid, the date check is inconclusive. Check
+[API deprecations](https://developers.openai.com/api/docs/deprecations#best-practices)
+before proceeding.
 
 | Exit code | What to do |
 | --- | --- |
-| `0` | All IDs were listed. Check any shutdown dates and test the tools and inputs you intend to use. |
-| `1` | At least one ID was absent. Verify the ID and the project's access. |
-| `2` | The check could not complete. Check the command, credentials and connection before trying again. |
+| `0` | All IDs were listed and passed any requested date check. Test the tools and inputs you intend to use. |
+| `1` | A model was absent or failed the date check. Verify project access or choose a replacement. |
+| `2` | The check was inconclusive. Review the error and retry. An incomplete catalog does not establish that a model is missing. |
 
 Keep this check outside the request path. Being listed does not authorize
 a user to select a model or guarantee that it supports a particular tool.

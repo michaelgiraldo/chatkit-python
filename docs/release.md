@@ -7,6 +7,31 @@ distribution is `turnspan`. Versions through 19 used `openai-chatkit` with a
 `+turnspan.N` suffix. The [upstream project](https://github.com/openai/chatkit-python)
 maintains its own distribution on PyPI.
 
+## Turnspan 22.0.0
+
+**Finish hosted MCP approvals before upgrading.** Turnspan now checks
+the agent, server label and destination before accepting or resuming a
+decision. Older hosted checkpoints cannot prove the destination.
+[Upgrade from Turnspan 21](migrations/21-to-22.md) explains how to finish
+waiting and accepted work. Local function approvals and SQLite schema 4
+carry over.
+
+- Use `ToolReview.mcp_server_label` in a private `ToolReview` formatter
+  to distinguish the same tool on different servers. A missing, duplicate
+  or changed destination blocks both approval and rejection before
+  another model call. This includes automatic callbacks deferred by a
+  manual review. See [hosted MCP recovery](guides/tool-approvals.md#a-hosted-mcp-destination-changed).
+- Regenerate clients that consume `chatkit_openapi()`. The request schema
+  now describes the parameters of all 16 ChatKit operations using the
+  same models as the request parser. The browser protocol is unchanged.
+- [Check model availability](guides/let-users-pick-tools-and-models.md#check-the-model-ids-before-rollout)
+  with `--require-active-through YYYY-MM-DD` to catch scheduled shutdowns
+  before deployment. The example distinguishes incomplete catalog pages
+  from absent models without sending a prompt.
+- The FastAPI extra now requires 0.170.9 to release discarded apps and
+  dependency overrides. The lockfile also updates attrs to 26.2.0 and
+  pycparser to 3.13. Python 3.14 remains the minimum.
+
 ## Turnspan 21.0.0
 
 **Breaking change for FastAPI streams.** Turnspan now waits up to

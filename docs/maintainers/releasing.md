@@ -41,7 +41,7 @@ only final `X.Y.Z` versions. The tag for 20.0.0 is `v20.0.0`.
    major numbers. Link it from the release notes, `docs/_edition.md` and
    `zensical.toml`. Name changed and removed symbols such as `Server.__init__`.
    Minor and patch releases keep the current major upgrade guide.
-3. Run `make prepare-release TURNSPAN_VERSION=21.0.0`, substituting the
+3. Run `make prepare-release TURNSPAN_VERSION=22.0.0`, substituting the
    intended version. It verifies the latest public release, stages the version and
    `uv.lock` in a temporary directory, promotes the authored heading and
    records the migration writer in `release/previous.json`. It applies the
@@ -155,6 +155,7 @@ another opens them with the installed candidate.
 | --- | --- |
 | Conversation | Check integrity and caller isolation. Retry a message with private tool history. |
 | Approvals | Restore waiting and accepted reviews in both delivery modes. Preserve a receipt when the tool is missing. Execute it once after restoration. |
+| Hosted MCP | Reject a changed destination before claiming a decision. Check both delivery modes and refuse checkpoints written without destination verification. |
 | Browser tools | Resume waiting and accepted callbacks with all four memory and continuation combinations. Replay each result once. |
 
 The writer uses the SDK versions resolved for each Python interpreter

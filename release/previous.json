@@ -1,24 +1,24 @@
 {
   "schema_version": 2,
   "distribution": "turnspan",
-  "notes_sha256": "7771a329da9b9ec4b73f62317826b6b58b3d387c9fe1ac0233822cae38a9e888",
-  "version": "20.1.0",
-  "commit": "a9bf0f9748010e1eb091a6dc1f32ea54b7f3b931",
-  "tag": "v20.1.0",
-  "ci_url": "https://github.com/michaelgiraldo/chatkit-python/actions/runs/52635431971",
+  "notes_sha256": "30ecd5d6235079aa448d1a78c196b5048ee7514f257e2e08642a9b01af1b0caa",
+  "version": "21.0.0",
+  "commit": "f9bd011680f315190b8cd04a71f06a6e24cd5d14",
+  "tag": "v21.0.0",
+  "ci_url": "https://github.com/michaelgiraldo/chatkit-python/actions/runs/52912649263",
   "wheel": {
-    "filename": "turnspan-20.1.0-py3-none-any.whl",
-    "sha256": "c850f83077c2a7d155b95fa122be583f5fbe587003f936f3164db1d0ec76ae72"
+    "filename": "turnspan-21.0.0-py3-none-any.whl",
+    "sha256": "eba96a64218f0b20637056c27b641aa438c9c461106fe1376cbe45ae52987078"
   },
   "consumers": [
     {
       "python": "3.14.11",
-      "openai": "3.76.1",
+      "openai": "3.77.0",
       "openai-agents": "0.30.0"
     },
     {
       "python": "3.15.3",
-      "openai": "3.76.1",
+      "openai": "3.77.0",
       "openai-agents": "0.30.0"
     }
   ],

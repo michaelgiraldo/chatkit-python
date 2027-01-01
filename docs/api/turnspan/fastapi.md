@@ -20,7 +20,7 @@ transport that calls [`parse_request`](protocol.md) directly must bound the
 body before parsing.
 
 Use [`chatkit_openapi()`](../../guides/http-delivery.md#describe-the-endpoint-in-openapi)
-as the route's `openapi_extra` to describe JSON replies and event streams.
+as the route's `openapi_extra` to show operation-specific request fields, JSON replies and event streams.
 
 Adapter responses carry `Cache-Control: no-store` and a server-generated
 `X-Request-ID` header. Malformed JSON
