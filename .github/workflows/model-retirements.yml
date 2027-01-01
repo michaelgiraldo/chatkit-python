@@ -4,18 +4,17 @@ on:
   schedule:
     - cron: "17 9 * * 1"
   workflow_dispatch:
-  workflow_call:
-    inputs:
-      expected_sha:
-        description: The main commit authorized for deployment
-        required: true
-        type: string
-    secrets:
-      TURNSPAN_MODEL_CATALOG_KEY:
-        required: false
+  push:
+    branches: [main]
+    paths:
+      - pyproject.toml
+      - uv.lock
+      - docs/guides/let-users-pick-tools-and-models.md
+      - docs/examples/check_models.py
+      - scripts/model_retirements.py
+      - .github/workflows/model-retirements.yml
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   check:
@@ -24,26 +23,27 @@ jobs:
       github.repository == 'michaelgiraldo/chatkit-python' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-       github.event_name == 'push' ||
-       (github.event_name == 'workflow_run' &&
-        github.event.workflow_run.head_repository.full_name == github.repository &&
-        github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.head_branch == 'main' &&
-        github.event.workflow_run.conclusion == 'success'))
+       github.event_name == 'push')
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      OPENAI_IDENTITY_PROVIDER_ID: ${{ vars.TURNSPAN_OPENAI_IDENTITY_PROVIDER_ID }}
+      OPENAI_SERVICE_ACCOUNT_ID: ${{ vars.TURNSPAN_OPENAI_SERVICE_ACCOUNT_ID }}
+      OPENAI_OIDC_AUDIENCE: ${{ vars.TURNSPAN_OPENAI_OIDC_AUDIENCE }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Check the revision and monitoring policy
+      - name: Check the revision and workload identity settings
         id: policy
         env:
-          EXPECTED_SHA: ${{ inputs.expected_sha || github.sha }}
-          HAS_CATALOG_KEY: ${{ secrets.TURNSPAN_MODEL_CATALOG_KEY != '' }}
-          REQUIRE_MODEL_CHECK: ${{ vars.TURNSPAN_REQUIRE_MODEL_CHECK }}
+          EXPECTED_SHA: ${{ steps.checkout.outputs.commit }}
         run: python3 -I scripts/model_retirements.py
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -59,10 +59,10 @@ jobs:
           require-checksums: true
           enable-cache: false
 
-      - name: Install the locked client without credentials
+      - name: Install the locked client from wheels
         if: steps.policy.outputs.through
         run: >-
-          uv --no-config sync --locked --no-dev --no-install-project
+          uv --no-config sync --locked --no-build --no-dev --no-install-project
           --no-install-package openai-agents --python 3.14
           --default-index https://pypi.org/simple
 
@@ -70,9 +70,11 @@ jobs:
         if: steps.policy.outputs.through
         shell: bash
         env:
-          OPENAI_API_KEY: ${{ secrets.TURNSPAN_MODEL_CATALOG_KEY }}
           THROUGH: ${{ steps.policy.outputs.through }}
         run: |
-          .venv/bin/python -I docs/examples/check_models.py --require-active-through "$THROUGH" \
+          status=0
+          .venv/bin/python -I docs/examples/check_models.py --github-actions \
+            --require-active-through "$THROUGH" \
             gpt-6-luna gpt-6.1-terra gpt-6.2-sol gpt-6.3-astra |
-            sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
+            sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          python3 -I scripts/model_retirements.py --report "$status"
