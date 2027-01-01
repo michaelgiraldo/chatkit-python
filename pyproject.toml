@@ -1,15 +1,16 @@
 [project]
 name = "turnspan"
-version = "22.0.0"
+version = "23.0.0"
 description = "A Python server for apps built with OpenAI ChatKit."
 readme = "README.md"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.14"
 dependencies = [
   "pydantic>=2.14.4,<3",
   "openai>=3.77.0,<4",
   # Release cancelled stream connections back to the SDK pool.
   "httpx2>=2.18.4,<3",
-  "openai-agents>=0.30.0,<0.31",
+  "openai-agents @ git+https://github.com/openai/openai-agents-python.git@1f447a8bb80038fcd9e7db494eb5b86b84a4d34b",
 ]
 
 [project.urls]
@@ -36,8 +37,8 @@ templates = [
 ]
 
 [build-system]
-requires = ["setuptools>=84.2.1"]
-build-backend = "setuptools.build_meta"
+requires = ["uv_build==0.14.0"]
+build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
@@ -141,8 +142,6 @@ venv = ".venv"
 pythonVersion = "3.14"
 typeCheckingMode = "standard"
 
-[tool.setuptools]
-packages = ["turnspan"]
-
-[tool.setuptools.package-data]
-"turnspan" = ["py.typed"]
+[tool.uv.build-backend]
+module-root = ""
+source-exclude = [".*"]

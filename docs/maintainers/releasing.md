@@ -41,7 +41,7 @@ only final `X.Y.Z` versions. The tag for 20.0.0 is `v20.0.0`.
    major numbers. Link it from the release notes, `docs/_edition.md` and
    `zensical.toml`. Name changed and removed symbols such as `Server.__init__`.
    Minor and patch releases keep the current major upgrade guide.
-3. Run `make prepare-release TURNSPAN_VERSION=22.0.0`, substituting the
+3. Run `make prepare-release TURNSPAN_VERSION=23.0.0`, substituting the
    intended version. It verifies the latest public release, stages the version and
    `uv.lock` in a temporary directory, promotes the authored heading and
    records the migration writer in `release/previous.json`. It applies the
@@ -67,7 +67,25 @@ consecutive messages. ChatKit can render the reply while the input still
 ignores Enter. The helper listens for `chatkit.response.end` before
 submitting and waits for that event before returning. Use `start_message`
 when the check needs an active stream, such as stopping or superseding a
-turn.
+turn. The live input check waits for a visible draft, sends a correction
+through a second server and verifies that only the replacement survives
+a browser reload.
+
+### Reproduce the wheel
+
+`make wheel-check`, `make candidate-check` and `make release-check` build
+the wheel twice with the `uv_build` version pinned in `pyproject.toml`.
+The first build uses the source distribution. The second builds directly
+from a fresh copy of the package inputs with different file timestamps,
+time zone and, on Unix, file creation permissions. A SHA-256 mismatch
+stops verification before installation. Only the first wheel goes on to
+consumer tests and publication.
+
+For a release built with `uv_build`, check out its exact commit in a clean
+directory, run `make build` and compare the SHA-256 of the wheel in
+`dist/` with `wheel.sha256` in the published `turnspan-release.json`.
+If they differ, check the source bytes and pinned backend version before
+comparing the ZIP contents and metadata.
 
 ### Review the Python API
 
@@ -154,15 +172,18 @@ another opens them with the installed candidate.
 | Fixture | What the candidate must prove |
 | --- | --- |
 | Conversation | Check integrity and caller isolation. Retry a message with private tool history. |
-| Approvals | Restore waiting and accepted reviews in both delivery modes. Preserve a receipt when the tool is missing. Execute it once after restoration. |
+| Approvals | Check waiting and accepted reviews in both delivery modes. A Turnspan 22 call with a newly available argument preview must stay unexecuted. Preserve its receipt and verify that a known waiting batch can be rejected. |
 | Hosted MCP | Reject a changed destination before claiming a decision. Check both delivery modes and refuse checkpoints written without destination verification. |
 | Browser tools | Resume waiting and accepted callbacks with all four memory and continuation combinations. Replay each result once. |
 
-The writer uses the SDK versions resolved for each Python interpreter
-in the previous release manifest, `release/previous.json`. Check
-`version` and both `consumers` entries after running `make prepare-release`.
-Keep this migration fixture pinned until preparing the next release. Add regression cases for
-changes to saved data and run the [custom store checks](../guides/custom-store.md).
+Check `version` and both `consumers` entries in `release/previous.json`
+after running `make prepare-release`. Each writer installs the SDKs recorded
+for its Python interpreter. A Git-based Agents SDK entry includes the
+version and full commit SHA. The verifier checks the wheel requirement,
+then checks the installed source when that release becomes the writer.
+
+Keep this fixture pinned until preparing the next release. Add regression
+cases for changes to saved data and run the [custom store checks](../guides/custom-store.md).
 
 ## Verify the merged commit
 
@@ -182,11 +203,16 @@ to the merge commit’s first parent selects a release. The workflow checks
 the latest eligible CI run and requires the exact commit at the tip of
 `main`. A PR run cannot authorize a release.
 
-The read-only job builds one wheel, tests both Python versions, exercises
-Chromium, renders the proposed manual and uploads the wheel, generated
-notes and `turnspan-release.json`. The manifest records the commit, CI URL,
-wheel and notes digests, SDK versions and browser result. The write jobs
-download that artifact by ID and check the manifest digest separately.
+The read-only job [reproduces the wheel](#reproduce-the-wheel), tests
+both Python versions, exercises Chromium, renders the proposed manual and
+uploads the wheel, generated notes and `turnspan-release.json`. The manifest
+records the commit, CI URL, wheel and notes digests, SDK versions and browser
+result. The write jobs download that artifact by ID and check the manifest
+digest separately.
+
+A separate [model retirement check](../guides/let-users-pick-tools-and-models.md#monitor-model-retirements-in-github-actions)
+runs when a version bump lands on `main`. Review its summary for warnings
+about the example picker. It has no role in staging or publishing a release.
 
 ## Publish the verified wheel
 

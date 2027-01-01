@@ -4,6 +4,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
+from agents.run_input_queue import RemoteRunInputQueue
+
 from .errors import (
     ConflictError,
     InvalidOperationError,
@@ -163,6 +165,23 @@ def require_active_thread(thread: ThreadMetadata) -> ThreadMetadata:
     if thread.status.type != "active":
         raise ThreadInactiveError("The thread is locked or closed.")
     return thread
+
+
+class LiveInputStore[TContext = Any](ABC):
+    """Optional turn-scoped input queues for SDK steering."""
+
+    @abstractmethod
+    def live_input_queue(
+        self, thread_id: str, turn_id: str, context: TContext, *, producer: bool
+    ) -> RemoteRunInputQueue:
+        """Open a fresh SDK queue handle scoped to this caller and turn.
+
+        Isolate keys per caller, thread and turn. For producer writes, check
+        active thread and running ownership in the same transaction as the
+        SDK compare-and-swap. Consumers must also be able to settle after
+        cancellation. Remove the private queue when deleting the thread.
+        """
+        ...
 
 
 class ThreadStore[TContext = Any](ABC):

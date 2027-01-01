@@ -147,7 +147,8 @@ identity, timestamp and verified attachment IDs in the same order.
 Raise [`InvalidOperationError`](../api/turnspan/errors.md) to reject it
 before saving the message, binding attachments, replacing the active turn
 or calling the model. Use `InvalidOperationError.public("Choose a different file.")`
-to supply a safe HTTP 422 message. The callback runs only for new messages.
+to supply a safe HTTP 422 message. The callback also checks each live
+correction before it enters the queue. It does not run on a message retry.
 
 On a retry, Turnspan converts the saved message under the current caller's
 permissions **before** replacing the old answer. For a new message, [input
@@ -158,6 +159,24 @@ user's message. A parallel check can fail after the visitor sees streamed
 text. Set `@input_guardrail(run_in_parallel=False)` to wait for the check
 before the first model call. The submitted message is already in the thread.
 A failed run does not advance completed model history.
+
+Turnspan gives each input check on the starting agent and `RunConfig` a
+private copy of the structured messages. One check can redact text for its
+own analysis without hiding that text from another check. The SDK isolates
+handoff history and converted live messages. Checks still share application
+context. Keep shared state read-only.
+
+A nested `Agent.as_tool` can start its own run with a custom input builder.
+For structured lists, wrap its own checks before creating the tool, including
+any checks in its private `RunConfig`.
+
+```python
+from turnspan.agents import isolate_input_guardrail
+
+child.input_guardrails = [
+    isolate_input_guardrail(check) for check in child.input_guardrails
+]
+```
 
 A tool that requires [human approval](tool-approvals.md) can pause only
 after its required input checks succeed. A review cannot override an
@@ -187,6 +206,58 @@ provider still returns a checkpoint, the turn fails at `validate_policy`
 without committing a final reply or advancing model history. Streaming
 clients may already have seen partial output. Check for tool side effects
 before starting a new run.
+
+### Correct a running agent
+
+Enable `live_input=True` to accept text corrections while an agent is working.
+Use the same agent, preparation policy and store on every worker. SQLite
+includes a [turn-scoped queue](../api/turnspan/sqlite.md). A custom store
+must implement `LiveInputStore` and check ownership in the write transaction.
+
+```python
+server = Server(agent, store=store, live_input=True)
+
+
+async def redirect(
+    thread_id: str, turn_id: str, text: str, message_id: str, context: RequestContext
+) -> str:
+    return await server.steer(thread_id, turn_id, text, context, message_id=message_id)
+```
+
+Call `redirect` from a separate authenticated app endpoint. Derive `context`
+from the current caller. Use `StreamingResult.thread_id` and `.turn_id`
+from the original request. The FastAPI adapter also sends these IDs on new
+streams as `X-Turnspan-Thread-ID` and `X-Turnspan-Turn-ID` when enabled.
+Percent-decode each header once. Cross-origin apps need to expose these
+headers to their frontend. The headers identify an attempt. A correction
+can arrive before the agent starts or after it stops accepting input.
+
+- Send nonblank text up to 64 KiB in UTF-8. Assign a stable message ID
+  of 1–128 UTF-8 bytes per correction. Reuse it only for a retry of the
+  same text on the same turn. Keep preparation and conversion deterministic
+  because they run again. The converter must return one user text message.
+- A returned ID confirms queuing. The SDK may interrupt a safe model
+  request, wait for an answer or defer input. An interrupted call can still
+  cost money. Tools can finish and streamed output can already be visible.
+  For providers emitting standard Responses events, a replacement
+  `response.created` retracts the interrupted draft. A visitor may have
+  read the text already. Use [reviewed delivery](#deliver-reviewed-text)
+  to withhold drafts.
+- The SDK checks corrections before applying them. If a correction
+  interrupts the first request after a handoff, the SDK can repeat the
+  destination guardrails. Keep input checks free of side effects.
+- A completed local exchange preserves applied input in private model
+  history. This app action adds no ChatKit message or new turn. Display
+  its status in your own UI. Send a normal message if it belongs in
+  the transcript.
+- After an uncertain response, a pause or a worker failure, inspect the
+  original queue on the server with
+  `await store.live_input_queue(thread_id, turn_id, context, producer=False).inspect_recovery()`.
+  Protect this data like conversation history. Pending entries are unread.
+  Reconcile applying entries with saved state and tool effects. An active
+  owner may have crashed. Confirm the worker stopped before SDK recovery.
+  A correction never follows a new turn automatically. Never retry an
+  uncertain effect just because the queue is empty.
 
 ### Observe the turn outcome
 

@@ -18,6 +18,7 @@ below from [`turnspan.errors`](../api/turnspan/errors.md).
 | [File uploads](#bind-attachments-to-messages) | `AttachmentRecordStore` |
 | [Browser tools](#implement-the-client-tool-lifecycle) | `ClientToolThreadStore` |
 | [Human approvals](#store-pending-tool-approvals) | `ApprovalThreadStore` |
+| [Corrections to a running agent](#store-live-input) | `LiveInputStore` when `live_input=True` |
 | Widget edits | `load_widget_for_action` and `replace_widget_if_current` |
 | Thread deletion | `delete_thread` |
 
@@ -251,10 +252,25 @@ Test concurrent claims and verify that cancellation and completion remain
 effective after reopening durable storage. Treat the returned tool output
 as client input before using it in any application decision.
 
+## Store live input
+
+For [live corrections](respond-to-user-message.md#correct-a-running-agent),
+inherit from `LiveInputStore` alongside `ThreadStore`. Have `live_input_queue`
+return a fresh `agents.run_input_queue.RemoteRunInputQueue` handle for
+each call. Keep the SDK’s private fields separate for each caller, thread
+and turn.
+
+For producer writes, verify the thread is active and the turn still owns
+it in the same transaction that checks the queue head and applies the
+changes. Allow the original consumer to finish cleanup after cancellation.
+Delete the queue with its thread.
+
 ## Store pending tool approvals
 
 Implement `ApprovalThreadStore.load_pending_checkpoint(thread_id, turn_id, context)`
 to return the exact private `ApprovalCheckpoint` saved by `pause_for_approval`.
+If you store fields in separate columns, preserve `argument_binding` so a
+new worker can [verify the effective arguments](tool-approvals.md#the-effective-arguments-changed).
 Check the owner, thread, current turn and waiting state in the same read.
 Raise `NotFoundError` for an inaccessible thread and `ConflictError` when the
 approval is no longer pending. The inherited `load_pending_approval` returns

@@ -104,9 +104,26 @@ def manifest_record(manifest: object) -> dict[str, str]:
     )
 
 
-def sdk_matrix(manifest: dict[str, Any]) -> dict[str, tuple[str, ...]]:
-    """Preserve per-interpreter dependencies of the real historical writers."""
-    result = {}
+@dataclass(frozen=True)
+class SDKPins:
+    openai: str
+    agents: str
+    agents_url: str | None
+
+    @property
+    def requirements(self) -> tuple[str, str]:
+        agents = (
+            f"openai-agents @ {self.agents_url}"
+            if self.agents_url
+            else f"openai-agents=={self.agents}"
+        )
+        return f"openai=={self.openai}", agents
+
+
+def sdk_matrix(manifest: dict[str, Any]) -> dict[str, SDKPins]:
+    """Preserve the installed version and exact source of each historical writer."""
+    result: dict[str, SDKPins] = {}
+    version = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
     rows = manifest.get("consumers")
     if not isinstance(rows, list):
         raise ValueError("Missing consumer matrix.")
@@ -117,17 +134,28 @@ def sdk_matrix(manifest: dict[str, Any]) -> dict[str, tuple[str, ...]]:
         series = python.rsplit(".", 1)[0]
         if series in result or not re.fullmatch(r"3\.1[45]\.[0-9]+", python):
             raise ValueError("Unexpected or duplicate consumer.")
-        dependencies = []
-        for key in ("openai", "openai-agents"):
-            value = row.get(key)
-            if not isinstance(value, str) or not re.fullmatch(
-                r"[0-9]+\.[0-9]+\.[0-9]+", value
-            ):
-                raise ValueError(f"Invalid {key} pin in release matrix.")
-            dependencies.append(f"{key}=={value}")
-        result[series] = tuple(dependencies)
+        client, agents = row.get("openai"), row.get("openai-agents")
+        if not isinstance(client, str) or not re.fullmatch(version, client):
+            raise ValueError("Invalid openai pin in release matrix.")
+        if not isinstance(agents, str) or not (
+            match := re.fullmatch(rf"({version})(?: @ ({COMMIT_PATTERN}))?", agents)
+        ):
+            raise ValueError("Invalid openai-agents pin in release matrix.")
+        # A manifest may supply a commit, never an arbitrary installation URL.
+        sdk_version, commit = match.groups()
+        url = (
+            f"git+https://github.com/openai/openai-agents-python.git@{commit}"
+            if commit
+            else None
+        )
+        result[series] = SDKPins(client, sdk_version, url)
     if set(result) != set(RELEASE_PYTHONS):
         raise ValueError("Check both consumer Python versions.")
+    if (
+        any(pin.agents_url for pin in result.values())
+        and len({(pin.agents, pin.agents_url) for pin in result.values()}) != 1
+    ):
+        raise ValueError("Both consumers must use the same Agents SDK Git revision.")
     return result
 
 
@@ -135,7 +163,7 @@ def sdk_matrix(manifest: dict[str, Any]) -> dict[str, tuple[str, ...]]:
 class Migration:
     version: str
     digest: str
-    dependencies: dict[str, tuple[str, ...]]
+    dependencies: dict[str, SDKPins]
 
 
 def previous(source: Path) -> Migration:
@@ -182,6 +210,14 @@ def package_versions(source: Path) -> tuple[str, dict[str, str]]:
         raise ValueError("The source must declare a canonical Turnspan version.")
     lockfile = tomllib.loads((source / "uv.lock").read_text(encoding="utf-8"))
     locked = {package["name"]: package["version"] for package in lockfile["package"]}
+    for package in lockfile["package"]:
+        if package["name"] == "openai-agents" and (
+            git := package.get("source", {}).get("git")
+        ):
+            revision = urlsplit(git).fragment
+            if not re.fullmatch(COMMIT_PATTERN, revision):
+                raise ValueError("Expected a full Agents SDK Git revision in uv.lock.")
+            locked["openai-agents"] += f" @ {revision}"
     if locked.get("turnspan") != version:
         raise ValueError("Update uv.lock to match the source version.")
     return version, locked

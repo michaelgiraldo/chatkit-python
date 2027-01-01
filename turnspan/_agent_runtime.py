@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing, nullcontext
+from copy import copy
 from dataclasses import KW_ONLY, dataclass, field, replace
 from threading import TIMEOUT_MAX
 from typing import (
@@ -15,6 +16,7 @@ from agents import (
     RunConfig,
     Runner,
 )
+from agents.run_input_queue import RemoteRunInputQueue
 from openai.lib import rate_limit_retry_budget
 from openai.types.responses import ResponseInputItemParam
 
@@ -33,10 +35,10 @@ from ._openai_continuation import (
 from ._request import current_request, failure_stage
 from ._run_policy import ExecutionHooks, RunPolicy, validate_reviewed_text
 from .agent_input import InputConverter
-from .agents import AgentContext, ResponseStreamConverter
+from .agents import AgentContext, ResponseStreamConverter, isolate_input_guardrail
 from .diagnostics import Stage
 from .errors import ConfigurationError, InvalidOperationError
-from .events import ThreadItemAddedEvent, ThreadItemDoneEvent
+from .events import ThreadItemAddedEvent, ThreadItemDoneEvent, ThreadItemRemovedEvent
 from .memory import HistoryBoundary
 from .models import AssistantMessageItem
 from .store import ThreadStore
@@ -116,6 +118,10 @@ class _AgentRuntime[TContext]:
         # Snapshot the top level so a caller can reuse its RunConfig for
         # another SDK run without attaching that run's input queue to this server.
         config = replace(self.run_config) if self.run_config else RunConfig()
+        if config.input_guardrails:
+            config.input_guardrails = [
+                isolate_input_guardrail(check) for check in config.input_guardrails
+            ]
         responses = (
             self.memory == "responses" or self.client_tool_continuation == "responses"
         )
@@ -199,7 +205,11 @@ class _AgentRuntime[TContext]:
         return {"input": previous + new_items}, HistoryBoundary.for_input(previous)
 
     async def respond(
-        self, store: ThreadStore[TContext], turn: Turn[TContext]
+        self,
+        store: ThreadStore[TContext],
+        turn: Turn[TContext],
+        *,
+        queue: RemoteRunInputQueue | None = None,
     ) -> AsyncGenerator[_RunEvent]:
         if isinstance(turn.input, WidgetActionTurn):
             raise InvalidOperationError(
@@ -219,7 +229,15 @@ class _AgentRuntime[TContext]:
         context._turn_id = turn.id
         context._client_tools_allowed = delivery == "streaming"
         context._client_tool_continuation = self.client_tool_continuation
-        approval_inputs = ApprovalInputs.capture(self.agent, self.run_config)
+        # The SDK isolates converted strings and handoff histories. A Turnspan
+        # run starts with a list, which sibling SDK checks otherwise share.
+        agent = self.agent
+        if agent.input_guardrails:
+            agent = copy(agent)
+            agent.input_guardrails = [
+                isolate_input_guardrail(check) for check in agent.input_guardrails
+            ]
+        approval_inputs = ApprovalInputs.capture(agent, self.run_config)
         policy = self._policy
         previous_response_id = None
         run_context = context
@@ -231,7 +249,7 @@ class _AgentRuntime[TContext]:
                 )
             with failure_stage(Stage.VERIFY_CHECKPOINT):
                 sdk_input = await restore_approval_checkpoint(
-                    self.agent,
+                    agent,
                     context,
                     checkpoint,
                     turn.input.decisions,
@@ -266,75 +284,96 @@ class _AgentRuntime[TContext]:
             with sdk_call():
                 await hooks.require_running()
 
-        # run_streamed creates the SDK task here. It inherits the deadline.
-        # Reset the caller's context before any browser event can be yielded.
-        budget = self.rate_limit_retry_budget_seconds
-        with (
-            failure_stage(Stage.RUN_AGENT),
-            sdk_call(),
-            rate_limit_retry_budget(budget) if budget is not None else nullcontext(),
-        ):
-            result = Runner.run_streamed(
-                self.agent,
-                input=sdk_input,
-                context=run_context,
-                previous_response_id=previous_response_id,
-                run_config=self.run_config,
-                hooks=hooks,
-            )
+        config = self.run_config
+        if queue is not None:
+            assert config is not None
+            config = replace(config, input_queue=queue)
+        # Reserve one consumer before the SDK starts. Close it before committing
+        # a final reply or making an approval or client tool externally actionable.
+        pause: ApprovalRequired | ClientToolRequest | None = None
+        async with queue.consumer() if queue is not None else nullcontext():
+            # run_streamed creates the SDK task here. It inherits the deadline.
+            # Reset the caller's context before any browser event can be yielded.
+            budget = self.rate_limit_retry_budget_seconds
+            with (
+                failure_stage(Stage.RUN_AGENT),
+                sdk_call(),
+                rate_limit_retry_budget(budget)
+                if budget is not None
+                else nullcontext(),
+            ):
+                result = Runner.run_streamed(
+                    agent,
+                    input=sdk_input,
+                    context=run_context,
+                    previous_response_id=previous_response_id,
+                    run_config=config,
+                    hooks=hooks,
+                )
 
-        pending_reply: AssistantMessageItem | None = None
-        async with aclosing(
-            stream_agent_response(
-                context,
-                result,
-                converter=self.stream_converter,
-                delivery=delivery,
-                turn_id=turn.id,
-                approval_inputs=approval_inputs,
-                resuming=isinstance(turn.input, ApprovalTurn),
-                boundary=boundary,
-                memory=self.memory,
-            )
-        ) as events:
-            while True:
-                with failure_stage(Stage.RUN_AGENT):
-                    event = await anext(events, None)
-                    if context._effect_failure is not None:
-                        raise context._effect_failure
-                if event is None:
-                    break
-                # Queued tool events can trail the final answer. Release an
-                # intermediate reply before the next assistant message or pause.
-                if pending_reply is not None and (
-                    isinstance(event, (ApprovalRequired, ClientToolRequest))
-                    or (
-                        isinstance(event, (ThreadItemAddedEvent, ThreadItemDoneEvent))
-                        and isinstance(event.item, AssistantMessageItem)
-                    )
-                ):
-                    yield ThreadItemDoneEvent(item=pending_reply)
-                    pending_reply = None
-                if isinstance(event, ThreadItemDoneEvent) and isinstance(
-                    event.item, AssistantMessageItem
-                ):
-                    pending_reply = event.item
-                    continue
-                if isinstance(event, ApprovalRequired):
-                    yield ApprovalRequired(
-                        event.checkpoint.model_copy(
-                            update={"history_boundary": boundary}
+            pending_reply: AssistantMessageItem | None = None
+            async with aclosing(
+                stream_agent_response(
+                    context,
+                    result,
+                    converter=self.stream_converter,
+                    delivery=delivery,
+                    turn_id=turn.id,
+                    approval_inputs=approval_inputs,
+                    resuming=isinstance(turn.input, ApprovalTurn),
+                    boundary=boundary,
+                    memory=self.memory,
+                )
+            ) as events:
+                while True:
+                    with failure_stage(Stage.RUN_AGENT):
+                        event = await anext(events, None)
+                        if context._effect_failure is not None:
+                            raise context._effect_failure
+                    if event is None:
+                        break
+                    if (
+                        isinstance(event, ThreadItemRemovedEvent)
+                        and pending_reply is not None
+                        and event.item_id == pending_reply.id
+                    ):
+                        pending_reply = None
+                    # Queued tool events can trail the final answer. Release an
+                    # intermediate reply before the next assistant message or pause.
+                    if pending_reply is not None and (
+                        isinstance(event, (ApprovalRequired, ClientToolRequest))
+                        or (
+                            isinstance(
+                                event, (ThreadItemAddedEvent, ThreadItemDoneEvent)
+                            )
+                            and isinstance(event.item, AssistantMessageItem)
                         )
-                    )
-                    return
-                if isinstance(event, ClientToolRequest):
-                    if event.model_continuation is None:
-                        raise ValueError(
-                            "An agent browser tool requires a native continuation."
+                    ):
+                        yield ThreadItemDoneEvent(item=pending_reply)
+                        pending_reply = None
+                    if isinstance(event, ThreadItemDoneEvent) and isinstance(
+                        event.item, AssistantMessageItem
+                    ):
+                        pending_reply = event.item
+                        continue
+                    if isinstance(event, ApprovalRequired):
+                        pause = ApprovalRequired(
+                            event.checkpoint.model_copy(
+                                update={"history_boundary": boundary}
+                            )
                         )
+                        break
+                    if isinstance(event, ClientToolRequest):
+                        if event.model_continuation is None:
+                            raise ValueError(
+                                "An agent browser tool requires a native continuation."
+                            )
+                        pause = event
+                        break
                     yield event
-                    return
-                yield event
+        if pause is not None:
+            yield pause
+            return
         exchange = native_exchange(result, boundary, self.memory)
         if pending_reply is not None:
             yield _CompletedModelReply(pending_reply, exchange)

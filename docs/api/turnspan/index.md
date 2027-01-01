@@ -15,6 +15,7 @@ signatures alongside these module guides.
 | A FastAPI route that checks the requested action before dispatch | Call [`read_request`](fastapi.md#request-handlers) to enforce the body limit, apply your policy, then pass the parsed request to `process_operation`. |
 | A custom transport delivering ChatKit requests | Pass a parsed [browser request](requests.md) to [`Server.process`](server.md#operations). Use [`turnspan.protocol`](protocol.md) to encode replies and events. |
 | Python code calling the server directly | Pass a typed [operation](operations.md) and the request context to [`Server.execute`](server.md#operations). |
+| A correction during an active turn | Enable [live input](../../guides/respond-to-user-message.md#correct-a-running-agent) and call `Server.steer` with the current turn ID. |
 
 A custom transport that receives a [`StreamingResult`](server.md#streaming-results)
 owns the iterator. Use it as an async context manager so early exits close
@@ -35,7 +36,7 @@ input from an uncertain tool result.
 
 - [`SQLiteThreadStore`](sqlite.md) provides
   owner-scoped storage for threads, model history, attachment records, callbacks,
-  and approvals. Install the `sqlite` extra and pass the authenticated
+  approvals and live input. Install the `sqlite` extra and pass the authenticated
   owner's ID in `context.user_id`.
 - A custom [`ThreadStore`](store.md#thread-storage) persists the
   browser transcript, turn state, and private [model exchanges](memory.md).

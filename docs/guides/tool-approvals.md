@@ -48,9 +48,21 @@ thread and turn IDs to `server.pending_reviews`. This Python method checks
 the store scope and verifies each review ID against the saved tool call.
 It works after a restart and leaves the turn waiting.
 
-`ToolReview.arguments` holds the submitted arguments. A tool can apply
-defaults and convert types before it runs. If a value affects what the
-reviewer authorizes, require it explicitly and validate it in the tool.
+`ToolReview.arguments` holds the submitted text. For example, a request
+can omit a `dry_run` flag that defaults to `False`. To show that the tool
+will make a real change, read `ToolReview.effective_arguments`. This SDK
+preview includes Python parameter names, defaults and type conversions.
+
+- A dictionary, including `{}`, is a fresh copy. Editing it cannot
+  change the tool call.
+- `None` means the SDK could not safely preview the call. This includes
+  hosted tools, `Agent` subclasses, dynamic tool catalogs, callable
+  `is_enabled` checks and functions with custom validators.
+  If a value matters for authorization, decline the request or obtain
+  independent validation. Never guess a missing default.
+
+Keep both fields private. Tool schemas can reach the model, so keep
+credentials in your application context instead of parameter defaults.
 
 Two hosted MCP servers can offer the same tool. Use
 `ToolReview.mcp_server_label` together with the agent and tool names to
@@ -59,12 +71,10 @@ Keep raw labels private.
 
 Supply a synchronous formatter that describes the action in plain text.
 This example assumes an agent named `Assistant` with a tool named `label`.
-The tool's `value` argument selects the label to apply. The formatter
-rejects unknown tools and values and omits any other arguments.
+The tool accepts one parameter, `value`. The formatter requires a
+preview and rejects unexpected parameters, tools and values.
 
 ```python
-import json
-
 from turnspan.turns import ToolReview
 
 
@@ -74,10 +84,11 @@ def describe_label(call: ToolReview) -> str:
         or call.tool_name != "label"
         or call.tool_namespace is not None
         or call.mcp_server_label is not None
-        or not call.arguments
+        or call.effective_arguments is None
+        or call.effective_arguments.keys() != {"value"}
     ):
         raise ValueError("Unknown action")
-    value = json.loads(call.arguments)["value"]
+    value = call.effective_arguments["value"]
     return {"alpha": "Apply label A", "beta": "Apply label B"}[value]
 
 
@@ -171,6 +182,22 @@ decision. Keep private tool arguments and checkpoint data out of responses.
 Records without an input policy binding cannot be resumed.
 [Upgrade from Turnspan 18](../migrations/18-to-19.md)
 
+### The effective arguments changed
+
+Turnspan saves a private digest of the available previews with the review
+IDs. It checks the values before showing summaries, accepting an approval
+and resuming execution. If a value changes or its preview becomes
+unavailable, Turnspan raises `ApprovalError` at `verify_checkpoint`.
+Restore the original tool definitions and retry with the same IDs.
+Changing defaults or converters can affect the review even when the
+submitted text stays the same.
+
+Before upgrading to Turnspan 23, finish pending local function reviews and
+accepted continuations on the original workers. Older checkpoints cannot
+verify a newly available preview. If the earlier workers are unavailable,
+check prior effects before requesting fresh authorization. Keep the
+complete checkpoint, including `argument_binding`, in custom stores.
+
 ### A worker no longer has a pending tool
 
 For local functions, Turnspan checks the registration on the agent that
@@ -188,6 +215,11 @@ or starting its stream. The diagnostic stage is `verify_checkpoint`.
 - If you already have the review IDs, you can reject all calls without
   the missing local function. A batch that approves any call requires
   all its pending local registrations. Completed calls are excluded.
+
+For a custom `Handoff`, list every possible destination in `target_agents`.
+Give destinations unique names and preserve them across restarts, including
+inside agents used as tools. Turnspan checks the saved route without
+running the routing callback again.
 
 The SDK resolves local MCP tools, custom function inventories and callable
 enablement rules at runtime. A matching name does not prove the implementation

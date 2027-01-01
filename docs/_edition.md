@@ -5,8 +5,8 @@
 <!-- --8<-- [end:cover] -->
 
 <!-- --8<-- [start:upgrade] -->
-- [Upgrade from Turnspan 21](migrations/21-to-22.md)
-  Finish outstanding hosted MCP approvals before switching workers.
+- [Upgrade from Turnspan 22](migrations/22-to-23.md)
+  Finish local function reviews and back up SQLite before upgrading to schema 5.
 <!-- --8<-- [end:upgrade] -->
 
 <!-- --8<-- [start:label] -->

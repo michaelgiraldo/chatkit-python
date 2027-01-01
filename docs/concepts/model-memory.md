@@ -163,7 +163,7 @@ history with a successful reply, and restore the original predecessor on retry.
 Run the [thread store checks](../guides/custom-store.md#check-your-apps-store)
 against a disposable database to exercise the private-history contract.
 
-[Rehearse the schema 4 upgrade](../migrations/18-to-19.md#rehearse-a-restart)
-before switching writers. For databases from Turnspan 15 or earlier, also
+[Rehearse the schema 5 upgrade](../migrations/22-to-23.md#switch-writers-together)
+on a copy before switching writers. For databases from Turnspan 15 or earlier, also
 [check the transcript order](../migrations/15-to-16.md#upgrade-a-sqlite-database).
 For Turnspan 14 or earlier, review [how private history starts](../migrations/14-to-15.md#migrate-existing-threads).

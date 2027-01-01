@@ -9,6 +9,10 @@ Use the verified wheel URL and SHA-256 from the release notes.
 The release manifest identifies the source commit that produced the wheel.
 For development checkouts, pin the full source commit.
 
+Turnspan 23 requires Git access to GitHub to install the pinned Agents SDK,
+even when installing Turnspan from a wheel. [Verify the installed SDK revision](../migrations/22-to-23.md#verify-the-sdk-source).
+The published SDK wheel with the same version lacks the required changes.
+
 ## Choose install extras
 
 The brackets in `turnspan[fastapi,sqlite]` list optional dependencies
@@ -30,6 +34,11 @@ templates.
 <a id="lock-the-fork-as-an-app-dependency"></a>
 
 ## Pin Turnspan as a dependency
+
+Before changing an existing app’s pin, follow the [upgrade guide for Turnspan 23](../migrations/22-to-23.md).
+Finish outstanding local function approvals on the original workers and
+back up SQLite before opening the database with Turnspan 23. For earlier
+upgrades, start with the [changelog](../release.md).
 
 Choose a [published release](https://github.com/michaelgiraldo/chatkit-python/releases)
 from 20.0.0 onward. For Turnspan 19 or earlier, use that release’s own
@@ -68,16 +77,13 @@ manifest before committing the lockfile. Commit both
 `pyproject.toml` and `uv.lock` in the app repository. Use `uv sync --locked` in
 your build so it installs the reviewed dependency graph.
 
-Before changing the pin on an existing app, follow the migration for the
-version you are adopting. For Turnspan 22, [finish hosted MCP approvals](../migrations/21-to-22.md) before upgrading.
-If you still use the old distribution, [replace the Turnspan 19 pin](../migrations/19-to-20.md)
-first. See the [changelog](../release.md) for earlier migrations.
-
 ## Try a local Turnspan candidate
 
 Review the [changelog](../release.md) in the checkout you want to test. Run
 these commands in your app directory to install its locked dependencies in
 a temporary environment, then install the checkout and its requirements.
+Point the tests at a disposable database. A separate Python environment
+can still open and upgrade an existing SQLite file.
 
 Match the extras in the editable install to your app. The example uses
 `[fastapi,sqlite]`. Omit the brackets for the core server. Installing only
@@ -104,7 +110,7 @@ a mismatch because the temporary environment uses the candidate. Investigate
 missing packages or incompatible runtime dependencies reported by the check.
 
 The candidate can replace packages in the temporary environment. Check
-the [resolved SDK versions](../migrations/19-to-20.md#check-the-new-environment)
+the [Agents SDK revision](../migrations/22-to-23.md#verify-the-sdk-source)
 with the temporary environment's Python. Before adopting a release, update
 the version and source pin, regenerate the lockfile, and run `uv sync --locked`
 again.
@@ -112,7 +118,7 @@ again.
 ## Verify the installed build
 
 For a direct GitHub install, use the Python interpreter that runs your app.
-Replace `EXPECTED_VERSION` with the full version, such as `22.0.0`.
+Replace `EXPECTED_VERSION` with the full version, such as `23.0.0`.
 Replace `EXPECTED_SOURCE_URL` with the pinned HTTPS archive or wheel URL
 before its hash fragment. Copy the URL exactly, preserving URL encoding.
 This checks installed metadata. Verify the wheel digest separately

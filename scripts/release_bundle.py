@@ -69,7 +69,7 @@ def check_bundle(
         for value in (version, commit, digest, install_command(version, digest))
     ):
         raise ValueError("The notes and manifest describe different releases.")
-    sdk_matrix(manifest)
+    consumers = sdk_matrix(manifest)
     if hosted:
         ci_url = manifest.get("ci_url")
         if (
@@ -86,6 +86,16 @@ def check_bundle(
         headers = BytesParser().parsebytes(archive.read(metadata), headersonly=True)
         if headers["Name"] != package_name(version) or headers["Version"] != version:
             raise ValueError("The wheel metadata disagrees with the manifest.")
+        pins = next(iter(consumers.values()))
+        direct = [
+            req
+            for req in headers.get_all("Requires-Dist", [])
+            if re.match(r"openai[-_.]agents\s*@", req, re.IGNORECASE)
+        ]
+        if direct != ([pins.requirements[1]] if pins.agents_url else []):
+            raise ValueError(
+                "The wheel and manifest disagree on the Agents SDK source."
+            )
     print(f"Verified bundle for Turnspan {version} at {commit}.")
     return record
 

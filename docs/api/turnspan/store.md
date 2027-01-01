@@ -23,6 +23,11 @@ mutation. A matching request returns an `OperationReceipt`. See
 continuation. It claims the result once and can return the accepted
 continuation on a retry of the same result.
 
+## Live input
+
+Before enabling `live_input`, add [`LiveInputStore`](../../guides/custom-store.md#store-live-input)
+to your custom store. The [SQLite store](sqlite.md) includes the queue.
+
 ## Approval storage
 
 `ApprovalThreadStore` saves the private agent checkpoint and its pending

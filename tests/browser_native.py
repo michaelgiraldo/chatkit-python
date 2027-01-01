@@ -7,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
-from urllib.parse import urlencode
+from urllib.parse import unquote, urlencode
 
 from agents import (
     Agent,
@@ -24,7 +24,8 @@ from playwright.async_api import Page, async_playwright, expect  # pyright: igno
 
 from docs.examples.demo_app import DemoContext, create_example_app
 from docs.examples.loopback_server import serve_loopback
-from tests.helpers.browser import send_message, start_message
+from tests.helpers.browser import expect_chatkit_event, send_message, start_message
+from tests.helpers.steering import PartialModel
 from turnspan.agents import AgentContext
 from turnspan.diagnostics import Diagnostic
 from turnspan.server import Server
@@ -398,12 +399,64 @@ async def check_browser_error(database: Path, page: Page) -> None:
         assert len(model.calls) == 1
 
 
+async def check_live_input(database: Path, page: Page) -> None:
+    """Interrupt a visible draft via a separate authenticated turn handle."""
+    owner = DemoContext()
+    model = PartialModel("steer", "response.output_item.done", reuse=True)
+
+    def worker() -> Server[DemoContext]:
+        return Server(
+            Agent(name="Guide", model=model),
+            store=SQLiteThreadStore[DemoContext](database),
+            run_config=RunConfig(tracing_disabled=True),
+            live_input=True,
+        )
+
+    server = worker()
+    app = create_example_app(lambda _: server, lambda _: owner)
+
+    @app.get("/")
+    async def index() -> HTMLResponse:
+        return HTMLResponse(_PAGE)
+
+    async with serve_loopback(app) as url:
+        await page.goto(url)
+        chat = page.frame_locator('iframe[name="chatkit"]')
+        draft = chat.get_by_text("First", exact=True)
+        revised = chat.get_by_text("Revised", exact=True)
+        async with expect_chatkit_event(page, "response.end"):
+            async with page.expect_response(
+                lambda res: (
+                    res.url == f"{url}/chatkit" and "x-turnspan-turn-id" in res.headers
+                )
+            ) as response:
+                await start_message(page, "Start a reply")
+            headers = (await response.value).headers
+            thread = unquote(headers["x-turnspan-thread-id"])
+            turn = unquote(headers["x-turnspan-turn-id"])
+            await asyncio.wait_for(model.blocked.wait(), 10)
+            await expect(draft).to_be_visible()
+            await worker().steer(
+                thread, turn, "Change course", owner, message_id="edit"
+            )
+        await expect(revised).to_be_visible()
+        await expect(draft).to_have_count(0)
+        await page.goto(f"{url}/?{urlencode({'thread': thread})}")
+        await expect(revised).to_be_visible()
+        await expect(draft).to_have_count(0)
+        assert len(model.calls) == 2
+        assert str(model.calls[1].input).count("Change course") == 1
+
+
 async def main() -> None:
     with TemporaryDirectory(prefix="turnspan-browser-native-") as directory:
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch()
             try:
                 context = await browser.new_context()
+                await check_live_input(
+                    Path(directory) / "steering.db", await context.new_page()
+                )
                 await check_browser_error(
                     Path(directory) / "failure.db", await context.new_page()
                 )
@@ -417,5 +470,5 @@ async def main() -> None:
 if __name__ == "__main__":
     asyncio.run(main())
     print(
-        "ChatKit browser passed error correlation, failed and successful retries, restarts, competing turns, and deletion."
+        "ChatKit browser passed live corrections, error correlation, failed and successful retries, restarts, competing turns, and deletion."
     )

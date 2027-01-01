@@ -24,6 +24,11 @@ Use an [operation key](../../guides/respond-to-user-message.md#prevent-duplicate
 to deduplicate Python sends. A result with `replayed=True` is a read-only
 receipt. Its `final_state` describes the original turn at lookup time.
 
+To [correct a running agent](../../guides/respond-to-user-message.md#correct-a-running-agent),
+enable `live_input=True` and call `Server.steer` with the active thread and
+turn IDs. The returned message ID confirms the queue write. The agent
+can finish before reading it.
+
 ## Inspect and recover work
 
 Read `Server.execution_status` for the authenticated caller. Restrict

@@ -5,6 +5,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Coroutine
 from contextlib import aclosing, asynccontextmanager
 from threading import TIMEOUT_MAX
 from typing import Any, get_args
+from urllib.parse import quote
 
 from anyio import CancelScope
 from starlette.exceptions import HTTPException
@@ -79,9 +80,16 @@ def chatkit_openapi() -> dict[str, Any]:
         content = {"application/json": {"schema": schema}}
         if success:
             content["text/event-stream"] = {"schema": {"type": "string"}}
+        headers: dict[str, Any] = {"X-Request-ID": {"schema": {"type": "string"}}}
+        if success:
+            for kind in ("Thread", "Turn"):
+                headers[f"X-Turnspan-{kind}-ID"] = {
+                    "description": f"Percent-encoded {kind.lower()} ID for a new stream with live input enabled.",
+                    "schema": {"type": "string"},
+                }
         return {
             "description": description,
-            "headers": {"X-Request-ID": {"schema": {"type": "string"}}},
+            "headers": headers,
             "content": content,
         }
 
@@ -529,9 +537,20 @@ async def _process_operation[TContext](
 
     if isinstance(result, StreamingResult):
         try:
-            return ChatKitStreamingResponse(
+            response = ChatKitStreamingResponse(
                 result, send_timeout_seconds=send_timeout_seconds
             )
+            if (
+                server._live_input_store is not None
+                and not result.replayed
+                and result.thread_id
+                and result.turn_id
+            ):
+                response.headers["X-Turnspan-Thread-ID"] = quote(
+                    result.thread_id, safe=""
+                )
+                response.headers["X-Turnspan-Turn-ID"] = quote(result.turn_id, safe="")
+            return response
         except BaseException as error:
             try:
                 if not isinstance(error, Exception) or isinstance(

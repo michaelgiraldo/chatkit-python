@@ -65,7 +65,7 @@ class RunPolicy:
         """Inspect declared agents without invoking dynamic handoff callbacks."""
         if self.config.input_queue is not None:
             raise ConfigurationError(
-                "RunConfig.input_queue belongs to a single run. Submit each input through Server.execute."
+                "RunConfig.input_queue belongs to a single run. Use Server(live_input=True) for turn-scoped queues."
             )
         if self.responses and (
             self.config.handoff_input_filter or self.config.nest_handoff_history

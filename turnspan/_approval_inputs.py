@@ -7,9 +7,16 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any
 
-from agents import Agent, InputGuardrail, RunConfig, RunResultStreaming
+from agents import (
+    Agent,
+    InputGuardrail,
+    RunConfig,
+    RunResultStreaming,
+    ToolApprovalItem,
+)
 
 from ._approval_tools import (
+    argument_binding,
     hosted_destinations,
     pending_functions,
     pending_hosted_servers,
@@ -50,7 +57,16 @@ class ApprovalInputs:
         """Bind the input policy to the same private state and review IDs."""
         try:
             state = json.loads(checkpoint.payload)
-            policy = self._verified_policy(state, check_tools=check_tools)
+            calls: list[ToolApprovalItem] | None = [] if check_tools else None
+            policy = self._verified_policy(state, calls=calls)
+            if (
+                calls is not None
+                and argument_binding(calls, checkpoint.review_binding)
+                != checkpoint.argument_binding
+            ):
+                raise ApprovalError(
+                    "Cannot verify the effective arguments of a pending tool."
+                )
         except ApprovalError:
             raise
         except AttributeError, KeyError, TypeError, ValueError, RecursionError:
@@ -62,6 +78,8 @@ class ApprovalInputs:
             checkpoint.review_binding,
             checkpoint.pending_review_ids,
         ]
+        if checkpoint.argument_binding is not None:
+            stamp.append(checkpoint.argument_binding)
         digest = sha256(json.dumps(stamp).encode())
         digest.update(checkpoint.payload.encode())
         return digest.hexdigest()
@@ -85,7 +103,7 @@ class ApprovalInputs:
             )
 
     def _verified_policy(
-        self, state: dict[str, Any], *, check_tools: bool
+        self, state: dict[str, Any], *, calls: list[ToolApprovalItem] | None
     ) -> list[object]:
         """Verify each run separately, including children paused inside an agent tool."""
         if state.get("terminal_unrecoverable"):
@@ -108,45 +126,72 @@ class ApprovalInputs:
             for entry in response.get("functions", [])
             if entry.get("agent_run_state") is not None
         ]
-        pending = pending_functions(state) if check_tools else []
+        pending = pending_functions(state) if calls is not None else []
         # A hosted rejection still has to reach the original server.
         hosted = pending_hosted_servers(state)
-        if handoff_checks or children or pending or hosted:
-            # Only visited targets contribute results. RunConfig's first-turn
-            # checks run once, even if the same agent is visited twice.
-            destinations = [
-                item["target_agent"]["name"]
-                for item in state.get("generated_items", [])
-                if item["type"] == "handoff_output_item"
-            ]
-            # A handoff input filter can remove the transfer from history.
+        items = state.get("generated_items", [])
+        corrections = any(item["type"] == "input_item" for item in items)
+        optional: list[list[InputGuardrail]] = []
+        if handoff_checks or children or pending or hosted or corrections:
             current = state["current_agent"]["name"]
-            if not destinations and current != owner.name:
-                destinations.append(current)
-            for destination in destinations:
-                owner = _handoff_target(owner, destination)
+            # A handoff filter can omit the transfer from history.
+            if current != owner.name and not any(
+                item["type"] == "handoff_output_item" for item in items
+            ):
+                owner = _handoff_target(owner, current)
                 if handoff_checks:
                     required.extend(owner.input_guardrails)
                     policy.append([owner.name, _check_names(owner.input_guardrails)])
+
+            adjacent = False
+            first_request = False
+            for item in items:
+                if item["type"] == "handoff_output_item":
+                    owner = _handoff_target(owner, item["target_agent"]["name"])
+                    if handoff_checks:
+                        required.extend(owner.input_guardrails)
+                        policy.append([
+                            owner.name,
+                            _check_names(owner.input_guardrails),
+                        ])
+                    first_request = True
+                    adjacent = False
+                elif item["type"] == "input_item":
+                    if item["agent"]["name"] != owner.name:
+                        raise ApprovalError(
+                            "Cannot verify the agent that received live input."
+                        )
+                    extra = self.config.input_guardrails if self.config else None
+                    checks = [*owner.input_guardrails, *(extra or ())]
+                    policy.append(["input", owner.name, _check_names(checks)])
+                    if adjacent:
+                        # The SDK may take adjacent messages in one batch.
+                        optional.append(checks)
+                    else:
+                        required.extend(checks)
+                    if first_request and handoff_checks:
+                        # The SDK clears pending handoff checks only on model
+                        # acceptance. An interrupted request can repeat them,
+                        # independently of checks on the correction itself.
+                        optional.append(owner.input_guardrails)
+                    adjacent = True
+                else:
+                    first_request = adjacent = False
             if owner.name != current:
                 raise ApprovalError("Cannot verify the agent that paused this run.")
 
-        _verify_results(required, state["input_guardrail_results"])
+        _verify_results(required, state["input_guardrail_results"], optional)
         if hosted:
             policy.append([
                 "hosted_mcp",
                 owner.name,
                 hosted_destinations(owner, hosted),
             ])
-        if pending:
-            verify_functions(owner, pending)
+        if pending and calls is not None:
+            calls.extend(verify_functions(owner, pending))
         for entry in children:
             child = self._child(owner, entry["tool"])
-            policy.append(
-                child._verified_policy(
-                    entry["agent_run_state"], check_tools=check_tools
-                )
-            )
+            policy.append(child._verified_policy(entry["agent_run_state"], calls=calls))
         return policy
 
     def _child(self, owner: Agent, metadata: dict[str, Any]) -> ApprovalInputs:
@@ -169,17 +214,18 @@ class ApprovalInputs:
 
 
 def _handoff_target(source: Agent, name: str) -> Agent:
-    # Resolve the standard handoff(agent) wrapper without invoking a routing
-    # callback during a read. A dynamic or ambiguous route must be revalidated.
+    # Follow declared destinations without calling app routing code during
+    # a read. An undeclared or ambiguous route must be revalidated.
     matches: dict[int, Agent] = {}
     for route in source.handoffs:
         if isinstance(route, Agent):
-            target = route
+            targets = (route,)
         else:
             ref = getattr(route, "_agent_ref", None)
-            target = ref() if callable(ref) else None
-        if isinstance(target, Agent) and target.name == name:
-            matches[id(target)] = target
+            targets = (*route.target_agents, ref() if callable(ref) else None)
+        for target in targets:
+            if isinstance(target, Agent) and target.name == name:
+                matches[id(target)] = target
     if len(matches) != 1:
         raise ApprovalError("Cannot verify the handoff agent's input checks.")
     return next(iter(matches.values()))
@@ -190,7 +236,9 @@ def _check_names(checks: Sequence[InputGuardrail]) -> list[tuple[str, bool]]:
 
 
 def _verify_results(
-    required: list[InputGuardrail], results: list[dict[str, Any]]
+    required: list[InputGuardrail],
+    results: list[dict[str, Any]],
+    optional: list[list[InputGuardrail]],
 ) -> None:
     # The SDK writes null for an unnamed check and assigns this placeholder
     # when restoring it. The binding separately records the effective name.
@@ -208,5 +256,16 @@ def _verify_results(
         ):
             raise ApprovalError("The saved input check did not pass.")
         passed[name or unnamed] += 1
-    if passed != expected:
-        raise ApprovalError("Cannot verify the saved input checks.")
+    # Optional rounds must also be complete. Never count a partial batch
+    # or relax the exact match for a run without corrections.
+    if passed == expected:
+        return
+    remaining = passed - expected
+    if expected <= passed:
+        for batch in sorted(optional, key=len, reverse=True):
+            names = Counter(check.name or unnamed for check in batch)
+            if names <= remaining:
+                remaining.subtract(names)
+                if not +remaining:
+                    return
+    raise ApprovalError("Cannot verify the saved input checks.")

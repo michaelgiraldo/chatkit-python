@@ -111,6 +111,49 @@ before proceeding.
 Keep this check outside the request path. Being listed does not authorize
 a user to select a model or guarantee that it supports a particular tool.
 
+## Monitor model retirements in GitHub Actions
+
+Turnspan’s **Check model retirements** workflow looks 30 days ahead
+(including the last day, UTC) for the four example picker IDs. It runs
+on `main` each Monday at 09:17 UTC, on manual dispatch and when changes
+to the picker guide, monitor, package metadata or lockfile land on `main`.
+Pull requests never run this job. Releases proceed independently.
+
+The job exchanges its GitHub identity for a short-lived OpenAI token and
+reads `GET /v1/models`. It makes no inference requests. The catalog reflects
+one project’s access. Check your own project before deploying an app.
+
+### Configure the monitor
+
+1. Follow the [OpenAI federation guide for GitHub Actions](https://developers.openai.com/api/docs/guides/workload-identity-federation/github-actions).
+   Use `https://token.actions.githubusercontent.com` as the issuer and
+   a dedicated audience. Map a dedicated project service account with
+   **Restricted** permissions. Set **List models** to **Read** and leave
+   all other controls at **None**.
+2. Require exact matches on the [GitHub claims](https://docs.github.com/en/actions/reference/security/oidc)
+   `repository_id` and `repository_owner_id`, `ref` equal to `refs/heads/main`
+   and `workflow_ref` equal to
+   `michaelgiraldo/chatkit-python/.github/workflows/model-retirements.yml@refs/heads/main`.
+   Review the mapping before renaming or transferring the repository.
+3. Set the repository’s Actions **variables** `TURNSPAN_OPENAI_IDENTITY_PROVIDER_ID`,
+   `TURNSPAN_OPENAI_SERVICE_ACCOUNT_ID` and `TURNSPAN_OPENAI_OIDC_AUDIENCE`
+   to the provider ID, service account ID and exact audience. No OpenAI
+   API key is needed in GitHub.
+4. Run **Check model retirements** on `main` and read the job summary.
+   A successful job can still contain an advisory warning.
+
+| Summary | What to check |
+| --- | --- |
+| Passed | All four IDs were listed with no announced shutdown in the window. |
+| Unavailable or scheduled to shut down | Check project access and the listed dates before replacing a picker option. |
+| Inconclusive | Check the identity mapping, catalog permissions, API availability and shutdown metadata. |
+| Skipped | Check the three Actions variables. The job made no catalog request. |
+
+A revision mismatch stops the monitor before it requests credentials.
+The workflow uses `--github-actions` to distinguish a completed finding
+(exit `3`) from a script failure. The local commands above keep their
+usual exit codes.
+
 ## Apply model and tool choices in your app
 
 1. For `threads.create` and `threads.add_user_message`, read

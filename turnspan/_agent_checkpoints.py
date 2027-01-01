@@ -3,7 +3,7 @@
 import json
 from collections.abc import Callable, Mapping
 from hashlib import sha256
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from agents import (
@@ -18,6 +18,7 @@ from openai.types.responses.response_output_item import McpApprovalRequest
 from pydantic import BaseModel
 
 from ._approval_inputs import ApprovalInputs
+from ._approval_tools import argument_binding
 from ._request import failure_stage
 from .diagnostics import Stage
 from .errors import ApprovalError, InvalidOperationError
@@ -68,6 +69,16 @@ def _bind_review_ids(
     return sha256(json.dumps(entries).encode()).hexdigest()
 
 
+def _omit_tool_schemas(state: dict[str, Any]) -> None:
+    # RunState restores the live tool by lookup key. Its redundant schema
+    # can contain defaults that the model did not submit.
+    response = state.get("last_processed_response") or {}
+    for call in response.get("functions", []):
+        call["tool"].pop("paramsJsonSchema", None)
+        if (child := call.get("agent_run_state")) is not None:
+            _omit_tool_schemas(child)
+
+
 def create_approval_checkpoint(
     result: RunResultStreaming,
     delivery: Literal["streaming", "reviewed_text"],
@@ -78,11 +89,14 @@ def create_approval_checkpoint(
     review_ids = tuple(f"review_{uuid4().hex}" for _ in approvals)
     # The application restores the live, request-scoped context when resuming.
     saved = state.to_json(context_serializer=lambda _: {})
+    _omit_tool_schemas(saved)
+    reviews = _bind_review_ids(approvals, review_ids)
     checkpoint = ApprovalCheckpoint(
         sdk_version=_AGENTS_SDK_VERSION,
         payload=json.dumps(saved),
         pending_review_ids=review_ids,
-        review_binding=_bind_review_ids(approvals, review_ids),
+        review_binding=reviews,
+        argument_binding=argument_binding(approvals, reviews),
         delivery=delivery,
     )
     return checkpoint.model_copy(update={"input_binding": inputs.binding(checkpoint)})
@@ -93,6 +107,7 @@ async def _restore_bound_approvals[TContext](
     checkpoint: ApprovalCheckpoint,
     *,
     context: TContext | None = None,
+    check_arguments: bool = True,
 ) -> tuple[RunState, dict[str, ToolApprovalItem]]:
     review_ids = checkpoint.pending_review_ids
     state = await RunState.from_string(
@@ -103,6 +118,14 @@ async def _restore_bound_approvals[TContext](
     approvals = state.get_interruptions()
     if _bind_review_ids(approvals, review_ids) != checkpoint.review_binding:
         raise ApprovalError("The checkpoint does not match its pending reviews.")
+    # SDK restore can await live discovery. Check the exact owners and
+    # arguments it returned as well as the preflight against static tools.
+    if (
+        check_arguments
+        and argument_binding(approvals, checkpoint.review_binding)
+        != checkpoint.argument_binding
+    ):
+        raise ApprovalError("Cannot verify the effective arguments of a pending tool.")
     return state, dict(zip(review_ids, approvals, strict=True))
 
 
@@ -132,6 +155,7 @@ async def summarize_pending_reviews[TContext](
                 tool_name=approval.name,
                 tool_namespace=approval.tool_namespace,
                 arguments=approval.arguments,
+                effective_arguments=approval.effective_arguments,
                 mcp_server_label=_hosted_label(approval),
             )
             try:
@@ -167,7 +191,7 @@ async def restore_approval_checkpoint[TContext](
         checkpoint, decisions
     )
     state, approvals = await _restore_bound_approvals(
-        agent, checkpoint, context=context
+        agent, checkpoint, context=context, check_arguments=any(decisions.values())
     )
     for review_id, approval in approvals.items():
         if decisions[review_id]:

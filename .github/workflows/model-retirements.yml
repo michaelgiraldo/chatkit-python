@@ -1,0 +1,80 @@
+name: Check model retirements
+
+on:
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - pyproject.toml
+      - uv.lock
+      - docs/guides/let-users-pick-tools-and-models.md
+      - docs/examples/check_models.py
+      - scripts/model_retirements.py
+      - .github/workflows/model-retirements.yml
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check the model picker against the project catalog
+    if: >-
+      github.repository == 'michaelgiraldo/chatkit-python' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+       github.event_name == 'push')
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      OPENAI_IDENTITY_PROVIDER_ID: ${{ vars.TURNSPAN_OPENAI_IDENTITY_PROVIDER_ID }}
+      OPENAI_SERVICE_ACCOUNT_ID: ${{ vars.TURNSPAN_OPENAI_SERVICE_ACCOUNT_ID }}
+      OPENAI_OIDC_AUDIENCE: ${{ vars.TURNSPAN_OPENAI_OIDC_AUDIENCE }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check the revision and workload identity settings
+        id: policy
+        env:
+          EXPECTED_SHA: ${{ steps.checkout.outputs.commit }}
+        run: python3 -I scripts/model_retirements.py
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: steps.policy.outputs.through
+        with:
+          python-version: "3.14"
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: steps.policy.outputs.through
+        with:
+          version: "0.14.0"
+          checksum: 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
+          require-checksums: true
+          enable-cache: false
+
+      - name: Install the locked client from wheels
+        if: steps.policy.outputs.through
+        run: >-
+          uv --no-config sync --locked --no-build --no-dev --no-install-project
+          --no-install-package openai-agents --python 3.14
+          --default-index https://pypi.org/simple
+
+      - name: Check the next 30 days without running a model
+        if: steps.policy.outputs.through
+        shell: bash
+        env:
+          THROUGH: ${{ steps.policy.outputs.through }}
+        run: |
+          status=0
+          .venv/bin/python -I docs/examples/check_models.py --github-actions \
+            --require-active-through "$THROUGH" \
+            gpt-6-luna gpt-6.1-terra gpt-6.2-sol gpt-6.3-astra |
+            sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          python3 -I scripts/model_retirements.py --report "$status"

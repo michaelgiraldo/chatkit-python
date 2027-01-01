@@ -1,5 +1,7 @@
-"""Exercise SDK cursor pagination with synthetic catalog responses."""
+"""Exercise SDK federation and pagination with synthetic HTTP responses."""
 
+import json
+import os
 import sys
 
 import httpx2
@@ -204,3 +206,154 @@ async def test_invalid_rollout_date_fails_before_listing(value, monkeypatch, cap
         await catalog.main()
     assert error.value.code == 2
     assert "YYYY-MM-DD" in capsys.readouterr().err
+
+
+@pytest.fixture
+def actions_catalog(monkeypatch):
+    """Use the SDK's actual token exchange, with both HTTP transports offline."""
+    for name in list(os.environ):
+        if name.startswith("OPENAI_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("OPENAI_IDENTITY_PROVIDER_ID", "test-provider")
+    monkeypatch.setenv("OPENAI_SERVICE_ACCOUNT_ID", "test-account")
+    monkeypatch.setenv("OPENAI_OIDC_AUDIENCE", "https://example.test/a?b=1&c=2")
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "synthetic-runner")
+    monkeypatch.setenv(
+        "ACTIONS_ID_TOKEN_REQUEST_URL",
+        "https://run.actions.githubusercontent.com/token?api-version=2.0",
+    )
+    args = ["check_models", "--github-actions", "--require-active-through"]
+    monkeypatch.setattr(sys, "argv", [*args, "2028-02-29", "target"])
+    requests: list[httpx2.Request] = []
+    responses = [
+        httpx2.Response(200, json={"value": "synthetic-subject"}),
+        httpx2.Response(
+            200, json={"access_token": "synthetic-access", "expires_in": 3600}
+        ),
+        _page("other", more=True),
+    ]
+
+    def respond(self, request):
+        requests.append(request)
+        if not responses:
+            pytest.fail("Unexpected extra HTTP request")
+        return responses.pop(0)
+
+    async def respond_async(self, request):
+        return respond(self, request)
+
+    monkeypatch.setattr(httpx2.HTTPTransport, "handle_request", respond)
+    monkeypatch.setattr(
+        httpx2.AsyncHTTPTransport, "handle_async_request", respond_async
+    )
+    return requests, responses
+
+
+@pytest.mark.parametrize(("shutdown", "status"), [(None, 0), ("2028-02-29", 3)])
+async def test_actions_exchanges_once_across_pages(
+    actions_catalog, shutdown, status, capsys
+):
+    requests, responses = actions_catalog
+    responses.append(_page("target", more=False, shutdown=shutdown))
+    assert await catalog.main() == status
+    issuer, exchange, first, second = requests
+    assert issuer.method == "GET"
+    assert issuer.url.host == "run.actions.githubusercontent.com"
+    assert issuer.url.params["api-version"] == "2.0"
+    assert issuer.url.params["audience"] == "https://example.test/a?b=1&c=2"
+    assert issuer.headers["Authorization"] == "Bearer synthetic-runner"
+    assert exchange.method == "POST"
+    assert str(exchange.url) == "https://auth.openai.com/oauth/token"
+    assert "Authorization" not in exchange.headers
+    body = json.loads(exchange.content)
+    assert body["subject_token"] == "synthetic-subject"
+    assert body["subject_token_type"] == "urn:ietf:params:oauth:token-type:jwt"
+    assert body["identity_provider_id"] == "test-provider"
+    assert body["service_account_id"] == "test-account"
+    for page in (first, second):
+        assert page.method == "GET" and page.url.host == "api.openai.com"
+        assert page.url.path == "/v1/models"
+        assert page.headers["Authorization"] == "Bearer synthetic-access"
+    assert second.url.params["after"] == "other"
+    output = capsys.readouterr()
+    assert output.out.startswith("target  listed") and not output.err
+    assert "synthetic-" not in output.out
+
+
+async def test_actions_renews_identity_after_an_expired_page_token(
+    actions_catalog, capsys
+):
+    requests, responses = actions_catalog
+    responses.extend([
+        httpx2.Response(401, json={"error": {"message": "synthetic-expired"}}),
+        httpx2.Response(200, json={"value": "synthetic-fresh-subject"}),
+        httpx2.Response(
+            200, json={"access_token": "synthetic-fresh-access", "expires_in": 3600}
+        ),
+        _page("target", more=False),
+    ])
+    assert await catalog.main() == 0
+    first, _, _, failed, renewed, exchange, retried = requests
+    assert renewed.url == first.url
+    assert json.loads(exchange.content)["subject_token"] == "synthetic-fresh-subject"
+    assert failed.url == retried.url and failed.url.params["after"] == "other"
+    assert retried.headers["Authorization"] == "Bearer synthetic-fresh-access"
+    output = capsys.readouterr()
+    assert output.out == "target  listed\n" and not output.err
+
+
+@pytest.mark.parametrize(
+    ("step", "status"),
+    [(0, 403), (1, 401), (2, 403), (0, 302), (0, 200), (1, 200), (2, 200)],
+    ids=["issuer", "exchange", "catalog", "redirect", "no-jwt", "no-token", "no-data"],
+)
+async def test_actions_stops_without_exposing_provider_errors(
+    actions_catalog, step, status, capsys
+):
+    requests, responses = actions_catalog
+    responses[step] = httpx2.Response(
+        status,
+        headers={"Location": "https://synthetic-redirect.example.test"},
+        json={"error": {"message": "synthetic-private-detail"}},
+    )
+    with pytest.raises(SystemExit) as error:
+        await catalog.main()
+    assert error.value.code == 2 and len(requests) == step + 1
+    output = capsys.readouterr()
+    assert not output.out and output.err and "synthetic-" not in output.err
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("OPENAI_API_KEY", "synthetic-key"),
+        ("OPENAI_ADMIN_KEY", "synthetic-admin"),
+        ("OPENAI_BASE_URL", "https://synthetic-api.example.test"),
+        ("OPENAI_CUSTOM_HEADERS", "Authorization: Bearer synthetic-token"),
+        ("GITHUB_ACTIONS", "false"),
+        (
+            "ACTIONS_ID_TOKEN_REQUEST_URL",
+            "https://run.actions.githubusercontent.com.example.test",
+        ),
+        ("ACTIONS_ID_TOKEN_REQUEST_URL", "http://run.actions.githubusercontent.com"),
+        (
+            "ACTIONS_ID_TOKEN_REQUEST_URL",
+            "https://user@run.actions.githubusercontent.com/token",
+        ),
+        (
+            "ACTIONS_ID_TOKEN_REQUEST_URL",
+            "https://run.actions.githubusercontent.com:8443/token",
+        ),
+        ("ACTIONS_ID_TOKEN_REQUEST_TOKEN", ""),
+    ],
+)
+async def test_actions_rejects_unsafe_settings_before_http(
+    actions_catalog, monkeypatch, key, value, capsys
+):
+    requests, _ = actions_catalog
+    monkeypatch.setenv(key, value)
+    with pytest.raises(SystemExit) as error:
+        await catalog.main()
+    assert error.value.code == 2 and not requests
+    assert "synthetic-" not in capsys.readouterr().err

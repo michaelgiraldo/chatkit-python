@@ -40,6 +40,7 @@ class Operation(StrEnum):
     ACTION_RUN = "action.run"
     ATTACHMENT_REGISTER = "attachment.register"
     RESOLVE_EFFECT = "effect.resolve"
+    STEER = "turn.steer"
     EXECUTION_STATUS = "execution.status"
     INTERRUPT_EXECUTION = "execution.interrupt"
     REVIEW_LIST = "review.list"
@@ -151,6 +152,7 @@ class Stage(StrEnum):
     RESOLVE_EFFECT = "resolve_effect", FailureCode.STORAGE
     INTERRUPT_EXECUTION = "interrupt_execution", FailureCode.STORAGE
     RECONCILE_TURN = "reconcile_turn", FailureCode.STORAGE
+    STEER = "steer", FailureCode.STORAGE
     CHECK_TURN_OWNERSHIP = "check_turn_ownership", FailureCode.STORAGE
     LOAD_PENDING_CHECKPOINT = "load_pending_checkpoint", FailureCode.STORAGE
     PAUSE_FOR_APPROVAL = "pause_for_approval", FailureCode.STORAGE

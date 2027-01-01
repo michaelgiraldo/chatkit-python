@@ -24,14 +24,18 @@ SHA = "b" * 40
 
 
 def make_bundle(
-    directory: Path, version: str = "20.0.0", *, metadata: str | None = None
+    directory: Path,
+    version: str = "20.0.0",
+    *,
+    metadata: str | None = None,
+    agents: str = "openai-agents>=0.30.0,<1",
 ) -> dict:
     directory.mkdir(exist_ok=True)
     wheel = directory / wheel_name(version)
     with ZipFile(wheel, "w") as archive:
         archive.writestr(
             f"turnspan-{version}.dist-info/METADATA",
-            f"Name: turnspan\nVersion: {metadata or version}\n\n",
+            f"Name: turnspan\nVersion: {metadata or version}\nRequires-Dist: {agents}\n\n",
         )
     digest = sha256(wheel)
     ci = f"{GITHUB_REPO}/actions/runs/123"
@@ -242,3 +246,33 @@ def test_live_check_retries_stale_pages_but_never_accepts_them(monkeypatch, prop
         with pytest.raises(ValueError, match="Live manual differs"):
             verify_public.verify_live(pages, 1)
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "change", [None, "commit", "source", "index", "mixed", "unexpected-git"]
+)
+def test_both_consumers_match_the_git_requirement_in_the_wheel(tmp_path, change):
+    revision = "a" * 40
+    url = f"git+https://github.com/openai/openai-agents-python.git@{revision}"
+    requirement = f"openai-agents @ {url}"
+    if change == "source":
+        requirement = requirement.replace("github.com", "example.test")
+    if change == "index":
+        requirement = "openai-agents==0.30.0"
+    manifest = make_bundle(tmp_path, "23.0.0", agents=requirement)
+    for row in manifest["consumers"]:
+        if change != "unexpected-git":
+            row["openai-agents"] = "0.30.0 @ " + (
+                "c" * 40 if change == "commit" else revision
+            )
+    if change == "mixed":
+        manifest["consumers"][1]["openai-agents"] = "0.30.0"
+    (tmp_path / MANIFEST_NAME).write_text(json.dumps(manifest))
+    if change is None:
+        verify.check_bundle(tmp_path, SHA, hosted=True)
+        pins = verify.sdk_matrix(manifest)["3.14"]
+        assert pins.requirements == ("openai==3.76.1", requirement)
+        assert pins.agents == "0.30.0" and pins.agents_url == url
+    else:
+        with pytest.raises(ValueError, match="Agents SDK"):
+            verify.check_bundle(tmp_path, SHA, hosted=True)
