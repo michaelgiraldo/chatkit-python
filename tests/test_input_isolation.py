@@ -1,21 +1,85 @@
 """Exercise real SDK guardrails against the structured input used by Turnspan."""
 
 import asyncio
+import json
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
 import pytest
-from agents import Agent, GuardrailFunctionOutput, RunConfig, input_guardrail
+from agents import (
+    Agent,
+    GuardrailFunctionOutput,
+    InputGuardrail,
+    RunConfig,
+    input_guardrail,
+)
 from agents.testing import ScriptedModel, assistant_message, function_call
 
 from tests._types import RequestContext
+from tests.test_approval_handoffs import pause, record
 from tests.test_native_history import OWNER, allow_text, message, run
 from turnspan import Server
 from turnspan.agents import isolate_input_guardrail
+from turnspan.errors import ApprovalError
 from turnspan.operations import CreateThread, ReadThread
 from turnspan.server import StreamingResult
 from turnspan.sqlite import SQLiteThreadStore
 from turnspan.turns import TurnState
+
+
+@pytest.mark.parametrize("placement", ["agent", "config"])
+@pytest.mark.parametrize("kind", ["callable", "partial"])
+async def test_approval_preserves_implicit_guardrail_names(
+    tmp_path: Path, placement: str, kind: str
+):
+    class Check:
+        async def __call__(self, ctx, agent, data):
+            return GuardrailFunctionOutput(output_info=None, tripwire_triggered=False)
+
+    class Replacement(Check):
+        pass
+
+    async def validate(ctx, agent, data, *, enabled):
+        return GuardrailFunctionOutput(output_info=None, tripwire_triggered=not enabled)
+
+    def worker(*, first=False, changed=False):
+        callback = Check() if kind == "callable" else partial(validate, enabled=True)
+        checks = [InputGuardrail(Replacement() if changed else callback)]
+        model = ScriptedModel(
+            [[function_call("record", {}, call_id="one")]]
+            if first
+            else [[assistant_message("Done")]]
+        )
+        return Server(
+            Agent(
+                name="Example",
+                tools=[record],
+                model=model,
+                input_guardrails=checks if placement == "agent" else [],
+            ),
+            store=SQLiteThreadStore[RequestContext](tmp_path / "guardrail.db"),
+            run_config=RunConfig(
+                tracing_disabled=True,
+                input_guardrails=checks if placement == "config" else [],
+            ),
+        )
+
+    first = worker(first=True)
+    thread, turn = await pause(first)
+    assert isinstance(first.store, SQLiteThreadStore)
+    checkpoint = await first.store.load_pending_checkpoint(thread, turn, OWNER)
+    (result,) = json.loads(checkpoint.payload)["input_guardrail_results"]
+    assert result["guardrail"]["name"] is None
+    with pytest.raises(ApprovalError):
+        await worker(changed=True).pending_reviews(
+            thread, turn, OWNER, summarize=lambda _: "Record"
+        )
+    restored = worker()
+    (review,) = await restored.pending_reviews(
+        thread, turn, OWNER, summarize=lambda _: "Record"
+    )
+    await run(await restored.resume_approval(thread, turn, {review: True}, OWNER))
 
 
 @pytest.mark.parametrize("delivery", ["streaming", "reviewed_text"])

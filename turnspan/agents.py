@@ -76,6 +76,10 @@ def isolate_input_guardrail[TContext](
             context, agent, deepcopy(data) if isinstance(data, list) else data
         )
 
+    # wraps cannot copy a name from a callable instance or partial. Keep the
+    # SDK's inferred policy name without writing it into the checkpoint.
+    if not check.name:
+        inspect.__name__ = check.get_name()
     return replace(check, guardrail_function=inspect)
 
 
