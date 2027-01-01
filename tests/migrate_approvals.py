@@ -2,11 +2,8 @@
 
 import asyncio
 import json
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
-from unittest import TestCase
-from unittest.mock import Mock
 
 from agents import (
     Agent,
@@ -25,12 +22,12 @@ from tests.migrate_sqlite import (
     REVIEWER,
     Approval,
     allow,
+    assert_blocked,
     consume,
     message,
     migration_args,
     replay_approval,
 )
-from turnspan.errors import ApprovalError
 from turnspan.operations import CreateThread
 from turnspan.server import Server, StreamingResult
 from turnspan.sqlite import SQLiteThreadStore
@@ -140,43 +137,6 @@ async def write(
     )
 
 
-@contextmanager
-def blocked_review():
-    """Check the expected diagnostic without printing failures in a passing CI run."""
-    case = TestCase()
-    with (
-        case.assertLogs("turnspan", level="ERROR") as logged,
-        case.assertRaises(ApprovalError),
-    ):
-        yield
-    (record,) = logged.records
-    assert vars(record)["turnspan_stage"] == "verify_checkpoint"
-
-
-async def assert_blocked(blocked: Server[RequestContext], item: Approval) -> None:
-    """A worker with the wrong tool set must leave work unclaimed."""
-    store = blocked.store
-    thread, turn = item.thread, item.turn
-    decisions = {item.review: True}
-    if item.successor is None:
-        summary = Mock(return_value="unexpected")
-        with blocked_review():
-            await blocked.pending_reviews(thread, turn, REVIEWER, summarize=summary)
-        summary.assert_not_called()
-        with blocked_review():
-            await blocked.approve(thread, turn, decisions, REVIEWER)
-        assert await store.load_turn_state(thread, turn, REVIEWER) is TurnState.WAITING
-    else:
-        receipt = await blocked.approve(thread, turn, decisions, REVIEWER)
-        assert receipt.turn_id == item.successor and receipt.state is TurnState.ACCEPTED
-        with blocked_review():
-            await blocked.continue_approval(thread, item.successor, REVIEWER)
-        assert (
-            await store.load_turn_state(thread, item.successor, REVIEWER)
-            is TurnState.ACCEPTED
-        )
-
-
 async def read_hosted(
     store: SQLiteThreadStore[RequestContext], item: Approval, writer: str
 ) -> None:
@@ -201,7 +161,9 @@ async def read_hosted(
     model.assert_complete()
 
 
-async def read(store: SQLiteThreadStore[RequestContext], item: Approval) -> None:
+async def read(
+    store: SQLiteThreadStore[RequestContext], item: Approval, writer: str
+) -> None:
     executions: list[str] = []
     model = ScriptedModel([[assistant_message("Published")]])
     delivery: Delivery = (
@@ -213,6 +175,10 @@ async def read(store: SQLiteThreadStore[RequestContext], item: Approval) -> None
     assert not model.calls and not executions
 
     app = server(store, model, executions, delivery)
+    if int(writer.split(".")[0]) < 23:
+        await assert_blocked(app, item)
+        assert not model.calls and not executions
+        return
     await replay_approval(app, item)
     assert executions == ["published"]
     model.assert_complete()
@@ -241,7 +207,7 @@ async def main() -> None:
             assert [(i.delivery, i.successor is not None) for i in group] == cases
         store = SQLiteThreadStore[RequestContext](path)
         for item in local:
-            await read(store, item)
+            await read(store, item, args.writer)
         for item in hosted:
             await read_hosted(store, item, args.writer)
 

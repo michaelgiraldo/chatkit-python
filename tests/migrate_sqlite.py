@@ -4,11 +4,12 @@ import argparse
 import asyncio
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from importlib.metadata import distribution, version
 from pathlib import Path
 from typing import Literal
 from unittest import TestCase
+from unittest.mock import Mock
 
 from agents import (
     Agent,
@@ -21,7 +22,7 @@ from agents.testing import ScriptedModel, assistant_message, function_call
 from pydantic import BaseModel, TypeAdapter
 
 from tests._types import RequestContext
-from turnspan.errors import ConflictError
+from turnspan.errors import ApprovalError, ConflictError
 from turnspan.events import ErrorEvent, ThreadItemUpdatedEvent
 from turnspan.models import (
     InferenceOptions,
@@ -179,7 +180,46 @@ async def retry(path: Path) -> None:
     assert all(text not in transcript for text in (PRIVATE, "Original reply", "Later"))
 
 
-async def resume(store: SQLiteThreadStore[RequestContext], pending: Approval) -> None:
+@contextmanager
+def blocked_review():
+    """Check the expected diagnostic without printing failures in a passing CI run."""
+    case = TestCase()
+    with (
+        case.assertLogs("turnspan", level="ERROR") as logged,
+        case.assertRaises(ApprovalError),
+    ):
+        yield
+    (record,) = logged.records
+    assert vars(record)["turnspan_stage"] == "verify_checkpoint"
+
+
+async def assert_blocked(blocked: Server[RequestContext], item: Approval) -> None:
+    """A worker that cannot verify the approval must leave work unclaimed."""
+    store = blocked.store
+    thread, turn = item.thread, item.turn
+    decisions = {item.review: True}
+    if item.successor is None:
+        summary = Mock(return_value="unexpected")
+        with blocked_review():
+            await blocked.pending_reviews(thread, turn, REVIEWER, summarize=summary)
+        summary.assert_not_called()
+        with blocked_review():
+            await blocked.approve(thread, turn, decisions, REVIEWER)
+        assert await store.load_turn_state(thread, turn, REVIEWER) is TurnState.WAITING
+    else:
+        receipt = await blocked.approve(thread, turn, decisions, REVIEWER)
+        assert receipt.turn_id == item.successor and receipt.state is TurnState.ACCEPTED
+        with blocked_review():
+            await blocked.continue_approval(thread, item.successor, REVIEWER)
+        assert (
+            await store.load_turn_state(thread, item.successor, REVIEWER)
+            is TurnState.ACCEPTED
+        )
+
+
+async def resume(
+    store: SQLiteThreadStore[RequestContext], pending: Approval, writer: str
+) -> None:
     executions: list[str] = []
     model = ScriptedModel([[assistant_message("Done")]])
     # Exercise the original checkpoint policy even if the worker default changed.
@@ -189,6 +229,19 @@ async def resume(store: SQLiteThreadStore[RequestContext], pending: Approval) ->
         executions,
         "reviewed_text" if pending.delivery == "streaming" else "streaming",
     )
+    if int(writer.split(".")[0]) < 23:
+        # The old writer did not bind the effective Python arguments.
+        await assert_blocked(app, pending)
+        assert not model.calls and not executions
+        if pending.successor is None:
+            # A known review can still be rejected without invoking the tool.
+            stream = await app.resume_approval(
+                pending.thread, pending.turn, {pending.review: False}, REVIEWER
+            )
+            await consume(stream)
+            model.assert_complete()
+            assert not executions
+        return
     await replay_approval(app, pending)
     assert executions == ["published"]
     model.assert_complete()
@@ -261,7 +314,7 @@ async def main() -> None:
         page = await store.load_threads(10, None, "asc", REVIEWER)
         assert {item.id for item in page.data} == {item.thread for item in approvals}
         for pending in approvals:
-            await resume(store, pending)
+            await resume(store, pending, args.writer)
 
     with closing(sqlite3.connect(path)) as db:
         expected = 4

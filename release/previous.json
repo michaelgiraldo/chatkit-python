@@ -1,14 +1,14 @@
 {
   "schema_version": 2,
   "distribution": "turnspan",
-  "notes_sha256": "30ecd5d6235079aa448d1a78c196b5048ee7514f257e2e08642a9b01af1b0caa",
-  "version": "21.0.0",
-  "commit": "f9bd011680f315190b8cd04a71f06a6e24cd5d14",
-  "tag": "v21.0.0",
-  "ci_url": "https://github.com/michaelgiraldo/chatkit-python/actions/runs/52912649263",
+  "notes_sha256": "aeda066cee8149ca7ab8423ea68f512ec6b12eb5fef88f5852ffef15791008f2",
+  "version": "22.0.0",
+  "commit": "ec87dd8eef5b3e8fa5cb0e0b6dd845382a7f004a",
+  "tag": "v22.0.0",
+  "ci_url": "https://github.com/michaelgiraldo/chatkit-python/actions/runs/53158294619",
   "wheel": {
-    "filename": "turnspan-21.0.0-py3-none-any.whl",
-    "sha256": "eba96a64218f0b20637056c27b641aa438c9c461106fe1376cbe45ae52987078"
+    "filename": "turnspan-22.0.0-py3-none-any.whl",
+    "sha256": "9339afaf606980f7f2fab45acecc138ba49e3e0baee182d1b8dc3bcaf15acaf5"
   },
   "consumers": [
     {
