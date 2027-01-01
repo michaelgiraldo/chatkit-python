@@ -305,6 +305,20 @@ server = Server(
 )
 ```
 
+### Manage files referenced by ID
+
+If your app uploads a PDF to the
+[OpenAI Files API](https://developers.openai.com/api/reference/resources/files/methods/create),
+use `purpose="user_data"` and pass the returned `id` as `file_id` in the
+`input_file` part. These files persist until deleted by default. Set `expires_after` at
+upload time for automatic deletion, or have your app delete the provider
+copy when access ends.
+
+[Local model history](../concepts/model-memory.md) can replay a saved
+`file_id` on a follow-up without calling the converter again. After deletion
+or expiry, remove the stale reference from model input or start a new thread
+with a newly authorized upload.
+
 ### Send a recording to the model
 
 Use [ChatKit dictation](accept-rich-user-input.md#dictation-speech-to-text-input)
