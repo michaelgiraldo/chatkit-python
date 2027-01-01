@@ -2,8 +2,10 @@
 
 import argparse
 import asyncio
+import json
 import os
 from datetime import date
+from pathlib import Path
 
 import httpx2
 from openai import AsyncOpenAI, OpenAIError
@@ -85,7 +87,9 @@ def _calendar_date(value: str) -> date:
     return day
 
 
-async def _lookup(client: AsyncOpenAI, wanted: set[str]) -> dict[str, Model]:
+async def _lookup(
+    client: AsyncOpenAI, wanted: set[str], *, confirm_absence: bool
+) -> dict[str, Model]:
     found: dict[str, Model] = {}
     cursors: set[str] = set()
     page = await client.models.list(limit=100, order="desc")
@@ -103,7 +107,13 @@ async def _lookup(client: AsyncOpenAI, wanted: set[str]) -> dict[str, Model]:
                 found[model.id] = model
                 if len(found) == len(wanted):
                     return found
-        if page.has_more is False or "has_more" not in page.model_fields_set:
+        if "has_more" not in page.model_fields_set:
+            # An unpaged response can confirm presence, but an incomplete
+            # listing must never trigger a public missing-model report.
+            if confirm_absence:
+                raise CatalogError("Cannot confirm the end of the model listing.")
+            return found
+        if page.has_more is False:
             return found
 
         # Automatic iteration can stop on a missing cursor or follow a cycle.
@@ -143,15 +153,18 @@ async def check_models(
     model_ids: list[str],
     *,
     require_active_through: date | None = None,
+    actions_output: Path | None = None,
 ) -> bool:
     """Report only requested IDs after completing the requested checks."""
-    found = await _lookup(client, set(model_ids))
+    found = await _lookup(
+        client, set(model_ids), confirm_absence=actions_output is not None
+    )
     report = []
-    passed = True
-    for model_id in dict.fromkeys(model_ids):
+    results = dict.fromkeys(model_ids, "ok")
+    for model_id in results:
         if model_id not in found:
             report.append(f"{model_id}  not listed")
-            passed = False
+            results[model_id] = "missing"
             continue
 
         model = found[model_id]
@@ -162,12 +175,16 @@ async def check_models(
             shutdown = _shutdown_date(model)
             if shutdown is not None and shutdown <= require_active_through:
                 status += f", fails active-through check for {require_active_through}"
-                passed = False
+                results[model_id] = shutdown.isoformat()
         report.append(f"{model_id}  {status}")
 
     for line in report:
         print(line)
-    return passed
+    if actions_output is not None:
+        # Only export complete results, never raw catalog entries or errors.
+        with actions_output.open("a") as output:
+            print(f"catalog={json.dumps(results)}", file=output)
+    return all(value == "ok" for value in results.values())
 
 
 async def main() -> int:
@@ -192,10 +209,16 @@ async def main() -> int:
             parser.error(
                 "--require-active-through expects a calendar date in YYYY-MM-DD format"
             )
+    actions_output = None
+    if args.github_actions and through and (path := os.getenv("GITHUB_OUTPUT")):
+        actions_output = Path(path)
     try:
         async with _github_client() if args.github_actions else AsyncOpenAI() as client:
             passed = await check_models(
-                client, args.models, require_active_through=through
+                client,
+                args.models,
+                require_active_through=through,
+                actions_output=actions_output,
             )
             if passed:
                 return 0

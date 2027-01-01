@@ -209,12 +209,13 @@ async def test_invalid_rollout_date_fails_before_listing(value, monkeypatch, cap
 
 
 @pytest.fixture
-def actions_catalog(monkeypatch):
+def actions_catalog(monkeypatch, tmp_path):
     """Use the SDK's actual token exchange, with both HTTP transports offline."""
     for name in list(os.environ):
         if name.startswith("OPENAI_"):
             monkeypatch.delenv(name)
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
     monkeypatch.setenv("OPENAI_IDENTITY_PROVIDER_ID", "test-provider")
     monkeypatch.setenv("OPENAI_SERVICE_ACCOUNT_ID", "test-account")
     monkeypatch.setenv("OPENAI_OIDC_AUDIENCE", "https://example.test/a?b=1&c=2")
@@ -252,11 +253,14 @@ def actions_catalog(monkeypatch):
 
 @pytest.mark.parametrize(("shutdown", "status"), [(None, 0), ("2028-02-29", 3)])
 async def test_actions_exchanges_once_across_pages(
-    actions_catalog, shutdown, status, capsys
+    actions_catalog, shutdown, status, capsys, tmp_path
 ):
     requests, responses = actions_catalog
     responses.append(_page("target", more=False, shutdown=shutdown))
     assert await catalog.main() == status
+    assert json.loads((tmp_path / "output").read_text().removeprefix("catalog=")) == {
+        "target": shutdown or "ok"
+    }
     issuer, exchange, first, second = requests
     assert issuer.method == "GET"
     assert issuer.url.host == "run.actions.githubusercontent.com"
@@ -309,7 +313,7 @@ async def test_actions_renews_identity_after_an_expired_page_token(
     ids=["issuer", "exchange", "catalog", "redirect", "no-jwt", "no-token", "no-data"],
 )
 async def test_actions_stops_without_exposing_provider_errors(
-    actions_catalog, step, status, capsys
+    actions_catalog, step, status, capsys, tmp_path
 ):
     requests, responses = actions_catalog
     responses[step] = httpx2.Response(
@@ -320,6 +324,7 @@ async def test_actions_stops_without_exposing_provider_errors(
     with pytest.raises(SystemExit) as error:
         await catalog.main()
     assert error.value.code == 2 and len(requests) == step + 1
+    assert not (tmp_path / "output").exists()
     output = capsys.readouterr()
     assert not output.out and output.err and "synthetic-" not in output.err
 
@@ -357,3 +362,62 @@ async def test_actions_rejects_unsafe_settings_before_http(
         await catalog.main()
     assert error.value.code == 2 and not requests
     assert "synthetic-" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("shutdown", "result"),
+    [(None, "ok"), ("2028-03-01", "ok"), ("2028-02-29", "2028-02-29")],
+)
+async def test_actions_only_exports_confirmed_picker_results(
+    actions_catalog, shutdown, result, tmp_path, monkeypatch
+):
+    _, responses = actions_catalog
+    monkeypatch.setattr(sys, "argv", [*sys.argv, "missing", "target"])
+    responses.append(_page("target", more=False, shutdown=shutdown))
+    assert await catalog.main() == 3
+    output = (tmp_path / "output").read_text()
+    assert output.startswith("catalog=") and len(output.splitlines()) == 1
+    assert json.loads(output.removeprefix("catalog=")) == {
+        "target": result,
+        "missing": "missing",
+    }
+
+
+@pytest.mark.parametrize("size", [1, 100])
+async def test_actions_requires_a_complete_listing_before_reporting_absence(
+    actions_catalog, tmp_path, size, capsys
+):
+    _, responses = actions_catalog
+    responses[-1] = httpx2.Response(
+        200,
+        json={
+            "object": "list",
+            "data": [_model(f"unrelated-{i}", shutdown_date=None) for i in range(size)],
+        },
+    )
+    with pytest.raises(SystemExit) as error:
+        await catalog.main()
+    assert error.value.code == 2
+    assert not (tmp_path / "output").exists()
+    assert not capsys.readouterr().out
+
+
+async def test_actions_never_exports_partial_findings_on_an_unknown_date(
+    actions_catalog, tmp_path, monkeypatch
+):
+    _, responses = actions_catalog
+    monkeypatch.setattr(sys, "argv", [*sys.argv, "invalid"])
+    responses.append(
+        httpx2.Response(
+            200,
+            json={
+                "object": "list",
+                "data": [_model("invalid")],
+                "has_more": False,
+            },
+        )
+    )
+    with pytest.raises(SystemExit) as error:
+        await catalog.main()
+    assert error.value.code == 2
+    assert not (tmp_path / "output").exists()
