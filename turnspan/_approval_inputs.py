@@ -7,9 +7,16 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any
 
-from agents import Agent, InputGuardrail, RunConfig, RunResultStreaming
+from agents import (
+    Agent,
+    InputGuardrail,
+    RunConfig,
+    RunResultStreaming,
+    ToolApprovalItem,
+)
 
 from ._approval_tools import (
+    argument_binding,
     hosted_destinations,
     pending_functions,
     pending_hosted_servers,
@@ -50,7 +57,16 @@ class ApprovalInputs:
         """Bind the input policy to the same private state and review IDs."""
         try:
             state = json.loads(checkpoint.payload)
-            policy = self._verified_policy(state, check_tools=check_tools)
+            calls: list[ToolApprovalItem] | None = [] if check_tools else None
+            policy = self._verified_policy(state, calls=calls)
+            if (
+                calls is not None
+                and argument_binding(calls, checkpoint.review_binding)
+                != checkpoint.argument_binding
+            ):
+                raise ApprovalError(
+                    "Cannot verify the effective arguments of a pending tool."
+                )
         except ApprovalError:
             raise
         except AttributeError, KeyError, TypeError, ValueError, RecursionError:
@@ -62,6 +78,8 @@ class ApprovalInputs:
             checkpoint.review_binding,
             checkpoint.pending_review_ids,
         ]
+        if checkpoint.argument_binding is not None:
+            stamp.append(checkpoint.argument_binding)
         digest = sha256(json.dumps(stamp).encode())
         digest.update(checkpoint.payload.encode())
         return digest.hexdigest()
@@ -85,7 +103,7 @@ class ApprovalInputs:
             )
 
     def _verified_policy(
-        self, state: dict[str, Any], *, check_tools: bool
+        self, state: dict[str, Any], *, calls: list[ToolApprovalItem] | None
     ) -> list[object]:
         """Verify each run separately, including children paused inside an agent tool."""
         if state.get("terminal_unrecoverable"):
@@ -108,7 +126,7 @@ class ApprovalInputs:
             for entry in response.get("functions", [])
             if entry.get("agent_run_state") is not None
         ]
-        pending = pending_functions(state) if check_tools else []
+        pending = pending_functions(state) if calls is not None else []
         # A hosted rejection still has to reach the original server.
         hosted = pending_hosted_servers(state)
         if handoff_checks or children or pending or hosted:
@@ -138,15 +156,11 @@ class ApprovalInputs:
                 owner.name,
                 hosted_destinations(owner, hosted),
             ])
-        if pending:
-            verify_functions(owner, pending)
+        if pending and calls is not None:
+            calls.extend(verify_functions(owner, pending))
         for entry in children:
             child = self._child(owner, entry["tool"])
-            policy.append(
-                child._verified_policy(
-                    entry["agent_run_state"], check_tools=check_tools
-                )
-            )
+            policy.append(child._verified_policy(entry["agent_run_state"], calls=calls))
         return policy
 
     def _child(self, owner: Agent, metadata: dict[str, Any]) -> ApprovalInputs:
@@ -169,17 +183,18 @@ class ApprovalInputs:
 
 
 def _handoff_target(source: Agent, name: str) -> Agent:
-    # Resolve the standard handoff(agent) wrapper without invoking a routing
-    # callback during a read. A dynamic or ambiguous route must be revalidated.
+    # Follow declared destinations without calling app routing code during
+    # a read. An undeclared or ambiguous route must be revalidated.
     matches: dict[int, Agent] = {}
     for route in source.handoffs:
         if isinstance(route, Agent):
-            target = route
+            targets = (route,)
         else:
             ref = getattr(route, "_agent_ref", None)
-            target = ref() if callable(ref) else None
-        if isinstance(target, Agent) and target.name == name:
-            matches[id(target)] = target
+            targets = (*route.target_agents, ref() if callable(ref) else None)
+        for target in targets:
+            if isinstance(target, Agent) and target.name == name:
+                matches[id(target)] = target
     if len(matches) != 1:
         raise ApprovalError("Cannot verify the handoff agent's input checks.")
     return next(iter(matches.values()))

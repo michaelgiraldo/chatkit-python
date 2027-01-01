@@ -3,7 +3,7 @@
 from collections.abc import AsyncIterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol
 
 from openai.types.responses import ResponseInputItemParam
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -124,9 +124,11 @@ class ClientToolRequest:
 class ToolReview:
     """Private input for an application's pending tool call formatter.
 
-    The SDK supplies arguments as text when available. Treat them as
-    untrusted and potentially sensitive. For hosted MCP calls, use
-    mcp_server_label to distinguish servers. Only display an approved summary.
+    arguments is the submitted text. effective_arguments is the SDK's
+    detached preview of Python values, including conversions and defaults,
+    or None when unavailable. Both can contain sensitive data. For hosted
+    MCP calls, use mcp_server_label to distinguish servers. Only display
+    an approved summary.
     """
 
     agent_name: str
@@ -134,6 +136,7 @@ class ToolReview:
     tool_namespace: str | None
     arguments: str | None
     mcp_server_label: str | None = None
+    effective_arguments: dict[str, Any] | None = None
 
 
 class ApprovalCheckpoint(BaseModel):
@@ -150,6 +153,10 @@ class ApprovalCheckpoint(BaseModel):
     delivery: Literal["streaming", "reviewed_text"]
     history_boundary: HistoryBoundary | None = Field(default=None, repr=False)
     input_binding: str | None = Field(
+        default=None, pattern=r"^[0-9a-f]{64}$", repr=False
+    )
+
+    argument_binding: str | None = Field(
         default=None, pattern=r"^[0-9a-f]{64}$", repr=False
     )
 

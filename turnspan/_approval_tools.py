@@ -1,8 +1,10 @@
 """Resolve pending tools without running discovery or app hooks."""
 
+import json
+from hashlib import sha256
 from typing import Any
 
-from agents import Agent, FunctionTool, HostedMCPTool
+from agents import Agent, FunctionTool, HostedMCPTool, ToolApprovalItem
 from agents.tool import get_function_tool_origin
 
 from .errors import ApprovalError
@@ -151,11 +153,14 @@ def resolve_function(owner: Agent, key: dict[str, Any]) -> FunctionTool:
     return matches[0]
 
 
-def verify_functions(owner: Agent, pending: list[dict[str, Any]]) -> None:
+def verify_functions(
+    owner: Agent, pending: list[dict[str, Any]]
+) -> list[ToolApprovalItem]:
     # Apps can override discovery to supply tools absent from Agent.tools.
     # Only the SDK can evaluate such an inventory with the live run context.
     if type(owner).get_all_tools is not Agent.get_all_tools:
-        return
+        return []
+    calls = []
     for item in pending:
         tool = resolve_function(owner, item["tool_lookup_key"])
         origin = get_function_tool_origin(tool)
@@ -163,3 +168,45 @@ def verify_functions(owner: Agent, pending: list[dict[str, Any]]) -> None:
             raise ApprovalError(
                 "A pending tool's origin changed. Restore its original registration."
             )
+
+        # Let the SDK inspect the same function without invoking discovery.
+        # Its constructor infers bare and namespaced keys, but deferred calls
+        # can have the same name and namespace.
+        calls.append(
+            ToolApprovalItem(
+                agent=owner,
+                raw_item=item["raw_item"],
+                tool_name=tool.name,
+                tool_namespace=item.get("tool_namespace"),
+                tool_origin=origin,
+                tool_lookup_key=("deferred_top_level", tool.name)
+                if item["tool_lookup_key"]["kind"] == "deferred_top_level"
+                else None,
+            )
+        )
+    return calls
+
+
+def argument_binding(calls: list[ToolApprovalItem], review_binding: str) -> str | None:
+    """Bind inspectable arguments to their calls and this checkpoint's review IDs."""
+    previews = []
+    for call in calls:
+        values = call.effective_arguments
+        if values is not None:
+            previews.append(
+                json.dumps(
+                    [
+                        call.agent.name,
+                        call.tool_lookup_key,
+                        call.call_id,
+                        call.arguments,
+                        values,
+                    ],
+                    sort_keys=True,
+                    allow_nan=False,
+                )
+            )
+    if not previews:
+        return None
+    # Nested calls can be visited in a different order from the public list.
+    return sha256(json.dumps([review_binding, sorted(previews)]).encode()).hexdigest()

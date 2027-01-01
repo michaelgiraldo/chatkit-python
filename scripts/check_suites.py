@@ -9,6 +9,7 @@ SDK_TESTS = (
     "tests/test_agent_output.py",
     "tests/test_agent_stream_lifecycle.py",
     "tests/test_agents.py",
+    "tests/test_approval_arguments.py",
     "tests/test_approval_handoffs.py",
     "tests/test_approval_recovery.py",
     "tests/test_approval_tools.py",
