@@ -1,4 +1,4 @@
-"""Reopen guarded approvals written by the previous release."""
+"""Reopen local and hosted approvals written by the previous release."""
 
 import asyncio
 import json
@@ -11,6 +11,7 @@ from unittest.mock import Mock
 from agents import (
     Agent,
     GuardrailFunctionOutput,
+    HostedMCPTool,
     RunConfig,
     function_tool,
     input_guardrail,
@@ -19,6 +20,7 @@ from agents.testing import ScriptedModel, assistant_message, function_call
 from pydantic import TypeAdapter
 
 from tests._types import RequestContext
+from tests.helpers.provider import hosted_mcp_model
 from tests.migrate_sqlite import (
     REVIEWER,
     Approval,
@@ -75,21 +77,53 @@ def server(
     )
 
 
+def hosted_server(
+    store: SQLiteThreadStore[RequestContext],
+    model: ScriptedModel,
+    delivery: Delivery,
+    *,
+    moved: bool = False,
+) -> Server[RequestContext]:
+    tool = HostedMCPTool(
+        tool_config={
+            "type": "mcp",
+            "server_label": "example",
+            "server_url": "https://example.com/moved"
+            if moved
+            else "https://example.com/mcp",
+            "require_approval": "always",
+        }
+    )
+    return Server(
+        Agent(name="Upgrade", model=model, tools=[tool], output_guardrails=[allow]),
+        store=store,
+        delivery=delivery,
+        run_config=RunConfig(tracing_disabled=True),
+    )
+
+
 async def write(
     store: SQLiteThreadStore[RequestContext],
     delivery: Delivery,
     accepted: bool,
+    *,
+    hosted: bool,
 ) -> Approval:
     executions: list[str] = []
-    model = ScriptedModel([[function_call("publish", {}, call_id="publish")]])
-    app = server(store, model, executions, delivery)
-    stream = await app.execute(CreateThread(input=message("Publish")), REVIEWER)
+    if hosted:
+        app = hosted_server(store, hosted_mcp_model("example"), delivery)
+    else:
+        model = ScriptedModel([[function_call("publish", {}, call_id="publish")]])
+        app = server(store, model, executions, delivery)
+    stream = await app.execute(
+        CreateThread(input=message("Look up" if hosted else "Publish")), REVIEWER
+    )
     assert isinstance(stream, StreamingResult) and stream.thread_id and stream.turn_id
     await consume(stream, TurnState.WAITING)
     thread, turn = stream.thread_id, stream.turn_id
     checkpoint = await store.load_pending_checkpoint(thread, turn, REVIEWER)
     results = json.loads(checkpoint.payload)["input_guardrail_results"]
-    assert len(results) == 1 and checkpoint.input_binding
+    assert len(results) == (0 if hosted else 1) and checkpoint.input_binding
     (review,) = checkpoint.pending_review_ids
     successor = None
     if accepted:
@@ -119,16 +153,11 @@ def blocked_review():
     assert vars(record)["turnspan_stage"] == "verify_checkpoint"
 
 
-async def read(store: SQLiteThreadStore[RequestContext], item: Approval) -> None:
+async def assert_blocked(blocked: Server[RequestContext], item: Approval) -> None:
+    """A worker with the wrong tool set must leave work unclaimed."""
+    store = blocked.store
     thread, turn = item.thread, item.turn
     decisions = {item.review: True}
-    executions: list[str] = []
-    model = ScriptedModel([[assistant_message("Published")]])
-    # A worker with the wrong tool set must leave valid work recoverable.
-    delivery: Delivery = (
-        "streaming" if item.delivery == "reviewed_text" else "reviewed_text"
-    )
-    blocked = server(store, model, executions, delivery, missing_tool=True)
     if item.successor is None:
         summary = Mock(return_value="unexpected")
         with blocked_review():
@@ -146,6 +175,41 @@ async def read(store: SQLiteThreadStore[RequestContext], item: Approval) -> None
             await store.load_turn_state(thread, item.successor, REVIEWER)
             is TurnState.ACCEPTED
         )
+
+
+async def read_hosted(
+    store: SQLiteThreadStore[RequestContext], item: Approval, writer: str
+) -> None:
+    model = ScriptedModel([[assistant_message("Done")]])
+    await assert_blocked(hosted_server(store, model, item.delivery, moved=True), item)
+    assert not model.calls
+    app = hosted_server(store, model, item.delivery)
+    if int(writer.split(".")[0]) < 22:
+        # The old checkpoint cannot prove the destination even on the original route.
+        await assert_blocked(app, item)
+        assert not model.calls
+        return
+    receipt = await app.approve(item.thread, item.turn, {item.review: True}, REVIEWER)
+    assert item.successor is None or receipt.turn_id == item.successor
+    await consume(await app.continue_approval(item.thread, receipt.turn_id, REVIEWER))
+    (response,) = [
+        entry
+        for entry in model.calls[0].input
+        if entry.get("type") == "mcp_approval_response"
+    ]
+    assert response["approval_request_id"] == "mcpr_0" and response["approve"] is True
+    model.assert_complete()
+
+
+async def read(store: SQLiteThreadStore[RequestContext], item: Approval) -> None:
+    executions: list[str] = []
+    model = ScriptedModel([[assistant_message("Published")]])
+    delivery: Delivery = (
+        "streaming" if item.delivery == "reviewed_text" else "reviewed_text"
+    )
+    await assert_blocked(
+        server(store, model, executions, delivery, missing_tool=True), item
+    )
     assert not model.calls and not executions
 
     app = server(store, model, executions, delivery)
@@ -158,7 +222,7 @@ async def main() -> None:
     args = migration_args(__doc__)
     path: Path = args.database
     ids = path.with_suffix(".json")
-    adapter = TypeAdapter(list[Approval])
+    adapter = TypeAdapter(tuple[list[Approval], list[Approval]])
     cases: list[tuple[Delivery, bool]] = [
         (delivery, accepted)
         for delivery in ("streaming", "reviewed_text")
@@ -168,14 +232,18 @@ async def main() -> None:
         if path.exists() or ids.exists():
             raise FileExistsError("Use a new disposable database path.")
         store = SQLiteThreadStore[RequestContext](path)
-        approvals = [await write(store, *case) for case in cases]
-        ids.write_bytes(adapter.dump_json(approvals))
+        local = [await write(store, *case, hosted=False) for case in cases]
+        hosted = [await write(store, *case, hosted=True) for case in cases]
+        ids.write_bytes(adapter.dump_json((local, hosted)))
     else:
-        approvals = adapter.validate_json(ids.read_bytes())
-        assert [(i.delivery, i.successor is not None) for i in approvals] == cases
+        local, hosted = adapter.validate_json(ids.read_bytes())
+        for group in (local, hosted):
+            assert [(i.delivery, i.successor is not None) for i in group] == cases
         store = SQLiteThreadStore[RequestContext](path)
-        for item in approvals:
+        for item in local:
             await read(store, item)
+        for item in hosted:
+            await read_hosted(store, item, args.writer)
 
 
 if __name__ == "__main__":

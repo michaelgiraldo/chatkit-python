@@ -155,6 +155,7 @@ another opens them with the installed candidate.
 | --- | --- |
 | Conversation | Check integrity and caller isolation. Retry a message with private tool history. |
 | Approvals | Restore waiting and accepted reviews in both delivery modes. Preserve a receipt when the tool is missing. Execute it once after restoration. |
+| Hosted MCP | Reject a changed destination before claiming a decision. Check both delivery modes and refuse checkpoints written without destination verification. |
 | Browser tools | Resume waiting and accepted callbacks with all four memory and continuation combinations. Replay each result once. |
 
 The writer uses the SDK versions resolved for each Python interpreter
