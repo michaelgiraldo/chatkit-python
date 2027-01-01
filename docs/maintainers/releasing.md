@@ -41,7 +41,7 @@ only final `X.Y.Z` versions. The tag for 20.0.0 is `v20.0.0`.
    major numbers. Link it from the release notes, `docs/_edition.md` and
    `zensical.toml`. Name changed and removed symbols such as `Server.__init__`.
    Minor and patch releases keep the current major upgrade guide.
-3. Run `make prepare-release TURNSPAN_VERSION=22.0.0`, substituting the
+3. Run `make prepare-release TURNSPAN_VERSION=23.0.0`, substituting the
    intended version. It verifies the latest public release, stages the version and
    `uv.lock` in a temporary directory, promotes the authored heading and
    records the migration writer in `release/previous.json`. It applies the
@@ -176,11 +176,14 @@ another opens them with the installed candidate.
 | Hosted MCP | Reject a changed destination before claiming a decision. Check both delivery modes and refuse checkpoints written without destination verification. |
 | Browser tools | Resume waiting and accepted callbacks with all four memory and continuation combinations. Replay each result once. |
 
-The writer uses the SDK versions resolved for each Python interpreter
-in the previous release manifest, `release/previous.json`. Check
-`version` and both `consumers` entries after running `make prepare-release`.
-Keep this migration fixture pinned until preparing the next release. Add regression cases for
-changes to saved data and run the [custom store checks](../guides/custom-store.md).
+Check `version` and both `consumers` entries in `release/previous.json`
+after running `make prepare-release`. Each writer installs the SDKs recorded
+for its Python interpreter. A Git-based Agents SDK entry includes the
+version and full commit SHA. The verifier checks the wheel requirement,
+then checks the installed source when that release becomes the writer.
+
+Keep this fixture pinned until preparing the next release. Add regression
+cases for changes to saved data and run the [custom store checks](../guides/custom-store.md).
 
 ## Verify the merged commit
 

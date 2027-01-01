@@ -23,8 +23,11 @@ Use [`chatkit_openapi()`](../../guides/http-delivery.md#describe-the-endpoint-in
 as the route's `openapi_extra` to show operation-specific request fields, JSON replies and event streams.
 
 Adapter responses carry `Cache-Control: no-store` and a server-generated
-`X-Request-ID` header. Malformed JSON
-returns HTTP 400. Inaccessible resources, conflicts and invalid operations
+`X-Request-ID` header. When live input is enabled, the adapter also sends
+[thread and turn IDs](../../guides/http-delivery.md#describe-the-endpoint-in-openapi)
+on new streams.
+
+Malformed JSON returns HTTP 400. Inaccessible resources, conflicts and invalid operations
 return HTTP 404, 409 and 422 respectively. Unexpected operation failures
 before streaming return a generic HTTP 500 with a reference. Application
 middleware and authentication run outside this adapter.

@@ -84,6 +84,12 @@ from that signature. Add `openapi_extra=chatkit_openapi()` to the POST
 route to document each operation’s parameters, status codes and `X-Request-ID`.
 Add authentication and app-specific errors on the route.
 
+With [live input](respond-to-user-message.md#correct-a-running-agent)
+enabled, new streams also return `X-Turnspan-Thread-ID` and
+`X-Turnspan-Turn-ID`. Expose these headers to cross-origin clients and
+percent-decode each value once. A replay omits them. Send corrections
+to a separate authenticated app endpoint.
+
 In the [local demo](../quickstart.md), open `/docs` and inspect `POST /chatkit`.
 The `threads.list` example returns a JSON page. A `threads.create` request
 returns `text/event-stream`. After a stream starts, watch for an error event

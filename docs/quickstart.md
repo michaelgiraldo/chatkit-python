@@ -9,9 +9,11 @@ command from the [corresponding GitHub release](https://github.com/michaelgirald
 
 ## Run your ChatKit server
 
-Stop older demos and back up existing databases. Opening an older SQLite
-file upgrades it to schema 5. [Finish any local function reviews](migrations/22-to-23.md)
-on the original workers before switching versions.
+The demo needs Git access to GitHub to install the [pinned Agents SDK](migrations/22-to-23.md#verify-the-sdk-source).
+
+If you’re reusing a database, [finish local function reviews](migrations/22-to-23.md)
+on the original workers, stop older demos and back up the file. Turnspan
+upgrades older SQLite files to schema 5 on open.
 Coming from Turnspan 19? [Switch packages in a fresh environment](migrations/19-to-20.md) first.
 
 The scripted demo opens `chatkit-demo.db` on the first valid
