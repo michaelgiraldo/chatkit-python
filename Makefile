@@ -41,7 +41,8 @@ dependency-check:
 	$(UV) audit $(UV_LOCK_ARGS)
 
 sdk-check:
-	$(UV) run --no-project --isolated python scripts/check-sdk.py "$$OPENAI_VERSION" "$$AGENTS_VERSION" $(if $(filter 1,$(FULL)),--full)
+	$(UV) run --no-project --isolated python scripts/check-sdk.py --candidate \
+		"$$OPENAI_VERSION" "$$AGENTS_VERSION" "$$AGENTS_REVISION" $(if $(filter 1,$(FULL)),--full)
 
 sdk-min-check:
 	$(UV) run $(UV_LOCK_ARGS) --isolated --only-dev python scripts/check-sdk.py --minimum

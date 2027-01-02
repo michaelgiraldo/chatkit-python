@@ -99,6 +99,23 @@ to a summary. The original result stays in local
 history and can appear in a later unfiltered request. If the app must
 never store a field, remove it before the tool returns its result.
 
+## Set provider options
+
+Turnspan checks settings after applying `RunConfig` overrides to the
+starting agent and handoff targets. Check independent SDK runs inside
+tools, including `Agent.as_tool()`, separately. Keep the following fields out of `extra_args` and `extra_body`, including
+an `extra_body` nested in `extra_args`.
+
+| Fields | Where to configure them |
+| --- | --- |
+| `store`, `reasoning`, `tool_choice` | Set these directly on `ModelSettings`. |
+| `model`, `instructions`, `tools` | Configure the agent. A raw tool list can silently replace all registered tools. |
+| `input`, `messages`, `previous_response_id`, `conversation`, `stream` | Choose the server’s memory and delivery settings. Turnspan supplies the checked input and the correct parent. |
+
+Turnspan rejects `background=True` and persistent reasoning because a
+request worker cannot resume detached work. Other provider options such
+as metadata still pass through.
+
 ## Continue from an OpenAI Responses ID
 
 Set `memory="responses"` on a server using the OpenAI Responses API when your
@@ -163,7 +180,7 @@ history with a successful reply, and restore the original predecessor on retry.
 Run the [thread store checks](../guides/custom-store.md#check-your-apps-store)
 against a disposable database to exercise the private-history contract.
 
-[Rehearse the schema 5 upgrade](../migrations/22-to-23.md#switch-writers-together)
+For a database from before Turnspan 23, [rehearse the schema 5 upgrade](../migrations/22-to-23.md#switch-writers-together)
 on a copy before switching writers. For databases from Turnspan 15 or earlier, also
 [check the transcript order](../migrations/15-to-16.md#upgrade-a-sqlite-database).
 For Turnspan 14 or earlier, review [how private history starts](../migrations/14-to-15.md#migrate-existing-threads).

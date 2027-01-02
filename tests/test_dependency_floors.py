@@ -105,6 +105,32 @@ source = {{ git = "{repo}?rev={revision}#{revision}" }}
     assert candidates("3.73.0", "") == ["openai==3.73.0", pin]
     assert candidates("", "0.28.0") == ["openai==3.72.0", "openai-agents==0.28.0"]
 
+    candidate = "b" * 40
+    # A candidate must come from the official repository, even with another lock source.
+    git = f"openai-agents @ git+https://github.com/openai/openai-agents-python.git@{candidate}"
+    assert candidates("", "", candidate) == ["openai==3.72.0", git]
+    assert candidates("3.73.0", "", candidate) == ["openai==3.73.0", git]
+    with pytest.raises(SystemExit, match="either AGENTS_VERSION or AGENTS_REVISION"):
+        candidates("", "0.28.0", candidate)
+
+
+@pytest.mark.parametrize(
+    "revision",
+    [
+        "main",
+        "a" * 7,
+        "A" * 40,
+        "g" * 40,
+        "a" * 41,
+        "a" * 40 + "\n",
+        "https://example.org/sdk.git@" + "a" * 40,
+    ],
+)
+def test_candidate_requires_an_immutable_agents_commit(revision):
+    candidates = runpy.run_path(str(CHECK_SDK))["sdk_pins"]
+    with pytest.raises(SystemExit, match="AGENTS_REVISION must be"):
+        candidates("3.73.0", "", revision)
+
 
 @pytest.mark.parametrize(
     "mismatch", ["registry", "repo", "branch", "revision", "resolved"]

@@ -9,8 +9,8 @@ Use the verified wheel URL and SHA-256 from the release notes.
 The release manifest identifies the source commit that produced the wheel.
 For development checkouts, pin the full source commit.
 
-Turnspan 23 requires Git access to GitHub to install the pinned Agents SDK,
-even when installing Turnspan from a wheel. [Verify the installed SDK revision](../migrations/22-to-23.md#verify-the-sdk-source).
+Turnspan 24 requires Git access to GitHub to install the pinned Agents SDK,
+even when installing Turnspan from a wheel. [Verify the installed SDK revision](../migrations/23-to-24.md#verify-the-sdk-source).
 The published SDK wheel with the same version lacks the required changes.
 
 ## Choose install extras
@@ -35,10 +35,9 @@ templates.
 
 ## Pin Turnspan as a dependency
 
-Before changing an existing app’s pin, follow the [upgrade guide for Turnspan 23](../migrations/22-to-23.md).
-Finish outstanding local function approvals on the original workers and
-back up SQLite before opening the database with Turnspan 23. For earlier
-upgrades, start with the [changelog](../release.md).
+For [Turnspan 23 to 24](../migrations/23-to-24.md), review provider settings
+and handoff names before changing the pin. Apps on Turnspan 22 or earlier
+should first [prepare their approvals and SQLite databases](../migrations/22-to-23.md).
 
 Choose a [published release](https://github.com/michaelgiraldo/chatkit-python/releases)
 from 20.0.0 onward. For Turnspan 19 or earlier, use that release’s own
@@ -109,16 +108,25 @@ dependency requirements. An exact app pin to a released version may report
 a mismatch because the temporary environment uses the candidate. Investigate
 missing packages or incompatible runtime dependencies reported by the check.
 
-The candidate can replace packages in the temporary environment. Check
-the [Agents SDK revision](../migrations/22-to-23.md#verify-the-sdk-source)
-with the temporary environment's Python. Before adopting a release, update
-the version and source pin, regenerate the lockfile, and run `uv sync --locked`
-again.
+When the candidate pins the Agents SDK to Git, compare the installed
+revision with the full SHA in the candidate’s `pyproject.toml`. Different
+commits can report the same package version.
+
+```sh
+"$candidate_env/bin/python" -c 'from importlib.metadata import distribution
+source = distribution("openai-agents").origin
+print(source.vcs_info.commit_id if source and hasattr(source, "vcs_info") else "No Git revision")'
+```
+
+The [Turnspan 24 verification example](../migrations/23-to-24.md#verify-the-sdk-source)
+uses the SHA for that published wheel. Before adopting a new release,
+update the version and source pin, regenerate the lockfile, and run
+`uv sync --locked` again.
 
 ## Verify the installed build
 
 For a direct GitHub install, use the Python interpreter that runs your app.
-Replace `EXPECTED_VERSION` with the full version, such as `23.0.0`.
+Replace `EXPECTED_VERSION` with the full version, such as `24.0.0`.
 Replace `EXPECTED_SOURCE_URL` with the pinned HTTPS archive or wheel URL
 before its hash fragment. Copy the URL exactly, preserving URL encoding.
 This checks installed metadata. Verify the wheel digest separately

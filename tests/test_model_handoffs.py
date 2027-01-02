@@ -102,7 +102,7 @@ async def test_filtered_handoff_survives_restart_and_retry(tmp_path: Path):
 
 
 @pytest.mark.parametrize("dynamic", [False, True])
-@pytest.mark.parametrize("incompatible", ["guardrail", "store"])
+@pytest.mark.parametrize("incompatible", ["guardrail", "store", "extra_body"])
 async def test_provider_mode_checks_handoff_target_before_model_call(
     tmp_path: Path, dynamic: bool, incompatible: str, caplog: pytest.LogCaptureFixture
 ):
@@ -111,7 +111,10 @@ async def test_provider_mode_checks_handoff_target_before_model_call(
         name="Child",
         model=target_model,
         output_guardrails=[allow_text] if incompatible == "guardrail" else [],
-        model_settings=ModelSettings(store=False if incompatible == "store" else None),
+        model_settings=ModelSettings(
+            store=False if incompatible == "store" else None,
+            extra_body={"store": False} if incompatible == "extra_body" else None,
+        ),
     )
     root = Agent(
         name="Parent",
@@ -137,7 +140,7 @@ async def test_provider_mode_checks_handoff_target_before_model_call(
         assert vars(record)["turnspan_stage"] == "validate_policy"
         assert vars(record)["turnspan_turn_id"] == stream.turn_id
     else:
-        with pytest.raises(ValueError, match="guardrails|storage"):
+        with pytest.raises(ValueError, match="guardrails|storage|ModelSettings"):
             build()
     assert not target_model.calls
 

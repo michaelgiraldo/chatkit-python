@@ -85,7 +85,8 @@ uv run --locked --isolated --no-dev python -m docs.examples.check_models \
 The [example](../examples/check_models.py) uses the SDK to page through
 [the model catalog](https://developers.openai.com/api/reference/resources/models/methods/list)
 and prints only the requested IDs and any announced shutdown dates.
-It stops when it finds every ID and makes no inference requests.
+A presence check stops after the page containing the last requested ID.
+The check makes no inference requests.
 
 By default, a scheduled shutdown is informational. To check a deployment
 window in CI, pass the last day the models must remain available. For
@@ -97,8 +98,10 @@ uv run --locked --isolated --no-dev python -m docs.examples.check_models \
   --require-active-through 2027-03-31 gpt-6.2-sol gpt-6.3-astra
 ```
 
-A `null` shutdown date means no shutdown has been announced. If the field
-is missing or invalid, the date check is inconclusive. Check
+Date checks read all advertised pages, even after finding every ID.
+A `null` shutdown date means no shutdown has been announced. A missing
+or invalid date field, conflicting records for one requested ID, or
+interrupted pagination makes the check inconclusive. Check
 [API deprecations](https://developers.openai.com/api/docs/deprecations#best-practices)
 before proceeding.
 

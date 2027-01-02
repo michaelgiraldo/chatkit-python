@@ -96,7 +96,7 @@ class _StreamedOutput:
         self._converter = converter
         self._produced_items = produced_items
         self._message_ids: dict[tuple[str, int], str] = {}
-        self._unconfirmed_messages: list[str] = []
+        self._unconfirmed_items: list[str] = []
         self._message_phases: dict[str, AssistantMessagePhase] = {}
         self._annotations: Counter[tuple[str, int]] = Counter()
         self._images: dict[tuple[str, int], GeneratedImageItem] = {}
@@ -106,7 +106,7 @@ class _StreamedOutput:
     ) -> tuple[ThreadItemRemovedEvent, ...]:
         # A steer can interrupt after output_item.done but before the SDK
         # accepts the response. Only a new response without a terminal event
-        # supersedes messages already sent to the browser.
+        # supersedes messages and images already sent to the browser.
         if event.type in {
             "response.completed",
             "response.incomplete",
@@ -114,15 +114,16 @@ class _StreamedOutput:
             "response.error",
             "error",
         }:
-            self._unconfirmed_messages.clear()
+            self._unconfirmed_items.clear()
         if event.type != "response.created":
             return ()
 
-        stale = self._unconfirmed_messages
-        self._unconfirmed_messages = []
+        stale = self._unconfirmed_items
+        self._unconfirmed_items = []
         self._message_ids.clear()
         self._message_phases.clear()
         self._annotations.clear()
+        self._images.clear()
         self._produced_items.difference_update(stale)
         return tuple(ThreadItemRemovedEvent(item_id=item_id) for item_id in stale)
 
@@ -130,7 +131,7 @@ class _StreamedOutput:
         key = (item_id, output_index)
         if key not in self._message_ids:
             self._message_ids[key] = self._context.generate_id("message")
-            self._unconfirmed_messages.append(self._message_ids[key])
+            self._unconfirmed_items.append(self._message_ids[key])
         return self._message_ids[key]
 
     async def _message(
@@ -174,6 +175,7 @@ class _StreamedOutput:
                     image=None,
                 )
                 self._images[event.item.id, event.output_index] = image
+                self._unconfirmed_items.append(image.id)
                 self._produced_items.add(image.id)
                 return ThreadItemAddedEvent(item=image)
 

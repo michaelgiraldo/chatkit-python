@@ -11,6 +11,7 @@ from pathlib import Path
 if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.check_suites import SDK_TESTS
+from scripts.release_core import AGENTS_GIT_URL, COMMIT_PATTERN
 
 
 def git_pins(packages: list[dict]) -> dict[str, str]:
@@ -19,7 +20,7 @@ def git_pins(packages: list[dict]) -> dict[str, str]:
     for package in packages:
         if url := package.get("source", {}).get("git"):
             name = package["name"]
-            match = re.fullmatch(r"(https://[^?#]+)\?rev=([0-9a-f]{40})#\2", url)
+            match = re.fullmatch(rf"(https://[^?#]+)\?rev=({COMMIT_PATTERN})#\2", url)
             if not match or name in pins:
                 sys.exit(f"Expected one immutable Git revision for {name} in uv.lock.")
             pins[name] = f"{name} @ git+{match[1]}@{match[2]}"
@@ -51,17 +52,26 @@ def run_tests(pins: list[str], *, full: bool) -> None:
     sys.exit(pytest.main(["-W", "error::DeprecationWarning", *tests]))
 
 
-def sdk_pins(openai: str, agents: str) -> list[str]:
-    if not (openai or agents):
-        sys.exit("Pass OPENAI_VERSION or AGENTS_VERSION to make sdk-check.")
+def sdk_pins(openai: str, agents: str, revision: str = "") -> list[str]:
+    if not (openai or agents or revision):
+        sys.exit(
+            "Pass OPENAI_VERSION, AGENTS_VERSION or AGENTS_REVISION to make sdk-check."
+        )
+    if agents and revision:
+        sys.exit("Choose either AGENTS_VERSION or AGENTS_REVISION.")
+    if revision and not re.fullmatch(COMMIT_PATTERN, revision):
+        sys.exit("AGENTS_REVISION must be a full lowercase 40-character commit SHA.")
     with Path("uv.lock").open("rb") as lock:
         packages = tomllib.load(lock)["package"]
     locked = {p["name"]: f"{p['name']}=={p['version']}" for p in packages}
     locked.update(git_pins(packages))
-    return [
-        f"openai=={openai}" if openai else locked["openai"],
-        f"openai-agents=={agents}" if agents else locked["openai-agents"],
-    ]
+    if openai:
+        locked["openai"] = f"openai=={openai}"
+    if agents:
+        locked["openai-agents"] = f"openai-agents=={agents}"
+    if revision:
+        locked["openai-agents"] = f"openai-agents @ {AGENTS_GIT_URL}@{revision}"
+    return [locked["openai"], locked["openai-agents"]]
 
 
 def prepare_environment(pins: list[str], *, full: bool) -> None:
@@ -165,9 +175,9 @@ if __name__ == "__main__":
             run_tests(pins, full=False)
         case ["--run-full", *pins]:
             run_tests(pins, full=True)
-        case [openai, agents]:
-            prepare_environment(sdk_pins(openai, agents), full=False)
-        case [openai, agents, "--full"]:
-            prepare_environment(sdk_pins(openai, agents), full=True)
+        case ["--candidate", openai, agents, revision]:
+            prepare_environment(sdk_pins(openai, agents, revision), full=False)
+        case ["--candidate", openai, agents, revision, "--full"]:
+            prepare_environment(sdk_pins(openai, agents, revision), full=True)
         case _:
-            sys.exit("Use make sdk-check with OPENAI_VERSION or AGENTS_VERSION.")
+            sys.exit("Use make sdk-check to test candidate SDKs.")

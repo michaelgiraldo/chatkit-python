@@ -126,7 +126,9 @@ class ApprovalInputs:
             for entry in response.get("functions", [])
             if entry.get("agent_run_state") is not None
         ]
-        pending = pending_functions(state) if calls is not None else []
+        # Verify the owner before publishing a wait, even without handoff
+        # guardrails. Only recovery needs to recompute argument previews.
+        pending = pending_functions(state)
         # A hosted rejection still has to reach the original server.
         hosted = pending_hosted_servers(state)
         items = state.get("generated_items", [])

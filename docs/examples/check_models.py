@@ -87,8 +87,13 @@ def _calendar_date(value: str) -> date:
     return day
 
 
+def _shutdown_record(model: Model) -> tuple[bool, str | None]:
+    # The SDK maps both an omitted field and an explicit null to None.
+    return "shutdown_date" in model.model_fields_set, model.shutdown_date
+
+
 async def _lookup(
-    client: AsyncOpenAI, wanted: set[str], *, confirm_absence: bool
+    client: AsyncOpenAI, wanted: set[str], *, require_complete: bool
 ) -> dict[str, Model]:
     found: dict[str, Model] = {}
     cursors: set[str] = set()
@@ -104,13 +109,20 @@ async def _lookup(
             ):
                 raise CatalogError("Missing model ID. Retry the check.")
             if model.id in wanted:
-                found[model.id] = model
-                if len(found) == len(wanted):
-                    return found
+                previous = found.setdefault(model.id, model)
+                if _shutdown_record(previous) != _shutdown_record(model):
+                    raise CatalogError(
+                        "Conflicting shutdown information. Retry the check."
+                    )
+        # A later page can contradict a shutdown date. Only a presence
+        # check can stop as soon as every requested ID has been found.
+        complete = len(found) == len(wanted)
+        if complete and not require_complete:
+            return found
         if "has_more" not in page.model_fields_set:
-            # An unpaged response can confirm presence, but an incomplete
-            # listing must never trigger a public missing-model report.
-            if confirm_absence:
+            # A single unpaged response can confirm presence. A paginated
+            # listing must always terminate explicitly for a date check.
+            if require_complete and (cursors or not complete):
                 raise CatalogError("Cannot confirm the end of the model listing.")
             return found
         if page.has_more is False:
@@ -133,15 +145,15 @@ async def _lookup(
 
 
 def _shutdown_date(model: Model) -> date | None:
-    # The SDK maps both an omitted field and an explicit null to None.
-    if "shutdown_date" not in model.model_fields_set:
+    present, value = _shutdown_record(model)
+    if not present:
         raise CatalogError(
             f"No shutdown information for {model.id}. Check API deprecations."
         )
-    if model.shutdown_date is None:
+    if value is None:
         return None
     try:
-        return _calendar_date(model.shutdown_date)
+        return _calendar_date(value)
     except TypeError, ValueError:
         raise CatalogError(
             f"Invalid shutdown date for {model.id}. Check API deprecations."
@@ -157,7 +169,10 @@ async def check_models(
 ) -> bool:
     """Report only requested IDs after completing the requested checks."""
     found = await _lookup(
-        client, set(model_ids), confirm_absence=actions_output is not None
+        client,
+        set(model_ids),
+        require_complete=require_active_through is not None
+        or actions_output is not None,
     )
     report = []
     results = dict.fromkeys(model_ids, "ok")

@@ -49,8 +49,8 @@ and local links. Choose additional checks based on what changed.
 - `make sdk-min-check` checks direct minimums and runs the full suite with
   all runtime extras.
 - Run `make sdk-check OPENAI_VERSION=3.77.0` to test the OpenAI client
-  with the locked Agents SDK Git revision. Leave `AGENTS_VERSION` unset
-  to keep that revision. Add `FULL=1` for the full suite. See the
+  with the locked Agents SDK Git revision. Leave `AGENTS_VERSION` and
+  `AGENTS_REVISION` unset to keep that revision. Add `FULL=1` for the full suite. See the
   [SDK checks](docs/maintainers/upstream.md#sdk-checks).
 
 ### Wheels and browser tests
@@ -81,7 +81,7 @@ that also exist on GitHub.
 Add new pages to [zensical.toml](zensical.toml) and stage them before
 `make docs-check`. The [link checker](scripts/check-docs-links.py) uses the
 Git index to detect links to files missing from a commit. For breaking
-changes, update the [migration guide](docs/migrations/22-to-23.md) and
+changes, update the [migration guide](docs/migrations/23-to-24.md) and
 [changelog](docs/release.md). Follow the [release guide](docs/maintainers/releasing.md)
 to verify the exact commit and advance the published manual. Use
 `make stable-docs` to check the published manual and install link.

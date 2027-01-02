@@ -52,11 +52,13 @@ before changing the guidance for affected versions.
 
 ## SDK checks
 
-This checkout pins [Agents SDK commit `1f447a8`](https://github.com/openai/openai-agents-python/commit/1f447a8bb80038fcd9e7db494eb5b86b84a4d34b)
+This checkout pins [Agents SDK commit `2f528e5`](https://github.com/openai/openai-agents-python/commit/2f528e51155b440faded31ef9b6739e13d2396cc)
 and locks [OpenAI Python 3.77.0](https://github.com/openai/openai-python/releases/tag/v3.77.0).
-The Agents SDK reports `0.30.0` for both the pinned source and the earlier
-index release. [Verify the installed Git revision](../migrations/22-to-23.md#verify-the-sdk-source)
-before comparing results. Keep these checks when testing a candidate.
+The pinned source, the Turnspan 23 pin and the index release all report
+`0.30.0`. Check the installed Git revision in the `sdk-check` output before
+comparing results. Use the installation check for the corresponding
+wheel, [Turnspan 24](../migrations/23-to-24.md#verify-the-sdk-source) or
+[Turnspan 23](../migrations/22-to-23.md#verify-the-sdk-source).
 
 - A [resumed handoff](https://github.com/openai/openai-agents-python/pull/6883)
   must filter earlier results from the interrupted turn. The 0.28 and 0.29
@@ -77,10 +79,10 @@ Turnspan's delivery outcome and the saved turn separately.
 ### Replace the Agents SDK Git pin
 
 Compare the candidate with the
-[changes since 0.30.0](https://github.com/openai/openai-agents-python/compare/v0.30.0...1f447a8bb80038fcd9e7db494eb5b86b84a4d34b).
+[changes since 0.30.0](https://github.com/openai/openai-agents-python/compare/v0.30.0...2f528e51155b440faded31ef9b6739e13d2396cc).
 Before restoring an index requirement, confirm the release includes
 the behavior Turnspan uses. Rehearse the upgrade with the published
-Turnspan 22 wheel as the writer.
+Turnspan 23 wheel as the writer.
 
 - [Remote queues](https://github.com/openai/openai-agents-python/pull/7024)
   carry [corrections for a running agent](../guides/respond-to-user-message.md#correct-a-running-agent).
@@ -93,9 +95,11 @@ Turnspan 22 wheel as the writer.
   Treat an unavailable preview separately from an empty argument dictionary.
   Test both in `tests/test_approval_arguments.py`.
 - [Declared handoffs](https://github.com/openai/openai-agents-python/pull/7154)
-  and [default model settings](https://github.com/openai/openai-agents-python/pull/7165)
-  affect the owner of a restored approval. Check that an ambiguous target
-  is rejected and reordered agent tools retain the original owner.
+  and [changes to the default model](https://github.com/openai/openai-agents-python/pull/7183)
+  affect the owner of a restored approval. Test reordered agent tools with
+  dictionary settings across a change to `OPENAI_DEFAULT_MODEL`. Confirm
+  only the selected tool runs. Ambiguous handoff destinations must fail
+  before a review becomes visible.
 - [Missing hosted MCP servers](https://github.com/openai/openai-agents-python/pull/7120)
   can stop SDK restoration. Keep Turnspan's earlier destination check before
   claiming a decision. Exercise moved and duplicate destinations in
@@ -111,14 +115,17 @@ Add SDK integration tests to `SDK_TESTS` in `scripts/check_suites.py`.
 The installed-wheel checks include that suite automatically. Keep the
 tests runnable with the wheel, its extras and the copied examples.
 
-Run the full suite on both Python versions. Leave `AGENTS_VERSION` unset
-to retain the Git pin. Setting it selects an index release, even when the
-version string matches the checkout. Change one SDK at a time to isolate
-regressions, then test the pair together.
+Run the full suite on both Python versions. Use `AGENTS_VERSION` to select
+an index release or `AGENTS_REVISION` to test a reviewed commit from the
+official Agents SDK repository. Supply a full lowercase commit SHA. The
+check verifies the installed source and leaves `uv.lock` unchanged. Omit
+both options to reuse the locked source while checking an OpenAI Python
+candidate. Change one SDK at a time, then test the pair together.
 
 ```sh
 for py in 3.14 3.15; do
-  make sdk-check FULL=1 TURNSPAN_PYTHON="$py" OPENAI_VERSION=3.77.0 || exit 1
+  make sdk-check FULL=1 TURNSPAN_PYTHON="$py" \
+    AGENTS_REVISION=2f528e51155b440faded31ef9b6739e13d2396cc || exit 1
 done
 ```
 

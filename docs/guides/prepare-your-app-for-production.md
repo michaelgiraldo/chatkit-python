@@ -7,7 +7,8 @@ app retains. Use a disposable account and synthetic messages for these checks.
 | --- | --- |
 | [Installed build](pin-the-fork.md#verify-what-serves-live-traffic) | The serving revision uses the intended wheel and source commit. |
 | [HTTP delivery](../migrations/20-to-21.md) | Stall the final write in a test. Confirm the app can reload a completed reply after failed delivery. |
-| [Store recovery](../migrations/22-to-23.md#switch-writers-together) | Finish local function approvals before upgrading. Upgrade a copy to schema 5 and test callbacks, new approvals and retry history after restart. |
+| [Provider settings](../migrations/23-to-24.md#move-provider-overrides) | Check the resolved settings on the starting agent and exercise dynamic handoff targets. |
+| [Store recovery](../migrations/23-to-24.md#rehearse-the-upgrade) | Resume a waiting review, an accepted continuation and a callback after restart. For older databases, [prepare the schema 5 upgrade](../migrations/22-to-23.md#switch-writers-together) first. |
 | [Hosted MCP](../migrations/21-to-22.md) | Finish hosted approvals from Turnspan 21 or earlier before switching workers. A Turnspan 22 review can resume with the original agent, destination and approval mode. Test that a changed destination blocks it. |
 | [Access control](#security-and-authentication) | The owner can reopen a thread. Another visitor cannot read it or use its attachments. |
 | [Streaming](#check-thread-history-with-a-signed-visitor-session) | Stop a reply, reopen the partial result and send a follow-up. |

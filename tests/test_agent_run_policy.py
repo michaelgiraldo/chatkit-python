@@ -1,5 +1,6 @@
 """Exercise SDK run boundaries with the real runner and synthetic models."""
 
+import json
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Literal
@@ -111,6 +112,102 @@ def test_persistent_reasoning_requires_a_resumable_worker(
             store=SQLiteThreadStore[RequestContext](tmp_path / "deadline.db"),
             run_config=RunConfig(model_settings=persistent if override else None),
         )
+
+
+@pytest.mark.parametrize("memory", ["local", "responses"])
+@pytest.mark.parametrize("global_settings", [False, True])
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"extra_body": {"store": False}},
+        {"extra_args": {"extra_body": {"conversation": "private"}}},
+        {"extra_body": {"previous_response_id": "private"}},
+        {"extra_args": {"conversation": "private"}},
+        {"extra_body": {"input": "private"}},
+        {"extra_body": {"messages": []}},
+        {"extra_args": {"stream": False}},
+        {"extra_body": {"tools": []}},
+        {"extra_args": {"tool_choice": "none"}},
+        {"extra_body": {"model": "private"}},
+        {"extra_body": {"instructions": "private"}},
+        {"extra_args": {"background": True}},
+        {"extra_body": {"background": True}},
+        {
+            "extra_body": {
+                "reasoning": {"experimental": {"persistent": {"deadline": "24h"}}}
+            }
+        },
+        {"extra_body": ["private"]},
+    ],
+)
+def test_provider_overrides_cannot_replace_turn_state(
+    tmp_path: Path,
+    memory: Literal["local", "responses"],
+    global_settings: bool,
+    options,
+):
+    unsafe = ModelSettings(**options)
+    with pytest.raises(ConfigurationError, match="ModelSettings") as caught:
+        Server(
+            Agent(
+                name="Test",
+                model_settings=ModelSettings() if global_settings else unsafe,
+            ),
+            store=SQLiteThreadStore[RequestContext](tmp_path / "settings.db"),
+            run_config=RunConfig(model_settings=unsafe if global_settings else None),
+            memory=memory,
+        )
+    assert "private" not in str(caught.value)
+
+
+async def test_resolved_settings_preserve_extensions_and_provider_parent(
+    tmp_path: Path,
+):
+    bodies = []
+
+    def provider(request):
+        bodies.append(json.loads(request.content))
+        return httpx2.Response(
+            200,
+            text=responses_stream(len(bodies)),
+            headers={"Content-Type": "text/event-stream"},
+        )
+
+    async with mock_client(provider) as client:
+        server = Server(
+            Agent(
+                name="Test",
+                model=OpenAIResponsesModel("gpt-6-luna", client),
+                model_settings=ModelSettings(
+                    store=False,
+                    extra_body={"store": False},
+                    extra_args={"background": True},
+                ),
+            ),
+            store=SQLiteThreadStore[RequestContext](tmp_path / "resolved.db"),
+            memory="responses",
+            run_config=RunConfig(
+                tracing_disabled=True,
+                model_settings=ModelSettings(
+                    store=True,
+                    extra_body={"metadata": {"purpose": "test"}},
+                    extra_args={"background": False},
+                ),
+            ),
+        )
+        first = await server.execute(CreateThread(input=message("one")), OWNER)
+        assert isinstance(first, StreamingResult) and first.thread_id
+        await run(first)
+        second = await server.execute(
+            AddUserMessage(thread_id=first.thread_id, input=message("two")), OWNER
+        )
+        assert isinstance(second, StreamingResult)
+        await run(second)
+    assert [body.get("previous_response_id") for body in bodies] == [None, "resp_1"]
+    for body in bodies:
+        assert body["store"] is True and body["stream"] is True
+        assert body["background"] is False
+        assert body["metadata"] == {"purpose": "test"}
 
 
 @pytest.mark.parametrize("value", [-1, float("nan"), float("inf"), True, "5"])
