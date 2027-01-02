@@ -190,3 +190,37 @@ async def test_resumed_handoff_filters_the_entire_interrupted_turn(
     (call,) = delegate.calls
     assert "Record" in str(call.input)
     assert "internal detail" not in str(call.input)
+
+
+@pytest.mark.parametrize("guardrails", [False, True])
+async def test_ambiguous_handoff_cannot_leave_an_unreadable_approval(
+    tmp_path: Path, guardrails: bool
+):
+    """The SDK can route by tool name but a reviewer must identify one owner."""
+    model = ScriptedModel([
+        [function_call("select_left", {}, call_id="route")],
+        [function_call("record", {}, call_id="action")],
+    ])
+    server = Server(
+        Agent(
+            name="Root",
+            handoffs=[
+                handoff(Agent(name="Desk", tools=[record]), tool_name_override=name)
+                for name in ("select_left", "select_right")
+            ],
+        ),
+        store=SQLiteThreadStore[RequestContext](tmp_path / "ambiguous.db"),
+        run_config=RunConfig(
+            model=model, tracing_disabled=True, run_handoff_input_guardrails=guardrails
+        ),
+    )
+    result = await server.execute(CreateThread(input=message("Record")), OWNER)
+    assert isinstance(result, StreamingResult)
+    events = await run(result, TurnState.FAILED)
+    assert events[-1].type == "error"
+    assert result.thread_id and result.turn_id
+    assert (
+        await server.store.load_turn_state(result.thread_id, result.turn_id, OWNER)
+        == TurnState.FAILED
+    )
+    assert len(model.calls) == 2

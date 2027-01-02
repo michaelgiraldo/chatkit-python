@@ -173,6 +173,14 @@ you whether the service acted.
 
 ## Recover after a restart
 
+Give handoff destinations from the same agent distinct agent names.
+Two routes named `select_left` and `select_right` can reach different agents
+both named `Desk`. The SDK can make the transfer, but Turnspan cannot
+verify which desk owns a pending function by name. The turn fails before
+publishing a review, even when handoff input guardrails are off.
+Use names such as `Left desk` and `Right desk` and keep them stable across
+workers. For custom routing, declare the destinations in `Handoff.target_agents`.
+
 Turnspan verifies saved input results before it shows a review, accepts a
 new decision or opens a continuation. It checks again when execution starts.
 If a required result is missing or the policy no longer matches, handle
