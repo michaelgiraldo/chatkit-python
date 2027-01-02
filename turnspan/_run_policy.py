@@ -33,11 +33,14 @@ def _invalid_override(settings: ModelSettings) -> str | None:
             continue
         if not isinstance(fields, Mapping):
             return "ModelSettings.extra_body must be a mapping."
-        for field in ("store", "reasoning"):
+        for field in ("store", "reasoning", "tool_choice"):
             if field in fields:
                 return (
                     f"Set ModelSettings.{field} directly so Turnspan can validate it."
                 )
+        for field in ("model", "instructions", "tools"):
+            if field in fields:
+                return f"Configure {field} on the agent instead of using ModelSettings overrides."
         for field in (
             "input",
             "messages",

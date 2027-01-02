@@ -101,17 +101,19 @@ never store a field, remove it before the tool returns its result.
 
 ## Set provider options
 
-Set `store` and `reasoning` directly on `ModelSettings`. Use the server’s
-memory settings to choose how to continue a thread. Turnspan checks the
-effective settings after applying `RunConfig` overrides to the agent.
+Turnspan checks settings after applying `RunConfig` overrides to the agent.
+Keep the following fields out of `extra_args` and `extra_body`, including
+an `extra_body` nested in `extra_args`.
 
-Keep `input`, `messages`, `previous_response_id`, `conversation`, `stream`,
-`store` and `reasoning` out of `extra_args` and `extra_body`. These options
-can replace the checked input, attach a different conversation or prevent
-the next turn from finding its parent. Turnspan also rejects
-`background=True` and persistent reasoning because a request worker cannot
-resume detached work. Other provider options such as metadata still pass
-through.
+| Fields | Where to configure them |
+| --- | --- |
+| `store`, `reasoning`, `tool_choice` | Set these directly on `ModelSettings`. |
+| `model`, `instructions`, `tools` | Configure the agent. A raw tool list can silently replace all registered tools. |
+| `input`, `messages`, `previous_response_id`, `conversation`, `stream` | Choose the server’s memory and delivery settings. Turnspan supplies the checked input and the correct parent. |
+
+Turnspan rejects `background=True` and persistent reasoning because a
+request worker cannot resume detached work. Other provider options such
+as metadata still pass through.
 
 ## Continue from an OpenAI Responses ID
 

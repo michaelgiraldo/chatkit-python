@@ -126,6 +126,10 @@ def test_persistent_reasoning_requires_a_resumable_worker(
         {"extra_body": {"input": "private"}},
         {"extra_body": {"messages": []}},
         {"extra_args": {"stream": False}},
+        {"extra_body": {"tools": []}},
+        {"extra_args": {"tool_choice": "none"}},
+        {"extra_body": {"model": "private"}},
+        {"extra_body": {"instructions": "private"}},
         {"extra_args": {"background": True}},
         {"extra_body": {"background": True}},
         {
