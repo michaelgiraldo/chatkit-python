@@ -13,6 +13,7 @@ from urllib.parse import quote, urlsplit
 REPO = "michaelgiraldo/chatkit-python"
 GITHUB_REPO = f"https://github.com/{REPO}"
 CI_RUN_PATTERN = rf"{re.escape(GITHUB_REPO)}/actions/runs/[0-9]+"
+AGENTS_GIT_URL = "git+https://github.com/openai/openai-agents-python.git"
 COMMIT_PATTERN = r"[0-9a-f]{40}"
 SHA256_PATTERN = r"[0-9a-f]{64}"
 RELEASE_PYTHONS = ("3.14", "3.15")
@@ -143,11 +144,7 @@ def sdk_matrix(manifest: dict[str, Any]) -> dict[str, SDKPins]:
             raise ValueError("Invalid openai-agents pin in release matrix.")
         # A manifest may supply a commit, never an arbitrary installation URL.
         sdk_version, commit = match.groups()
-        url = (
-            f"git+https://github.com/openai/openai-agents-python.git@{commit}"
-            if commit
-            else None
-        )
+        url = f"{AGENTS_GIT_URL}@{commit}" if commit else None
         result[series] = SDKPins(client, sdk_version, url)
     if set(result) != set(RELEASE_PYTHONS):
         raise ValueError("Check both consumer Python versions.")
