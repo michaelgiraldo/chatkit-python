@@ -56,8 +56,9 @@ This checkout pins [Agents SDK commit `2f528e5`](https://github.com/openai/opena
 and locks [OpenAI Python 3.77.0](https://github.com/openai/openai-python/releases/tag/v3.77.0).
 The pinned source, the Turnspan 23 pin and the index release all report
 `0.30.0`. Check the installed Git revision in the `sdk-check` output before
-comparing results. The [Turnspan 23 installation check](../migrations/22-to-23.md#verify-the-sdk-source)
-applies only to the published wheel.
+comparing results. Use the installation check for the corresponding
+wheel, [Turnspan 24](../migrations/23-to-24.md#verify-the-sdk-source) or
+[Turnspan 23](../migrations/22-to-23.md#verify-the-sdk-source).
 
 - A [resumed handoff](https://github.com/openai/openai-agents-python/pull/6883)
   must filter earlier results from the interrupted turn. The 0.28 and 0.29

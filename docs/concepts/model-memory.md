@@ -101,8 +101,9 @@ never store a field, remove it before the tool returns its result.
 
 ## Set provider options
 
-Turnspan checks settings after applying `RunConfig` overrides to the agent.
-Keep the following fields out of `extra_args` and `extra_body`, including
+Turnspan checks settings after applying `RunConfig` overrides to the
+starting agent and handoff targets. Check independent SDK runs inside
+tools, including `Agent.as_tool()`, separately. Keep the following fields out of `extra_args` and `extra_body`, including
 an `extra_body` nested in `extra_args`.
 
 | Fields | Where to configure them |
@@ -179,7 +180,7 @@ history with a successful reply, and restore the original predecessor on retry.
 Run the [thread store checks](../guides/custom-store.md#check-your-apps-store)
 against a disposable database to exercise the private-history contract.
 
-[Rehearse the schema 5 upgrade](../migrations/22-to-23.md#switch-writers-together)
+For a database from before Turnspan 23, [rehearse the schema 5 upgrade](../migrations/22-to-23.md#switch-writers-together)
 on a copy before switching writers. For databases from Turnspan 15 or earlier, also
 [check the transcript order](../migrations/15-to-16.md#upgrade-a-sqlite-database).
 For Turnspan 14 or earlier, review [how private history starts](../migrations/14-to-15.md#migrate-existing-threads).

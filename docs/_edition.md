@@ -5,8 +5,8 @@
 <!-- --8<-- [end:cover] -->
 
 <!-- --8<-- [start:upgrade] -->
-- [Upgrade from Turnspan 22](migrations/22-to-23.md)
-  Finish local function reviews and back up SQLite before upgrading to schema 5.
+- [Upgrade from Turnspan 23](migrations/23-to-24.md)
+  Check provider settings, approval owners and the Agents SDK revision.
 <!-- --8<-- [end:upgrade] -->
 
 <!-- --8<-- [start:label] -->

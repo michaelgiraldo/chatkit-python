@@ -9,7 +9,11 @@ maintains its own distribution on PyPI.
 
 ## Unreleased
 
-- **Check provider overrides before upgrading.** Turnspan rejects raw
+**Upgrading from Turnspan 23?** Follow the [migration guide](migrations/23-to-24.md)
+to check model settings and handoff names before switching workers.
+Python 3.14 remains the minimum. SQLite stays at schema 5.
+
+- **Breaking change.** Turnspan rejects raw
   options that can replace the agent’s tools, checked input, parent
   response or delivery settings. Move them to the
   [agent, server or typed model settings](concepts/model-memory.md#set-provider-options).
@@ -23,7 +27,8 @@ maintains its own distribution on PyPI.
   completed image items. Queued corrections keep completed responses.
 - The Agents SDK dependency moves to
   [`2f528e5`](https://github.com/openai/openai-agents-python/commit/2f528e51155b440faded31ef9b6739e13d2396cc).
-  Regenerate your lockfile. Both Git revisions report `0.30.0`.
+  Regenerate your lockfile with Git access to GitHub. The previous and
+  new revisions both report `0.30.0`.
   Maintainers can [test an exact revision](maintainers/upstream.md#check-a-candidate-sdk)
   before changing the lockfile.
 - The [model monitor](guides/let-users-pick-tools-and-models.md#follow-the-picker-issue)

@@ -95,14 +95,14 @@ investigation to one step. For example, `thread.read` includes separate
 | `agent_model`, `agent_tool` | Check model or tool deadlines and external receipts. An uncertain `run_effect` write can stop the run even if the SDK converted a timeout into a tool result. |
 | `agent_input_guardrail`, `agent_output_guardrail` | A check failed to finish. Inspect the check and its dependencies. A parallel input check can fail after the model starts. Verify any side effects before retrying. |
 | `run_agent` | The SDK could not identify the source. Check callbacks, tools and external receipts before retrying. |
-| `validate_policy`, `agent_guardrail` | Check delivery settings for a configuration error. A guardrail tripwire means a check rejected the run, potentially after a tool ran. |
+| `validate_policy`, `agent_guardrail` | Check delivery settings and [provider overrides](../migrations/23-to-24.md#move-provider-overrides) on the active agent, including handoff targets. A guardrail tripwire means a check rejected the run, potentially after a tool ran. |
 | `normalize_model_exchange` | Check the SDK's history conversion and any required Responses ID. The exchange could not be prepared for persistence. |
 | `reserve_effect`, `resolve_effect` | Check the [effect receipt](execution.md#track-external-writes) and the destination. A missing confirmation can follow a successful write. |
 | `interrupt_execution` | Reload the attempt. Verify that the worker stopped and that the original attempt still owns the thread before retiring it. |
 | `start_turn`, `finish_turn` | Read the turn and verify the current owner. A start or finish failure can leave an accepted or running turn. |
 | `commit_model_reply`, `pause_for_approval` | Check the confirmed state and reload the saved reply or pending review when available. If `reconcile_turn` also failed, restore store access and repeat the read. |
 | `load_pending_checkpoint`, `format_review` | Check the store read or the application's summary formatter. Preserve the pending decision while investigating. |
-| `verify_checkpoint` | Check for an unfinished input guardrail, changed policy, mismatched review IDs or a [missing tool](tool-approvals.md#a-worker-no-longer-has-a-pending-tool). [Verify the saved approval](tool-approvals.md#recover-after-a-restart) before repeating any action. |
+| `verify_checkpoint` | Check for ambiguous handoff names, an unfinished input guardrail, changed policy, mismatched review IDs or a [missing tool](tool-approvals.md#a-worker-no-longer-has-a-pending-tool). [Verify the saved approval](tool-approvals.md#recover-after-a-restart) before repeating any action. |
 | `claim_approval`, `load_accepted_approval` | [Recover the receipt](tool-approvals.md#recover-after-a-restart) with the original decisions. Check the new turn's state before opening a stream. |
 | `retract_agent_output` | Check whether the rejected output is still visible in the thread. A failed deletion can leave previously streamed items in storage. |
 | `on_turn_finished` | Recover the observer's work from the settled outcome. Leave the agent run alone. |

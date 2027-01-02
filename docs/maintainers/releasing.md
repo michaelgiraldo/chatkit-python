@@ -41,7 +41,7 @@ only final `X.Y.Z` versions. The tag for 20.0.0 is `v20.0.0`.
    major numbers. Link it from the release notes, `docs/_edition.md` and
    `zensical.toml`. Name changed and removed symbols such as `Server.__init__`.
    Minor and patch releases keep the current major upgrade guide.
-3. Run `make prepare-release TURNSPAN_VERSION=23.0.0`, substituting the
+3. Run `make prepare-release TURNSPAN_VERSION=24.0.0`, substituting the
    intended version. It verifies the latest public release, stages the version and
    `uv.lock` in a temporary directory, promotes the authored heading and
    records the migration writer in `release/previous.json`. It applies the
@@ -136,7 +136,8 @@ unless you have tested the next series. Review the Python minimum separately.
 
 `make sdk-min-check` exercises all runtime extras and turns deprecation
 warnings into errors. Use `make sdk-check AGENTS_VERSION=VERSION` for a
-specific Agents SDK, or set `OPENAI_VERSION` to test the OpenAI client.
+published Agents SDK or `AGENTS_REVISION=FULL_SHA` for a reviewed Git
+commit. Set `OPENAI_VERSION` to test the OpenAI client.
 Add `FULL=1` for the full suite. [Review SDK behavior](upstream.md#sdk-checks)
 before changing the supported ranges.
 
@@ -172,7 +173,7 @@ another opens them with the installed candidate.
 | Fixture | What the candidate must prove |
 | --- | --- |
 | Conversation | Check integrity and caller isolation. Retry a message with private tool history. |
-| Approvals | Check waiting and accepted reviews in both delivery modes. A Turnspan 22 call with a newly available argument preview must stay unexecuted. Preserve its receipt and verify that a known waiting batch can be rejected. |
+| Approvals | Resume matching waiting and accepted reviews from Turnspan 23 in both delivery modes. Verify one execution per decision and block a missing tool before execution. |
 | Hosted MCP | Reject a changed destination before claiming a decision. Check both delivery modes and refuse checkpoints written without destination verification. |
 | Browser tools | Resume waiting and accepted callbacks with all four memory and continuation combinations. Replay each result once. |
 
