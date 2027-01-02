@@ -7,7 +7,7 @@ distribution is `turnspan`. Versions through 19 used `openai-chatkit` with a
 `+turnspan.N` suffix. The [upstream project](https://github.com/openai/chatkit-python)
 maintains its own distribution on PyPI.
 
-## Unreleased
+## Turnspan 24.0.0
 
 **Upgrading from Turnspan 23?** Follow the [migration guide](migrations/23-to-24.md)
 to check model settings and handoff names before switching workers.
