@@ -285,7 +285,9 @@ async def test_actions_exchanges_once_across_pages(
     assert "synthetic-" not in output.out
 
 
-@pytest.mark.parametrize("layout", ["adjacent", "after-last-id", "across-pages"])
+@pytest.mark.parametrize(
+    "layout", ["adjacent", "after-last-id", "across-pages", "later-page"]
+)
 @pytest.mark.parametrize(
     ("first", "repeat"),
     [
@@ -305,19 +307,20 @@ async def test_conflicting_shutdown_records_never_export_a_result(
     target = _model("target", **first)
     duplicate = _model("target", **repeat)
     second = _model("second", shutdown_date=None)
-    if layout == "across-pages":
+    if layout in {"across-pages", "later-page"}:
+        before = [target] if layout == "across-pages" else [target, second]
         responses.append(
             httpx2.Response(
                 200,
                 json={
                     "object": "list",
-                    "data": [target],
+                    "data": before,
                     "has_more": True,
-                    "last_id": "target",
+                    "last_id": before[-1]["id"],
                 },
             )
         )
-        data = [duplicate, second]
+        data = [duplicate, second] if layout == "across-pages" else [duplicate]
     elif layout == "after-last-id":
         data = [target, second, duplicate]
     else:
@@ -342,13 +345,28 @@ async def test_matching_shutdown_records_report_once(
     _, responses = actions_catalog
     data = [_model("target", shutdown_date=shutdown, created=i) for i in (1, 2)]
     responses.append(
-        httpx2.Response(200, json={"object": "list", "data": data, "has_more": True})
+        httpx2.Response(200, json={"object": "list", "data": data, "has_more": False})
     )
     assert await catalog.main() == status
     assert capsys.readouterr().out.count("target  listed") == 1
     assert json.loads((tmp_path / "output").read_text().removeprefix("catalog=")) == {
         "target": shutdown or "ok"
     }
+
+
+async def test_actions_incomplete_tail_cannot_close_a_picker_issue(
+    actions_catalog, tmp_path, capsys
+):
+    _, responses = actions_catalog
+    responses.extend([
+        _page("target", more=True),
+        httpx2.Response(200, json={"object": "list", "data": []}),
+    ])
+    with pytest.raises(SystemExit) as error:
+        await catalog.main()
+    assert error.value.code == 2
+    assert not (tmp_path / "output").exists()
+    assert not capsys.readouterr().out
 
 
 async def test_actions_renews_identity_after_an_expired_page_token(

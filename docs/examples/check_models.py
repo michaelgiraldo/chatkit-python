@@ -93,7 +93,7 @@ def _shutdown_record(model: Model) -> tuple[bool, str | None]:
 
 
 async def _lookup(
-    client: AsyncOpenAI, wanted: set[str], *, confirm_absence: bool
+    client: AsyncOpenAI, wanted: set[str], *, require_complete: bool
 ) -> dict[str, Model]:
     found: dict[str, Model] = {}
     cursors: set[str] = set()
@@ -114,13 +114,15 @@ async def _lookup(
                     raise CatalogError(
                         "Conflicting shutdown information. Retry the check."
                     )
-        # Check the whole page for conflicting duplicates before reporting success.
-        if len(found) == len(wanted):
+        # A later page can contradict a shutdown date. Only a presence
+        # check can stop as soon as every requested ID has been found.
+        complete = len(found) == len(wanted)
+        if complete and not require_complete:
             return found
         if "has_more" not in page.model_fields_set:
-            # An unpaged response can confirm presence, but an incomplete
-            # listing must never trigger a public missing-model report.
-            if confirm_absence:
+            # A single unpaged response can confirm presence. A paginated
+            # listing must always terminate explicitly for a date check.
+            if require_complete and (cursors or not complete):
                 raise CatalogError("Cannot confirm the end of the model listing.")
             return found
         if page.has_more is False:
@@ -167,7 +169,10 @@ async def check_models(
 ) -> bool:
     """Report only requested IDs after completing the requested checks."""
     found = await _lookup(
-        client, set(model_ids), confirm_absence=actions_output is not None
+        client,
+        set(model_ids),
+        require_complete=require_active_through is not None
+        or actions_output is not None,
     )
     report = []
     results = dict.fromkeys(model_ids, "ok")
