@@ -1,12 +1,13 @@
 """Validate agent configuration and authorize work inside one SDK run."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
 from agents import (
     Agent,
     AgentsException,
     ModelResponse,
+    ModelSettings,
     OpenAIChatCompletionsModel,
     RunConfig,
     RunContextWrapper,
@@ -20,6 +21,35 @@ from .agents import AgentContext
 from .diagnostics import Stage
 from .errors import ConfigurationError
 from .store import ThreadStore
+
+
+def _invalid_override(settings: ModelSettings) -> str | None:
+    """Protect the validated request from late SDK keyword and JSON merges."""
+    args = settings.extra_args
+    if args is not None and not isinstance(args, Mapping):
+        return "ModelSettings.extra_args must be a mapping."
+    for fields in (args, settings.extra_body, args.get("extra_body") if args else None):
+        if fields is None:
+            continue
+        if not isinstance(fields, Mapping):
+            return "ModelSettings.extra_body must be a mapping."
+        for field in ("store", "reasoning"):
+            if field in fields:
+                return (
+                    f"Set ModelSettings.{field} directly so Turnspan can validate it."
+                )
+        for field in (
+            "input",
+            "messages",
+            "conversation",
+            "previous_response_id",
+            "stream",
+        ):
+            if field in fields:
+                return f"Turnspan controls {field}. Remove it from ModelSettings overrides."
+        if fields.get("background") is not None and fields["background"] is not False:
+            return "ModelSettings cannot start background work outside the active turn."
+    return None
 
 
 def _declared_agents(root: Agent) -> Iterator[Agent]:
@@ -86,7 +116,10 @@ class RunPolicy:
                 raise ConfigurationError(reason)
 
     def incompatible_setting(self, agent: Agent) -> str | None:
-        reasoning = agent.model_settings.resolve(self.config.model_settings).reasoning
+        settings = agent.model_settings.resolve(self.config.model_settings)
+        if reason := _invalid_override(settings):
+            return reason
+        reasoning = settings.reasoning
         if reasoning and reasoning.experimental and reasoning.experimental.persistent:
             return "Persistent reasoning requires a worker that can resume provider checkpoints."
         if not self.responses:
@@ -95,12 +128,7 @@ class RunPolicy:
             return "Output guardrails require local model history."
         if isinstance(self.config.model or agent.model, OpenAIChatCompletionsModel):
             return "Provider-managed history requires a Responses model."
-        global_store = (
-            self.config.model_settings.store if self.config.model_settings else None
-        )
-        if global_store is False or (
-            global_store is None and agent.model_settings.store is False
-        ):
+        if settings.store is False:
             return "Provider-managed history requires response storage."
         for target in agent.handoffs:
             if not isinstance(target, Agent) and (

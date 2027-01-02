@@ -99,6 +99,20 @@ to a summary. The original result stays in local
 history and can appear in a later unfiltered request. If the app must
 never store a field, remove it before the tool returns its result.
 
+## Set provider options
+
+Set `store` and `reasoning` directly on `ModelSettings`. Use the server’s
+memory settings to choose how to continue a thread. Turnspan checks the
+effective settings after applying `RunConfig` overrides to the agent.
+
+Keep `input`, `messages`, `previous_response_id`, `conversation`, `stream`,
+`store` and `reasoning` out of `extra_args` and `extra_body`. These options
+can replace the checked input, attach a different conversation or prevent
+the next turn from finding its parent. Turnspan also rejects
+`background=True` and persistent reasoning because a request worker cannot
+resume detached work. Other provider options such as metadata still pass
+through.
+
 ## Continue from an OpenAI Responses ID
 
 Set `memory="responses"` on a server using the OpenAI Responses API when your
