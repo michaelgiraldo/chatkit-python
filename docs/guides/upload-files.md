@@ -344,8 +344,10 @@ includes that URL and its audio bytes. A follow-up reuses saved input.
 Retrying the original message runs the converter again.
 
 A [video reference](https://developers.openai.com/api/docs/guides/tools-video-understanding)
-also requires a matching `video_read` tool. Turnspan does not configure
-tools or upload media on your behalf.
+also requires a matching `video_read` tool. The pinned Agents SDK has no
+built-in registration for it. A video file ID alone cannot enable frame
+inspection. Avoid injecting a tool list through `extra_body`. It can
+replace the agent’s other tools, so [Turnspan rejects it](../concepts/model-memory.md#set-provider-options).
 
 ## Show image attachment previews in thread
 

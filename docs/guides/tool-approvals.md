@@ -179,7 +179,8 @@ both named `Desk`. The SDK can make the transfer, but Turnspan cannot
 verify which desk owns a pending function by name. The turn fails before
 publishing a review, even when handoff input guardrails are off.
 Use names such as `Left desk` and `Right desk` and keep them stable across
-workers. For custom routing, declare the destinations in `Handoff.target_agents`.
+workers. For custom routing, declare the destinations in `Handoff.target_agents`
+so Turnspan can verify the saved route without running the callback again.
 
 Turnspan verifies saved input results before it shows a review, accepts a
 new decision or opens a continuation. It checks again when execution starts.
@@ -223,11 +224,6 @@ or starting its stream. The diagnostic stage is `verify_checkpoint`.
 - If you already have the review IDs, you can reject all calls without
   the missing local function. A batch that approves any call requires
   all its pending local registrations. Completed calls are excluded.
-
-For a custom `Handoff`, list every possible destination in `target_agents`.
-Give destinations unique names and preserve them across restarts, including
-inside agents used as tools. Turnspan checks the saved route without
-running the routing callback again.
 
 The SDK resolves local MCP tools, custom function inventories and callable
 enablement rules at runtime. A matching name does not prove the implementation

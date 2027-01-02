@@ -9,10 +9,28 @@ maintains its own distribution on PyPI.
 
 ## Unreleased
 
+- **Check provider overrides before upgrading.** Turnspan rejects raw
+  options that can replace the agent’s tools, checked input, parent
+  response or delivery settings. Move them to the
+  [agent, server or typed model settings](concepts/model-memory.md#set-provider-options).
+  Detached background execution is unsupported.
+- [Approval recovery](guides/tool-approvals.md#recover-after-a-restart)
+  keeps the selected agent tool when model defaults and registration
+  order change across a restart. Ambiguous handoff names now fail
+  before a pending review is saved.
+- A live correction that replaces an unfinished response now retracts
+  its [generated images](guides/stream-generated-images.md), including
+  completed image items. Queued corrections keep completed responses.
+- The Agents SDK dependency moves to
+  [`2f528e5`](https://github.com/openai/openai-agents-python/commit/2f528e51155b440faded31ef9b6739e13d2396cc).
+  Regenerate your lockfile. Both Git revisions report `0.30.0`.
+  Maintainers can [test an exact revision](maintainers/upstream.md#check-a-candidate-sdk)
+  before changing the lockfile.
 - The [model monitor](guides/let-users-pick-tools-and-models.md#follow-the-picker-issue)
   now tracks missing example models and upcoming shutdowns in one GitHub
   issue. It closes the issue after a complete, healthy check and reopens
-  it if a problem returns. Monitoring remains advisory.
+  it if a problem returns. Conflicting shutdown dates or interrupted
+  pagination leave the issue untouched. Monitoring remains advisory.
 
 ## Turnspan 23.0.0
 

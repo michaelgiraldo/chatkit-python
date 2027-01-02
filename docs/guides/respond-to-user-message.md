@@ -240,9 +240,10 @@ can arrive before the agent starts or after it stops accepting input.
   request, wait for an answer or defer input. An interrupted call can still
   cost money. Tools can finish and streamed output can already be visible.
   For providers emitting standard Responses events, a replacement
-  `response.created` retracts the interrupted draft. A visitor may have
-  read the text already. Use [reviewed delivery](#deliver-reviewed-text)
-  to withhold drafts.
+  `response.created` retracts the interrupted response’s text and
+  [generated images](stream-generated-images.md). A visitor may already
+  have seen them. Queued corrections preserve completed responses.
+  Use [reviewed delivery](#deliver-reviewed-text) to withhold draft text.
 - The SDK checks corrections before applying them. If a correction
   interrupts the first request after a handoff, the SDK can repeat the
   destination guardrails. Keep input checks free of side effects.

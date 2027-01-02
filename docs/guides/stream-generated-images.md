@@ -36,6 +36,12 @@ With the default streaming delivery, Turnspan adds a
 `GeneratedImageItem` when an image generation call starts. It streams partial
 previews as they arrive and finalizes the item when the result arrives.
 
+A finished image can still belong to an unfinished response. If a
+[live correction](respond-to-user-message.md#correct-a-running-agent)
+replaces that response, Turnspan removes its previews and finished images
+from the transcript. Your app remains responsible for deleting any files
+the converter wrote to external storage.
+
 ## Avoid storing raw base64 in browser items
 
 By default, `ResponseStreamConverter.base64_image_to_url` creates a PNG data

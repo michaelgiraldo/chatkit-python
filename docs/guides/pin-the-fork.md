@@ -109,11 +109,20 @@ dependency requirements. An exact app pin to a released version may report
 a mismatch because the temporary environment uses the candidate. Investigate
 missing packages or incompatible runtime dependencies reported by the check.
 
-The candidate can replace packages in the temporary environment. Check
-the [Agents SDK revision](../migrations/22-to-23.md#verify-the-sdk-source)
-with the temporary environment's Python. Before adopting a release, update
-the version and source pin, regenerate the lockfile, and run `uv sync --locked`
-again.
+When the candidate pins the Agents SDK to Git, compare the installed
+revision with the full SHA in the candidate’s `pyproject.toml`. Different
+commits can report the same package version.
+
+```sh
+"$candidate_env/bin/python" -c 'from importlib.metadata import distribution
+source = distribution("openai-agents").origin
+print(source.vcs_info.commit_id if source and hasattr(source, "vcs_info") else "No Git revision")'
+```
+
+The [Turnspan 23 verification example](../migrations/22-to-23.md#verify-the-sdk-source)
+uses the SHA for that published wheel. Before adopting a new release,
+update the version and source pin, regenerate the lockfile, and run
+`uv sync --locked` again.
 
 ## Verify the installed build
 
