@@ -2,8 +2,8 @@
 
 Turnspan ships a Python wheel on GitHub. Prepare one pull request, verify
 the merged commit, and approve the resulting draft. Publication starts
-the manual deployment. Keep the source, verified artifact and public
-release distinct when debugging a failure.
+the manual deployment. [Finish the release](#finish-the-release) by
+checking the public package, live manual and local workspace separately.
 
 | What you want to check | Command | Source |
 | --- | --- | --- |
@@ -251,6 +251,41 @@ quickstart checkout in a temporary directory. No follow-up PR is needed.
 The Pages job deploys only after those checks. The live check compares the
 overview, quickstart, migration, changelog and API page to the rendered
 files. A failure here can leave a published wheel with an older manual.
+
+## Finish the release
+
+GitHub Actions verifies the public release and the deployed manual.
+The maintainer who runs the release also checks the local workspace.
+If you resume an interrupted release, inspect the existing run, public
+tag and local changes first. Continue from the last verified step.
+
+Report each outcome with evidence. If a check failed or could not run,
+say which part is incomplete and what would resolve it.
+
+| Outcome | Evidence to report |
+| --- | --- |
+| Publication | Link the release and passing CI and verification runs. Confirm the tag and manifest identify the approved merge commit and the downloaded wheel matches the verified SHA-256. |
+| Live manual | Link the deployment and live check. Confirm the install command points to that wheel and digest, the quickstart uses the published tag and the migration link opens the correct guide. |
+| Workspace | Identify the permanent checkout's branch and commit, the checks that passed, what you retired and the reason for any exceptions. |
+
+For example, if the wheel is public but Pages failed, report the release
+as published and the manual as pending. Keep the workspace for
+[recovery](#recover-a-failed-run). Resume deployment without republishing.
+
+### Leave the workspace ready
+
+Before removing a release worktree or branch, confirm its changes landed
+on the intended base and check for open PRs on both the fork and upstream.
+Inspect uncommitted work, untracked files and ignored outputs. A clean Git
+status can hide a local database or the only copy of a build. Preserve
+anything unique or still in use. Limit cleanup to the authorized release
+resources and verify the result.
+
+When safe, fast-forward the permanent checkout's `main` to `origin/main`.
+After updating it, run `make sync` and `make check` to verify the development
+environment. If another task owns that checkout or the histories have
+diverged, leave it intact and report the discrepancy. If `main` has advanced
+since publication, verify the tag against the original release commit.
 
 ## Recover a failed run
 
