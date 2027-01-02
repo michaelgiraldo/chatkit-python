@@ -87,6 +87,11 @@ def _calendar_date(value: str) -> date:
     return day
 
 
+def _shutdown_record(model: Model) -> tuple[bool, str | None]:
+    # The SDK maps both an omitted field and an explicit null to None.
+    return "shutdown_date" in model.model_fields_set, model.shutdown_date
+
+
 async def _lookup(
     client: AsyncOpenAI, wanted: set[str], *, confirm_absence: bool
 ) -> dict[str, Model]:
@@ -104,9 +109,14 @@ async def _lookup(
             ):
                 raise CatalogError("Missing model ID. Retry the check.")
             if model.id in wanted:
-                found[model.id] = model
-                if len(found) == len(wanted):
-                    return found
+                previous = found.setdefault(model.id, model)
+                if _shutdown_record(previous) != _shutdown_record(model):
+                    raise CatalogError(
+                        "Conflicting shutdown information. Retry the check."
+                    )
+        # Check the whole page for conflicting duplicates before reporting success.
+        if len(found) == len(wanted):
+            return found
         if "has_more" not in page.model_fields_set:
             # An unpaged response can confirm presence, but an incomplete
             # listing must never trigger a public missing-model report.
@@ -133,15 +143,15 @@ async def _lookup(
 
 
 def _shutdown_date(model: Model) -> date | None:
-    # The SDK maps both an omitted field and an explicit null to None.
-    if "shutdown_date" not in model.model_fields_set:
+    present, value = _shutdown_record(model)
+    if not present:
         raise CatalogError(
             f"No shutdown information for {model.id}. Check API deprecations."
         )
-    if model.shutdown_date is None:
+    if value is None:
         return None
     try:
-        return _calendar_date(model.shutdown_date)
+        return _calendar_date(value)
     except TypeError, ValueError:
         raise CatalogError(
             f"Invalid shutdown date for {model.id}. Check API deprecations."

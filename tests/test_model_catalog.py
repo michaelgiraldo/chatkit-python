@@ -285,6 +285,72 @@ async def test_actions_exchanges_once_across_pages(
     assert "synthetic-" not in output.out
 
 
+@pytest.mark.parametrize("layout", ["adjacent", "after-last-id", "across-pages"])
+@pytest.mark.parametrize(
+    ("first", "repeat"),
+    [
+        ({"shutdown_date": "2028-02-29"}, {"shutdown_date": None}),
+        ({"shutdown_date": None}, {"shutdown_date": "2028-02-29"}),
+        ({"shutdown_date": "2028-03-01"}, {"shutdown_date": "2028-02-29"}),
+        ({}, {"shutdown_date": None}),
+        ({"shutdown_date": None}, {}),
+        ({}, {"shutdown_date": "2028-02-29"}),
+    ],
+)
+async def test_conflicting_shutdown_records_never_export_a_result(
+    actions_catalog, monkeypatch, tmp_path, capsys, layout, first, repeat
+):
+    _, responses = actions_catalog
+    monkeypatch.setattr(sys, "argv", [*sys.argv, "second"])
+    target = _model("target", **first)
+    duplicate = _model("target", **repeat)
+    second = _model("second", shutdown_date=None)
+    if layout == "across-pages":
+        responses.append(
+            httpx2.Response(
+                200,
+                json={
+                    "object": "list",
+                    "data": [target],
+                    "has_more": True,
+                    "last_id": "target",
+                },
+            )
+        )
+        data = [duplicate, second]
+    elif layout == "after-last-id":
+        data = [target, second, duplicate]
+    else:
+        data = [target, duplicate, second]
+    responses.append(
+        httpx2.Response(200, json={"object": "list", "data": data, "has_more": False})
+    )
+
+    with pytest.raises(SystemExit) as error:
+        await catalog.main()
+    assert error.value.code == 2
+    assert not (tmp_path / "output").exists()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "Conflicting shutdown information. Retry the check.\n"
+
+
+@pytest.mark.parametrize(("shutdown", "status"), [(None, 0), ("2028-02-29", 3)])
+async def test_matching_shutdown_records_report_once(
+    actions_catalog, tmp_path, capsys, shutdown, status
+):
+    _, responses = actions_catalog
+    data = [_model("target", shutdown_date=shutdown, created=i) for i in (1, 2)]
+    responses.append(
+        httpx2.Response(200, json={"object": "list", "data": data, "has_more": True})
+    )
+    assert await catalog.main() == status
+    assert capsys.readouterr().out.count("target  listed") == 1
+    assert json.loads((tmp_path / "output").read_text().removeprefix("catalog=")) == {
+        "target": shutdown or "ok"
+    }
+
+
 async def test_actions_renews_identity_after_an_expired_page_token(
     actions_catalog, capsys
 ):
