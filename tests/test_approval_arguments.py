@@ -361,8 +361,12 @@ async def test_declared_handoff_rechecks_effective_values_without_rerouting(
 
 
 @pytest.mark.parametrize("selected", ["left", "right"])
+@pytest.mark.parametrize("change_defaults", [False, True])
 async def test_same_name_agent_tools_keep_their_approval_owner_after_reordering(
-    tmp_path: Path, selected: str
+    tmp_path: Path,
+    selected: str,
+    change_defaults: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     effects = []
 
@@ -380,7 +384,7 @@ async def test_same_name_agent_tools_keep_their_approval_owner_after_reordering(
         return Agent(
             name="Desk",
             tools=[record],
-            model_settings=settings,
+            model_settings=settings.to_json_dict() if change_defaults else settings,
         ).as_tool(tool_name=name, tool_description="Record.")
 
     def reopen(first: bool):
@@ -401,7 +405,11 @@ async def test_same_name_agent_tools_keep_their_approval_owner_after_reordering(
             run_config=RunConfig(tracing_disabled=True, model=model),
         )
 
+    if change_defaults:
+        monkeypatch.setenv("OPENAI_DEFAULT_MODEL", "gpt-5.6-luna")
     thread, turn = await pause(reopen(True))
+    if change_defaults:
+        monkeypatch.delenv("OPENAI_DEFAULT_MODEL")
     server = reopen(False)
 
     def describe(call: ToolReview) -> str:

@@ -795,7 +795,7 @@ wheels = [
 [[package]]
 name = "openai-agents"
 version = "0.30.0"
-source = { git = "https://github.com/openai/openai-agents-python.git?rev=1f447a8bb80038fcd9e7db494eb5b86b84a4d34b#1f447a8bb80038fcd9e7db494eb5b86b84a4d34b" }
+source = { git = "https://github.com/openai/openai-agents-python.git?rev=2f528e51155b440faded31ef9b6739e13d2396cc#2f528e51155b440faded31ef9b6739e13d2396cc" }
 dependencies = [
     { name = "certifi" },
     { name = "griffelib" },
@@ -1420,7 +1420,7 @@ requires-dist = [
     { name = "jinja2", marker = "extra == 'templates'", specifier = ">=3.1.6,<4" },
     { name = "jsonschema", marker = "extra == 'templates'", specifier = ">=4.26.0,<5" },
     { name = "openai", specifier = ">=3.77.0,<4" },
-    { name = "openai-agents", git = "https://github.com/openai/openai-agents-python.git?rev=1f447a8bb80038fcd9e7db494eb5b86b84a4d34b" },
+    { name = "openai-agents", git = "https://github.com/openai/openai-agents-python.git?rev=2f528e51155b440faded31ef9b6739e13d2396cc" },
     { name = "opentelemetry-api", marker = "extra == 'opentelemetry'", specifier = ">=1.46.2,<2" },
     { name = "pydantic", specifier = ">=2.14.4,<3" },
     { name = "referencing", marker = "extra == 'templates'", specifier = ">=0.37.0,<1" },

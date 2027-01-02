@@ -10,7 +10,7 @@ dependencies = [
   "openai>=3.77.0,<4",
   # Release cancelled stream connections back to the SDK pool.
   "httpx2>=2.18.4,<3",
-  "openai-agents @ git+https://github.com/openai/openai-agents-python.git@1f447a8bb80038fcd9e7db494eb5b86b84a4d34b",
+  "openai-agents @ git+https://github.com/openai/openai-agents-python.git@2f528e51155b440faded31ef9b6739e13d2396cc",
 ]
 
 [project.urls]
